@@ -105,7 +105,16 @@ Value* emit_div_rn(Ctx& c, Value* a, Value* b_val) {
     return c.b.build_fma_f32(c.b.build_fma_f32(c.b.build_neg(q), b_val, a), r, q);
 }
 
-Value* emit_exp_acc(Ctx& c, Value* t) {
+// exp(t), accurate to ~1 ulp. The range reduction needs a finite t: at
+// t = -inf, n = round(t * log2e) = -inf and fma(-n, ln2_hi, t) is NaN, which a
+// masked softmax or a sampler with suppressed (-inf) logits then sorts or sums
+// as a real value. Below -104 (exp < 2^-150) the result is 0, above 88.7228
+// (exp > FLT_MAX) +inf, and the reduction runs on t clamped into that range so
+// n stays where ldexp is exact. A NaN t compares false both ways and stays NaN.
+Value* emit_exp_acc(Ctx& c, Value* t_in) {
+    Value* under = c.b.build_slt(t_in, c.f32(-104.0f));
+    Value* over = c.b.build_sgt(t_in, c.f32(88.72283935546875f));
+    Value* t = c.b.build_select(under, c.f32(-104.0f), c.b.build_select(over, c.f32(88.0f), t_in));
     Value* n = c.b.build_round_f32(c.b.build_mul(t, c.f32(1.44269504088896341f)));
     Value* neg_n = c.b.build_neg(n);
     Value* r = c.b.build_fma_f32(neg_n, c.f32(0.693145751953125f), t);
@@ -113,7 +122,9 @@ Value* emit_exp_acc(Ctx& c, Value* t) {
     static constexpr float kExpPoly[] = {
         1.0f, 1.0f, 0.5f, 1.0f / 6.0f, 1.0f / 24.0f, 1.0f / 120.0f, 1.0f / 720.0f, 1.0f / 5040.0f};
     Value* p = horner(c, r, kExpPoly);
-    return c.kb.ldexp_f32(p, c.kb.f32_to_i32(n));
+    Value* e = c.kb.ldexp_f32(p, c.kb.f32_to_i32(n));
+    Value* inf = jit::gpu_mir::bits_to_f32(c, c.i32(0x7f800000));
+    return c.b.build_select(under, c.f32(0.0f), c.b.build_select(over, inf, e));
 }
 
 Value* emit_log_acc(Ctx& c, Value* x) {

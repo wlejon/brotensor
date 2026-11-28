@@ -21,6 +21,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 
 using namespace bt_parity;
 using brotensor::Tensor;
@@ -89,6 +90,47 @@ void run_peaky_topp(int N, int V, float temp, float top_p,
     SplitMix64 rng(seed);
     Tensor L = peaky_logits(N, V, rng, 9.0f);   // prob(argmax) > 0.999
     run_and_compare(L, temp, 0, top_p, 0x5EEDull, counter, "peaky_topp");
+}
+
+// ─── spread logits : a real stochastic draw ────────────────────────────────
+//
+// The cases above all have one possible outcome. Here the kept set has many
+// tokens and the draw decides between them, which is what an autoregressive
+// sampler does every step (Qwen3-TTS: V ~ 3k, T 0.8, top_k 50, top_p 0.95).
+// CPU accumulates in double, the GPU in 64-bit fixed point, so a uniform that
+// lands within rounding of a CDF boundary may pick the neighbour: allow 1 row
+// in 500, no more.
+void run_spread(int N, int V, float temp, int top_k, float top_p, float scale,
+                uint64_t seed, const char* tag, int suppress_from = -1) {
+    SplitMix64 rng(seed);
+    Tensor L = Tensor::mat(N, V);
+    fill_random(L, rng, scale);
+    // Suppressed ids are -inf, as a generation loop masks them (Qwen3-TTS
+    // suppresses its control codes, all but EOS, every frame). Their
+    // probability is 0: the GPU's exp once made them NaN, sorted first and
+    // always drawn.
+    if (suppress_from >= 0) {
+        for (int n = 0; n < N; ++n)
+            for (int v = suppress_from; v < V; ++v)
+                if (v != V - 7) L[n * V + v] = -std::numeric_limits<float>::infinity();
+    }
+    Tensor cpu_idx;
+    brotensor::sample_logits(L, temp, top_k, top_p, 0xABCDEF12345ull, 1000ull, cpu_idx);
+    Tensor g = L.to(gpu_device());
+    Tensor gpu_idx;
+    brotensor::sample_logits(g, temp, top_k, top_p, 0xABCDEF12345ull, 1000ull, gpu_idx);
+    Tensor gh = download_to_host(gpu_idx);
+    const auto* a = static_cast<const int32_t*>(cpu_idx.host_raw());
+    const auto* b = static_cast<const int32_t*>(gh.host_raw());
+    int bad = 0, first = -1;
+    for (int i = 0; i < N; ++i) {
+        if (a[i] != b[i]) { if (first < 0) first = i; ++bad; }
+    }
+    std::printf("    [%s] %d/%d rows differ\n", tag, bad, N);
+    if (bad * 500 > N) {
+        std::printf("    [%s] first at row=%d  cpu=%d gpu=%d\n", tag, first, a[first], b[first]);
+        throw 0;
+    }
 }
 
 // ── sample_logits_into (graph-safe variant) parity ─────────────────────────
@@ -164,6 +206,14 @@ BT_PARITY_TEST(sl_peaky_p03)     { run_peaky_topp(6, 64, 1.0f, 0.3f, 7ull,  0xC1
 BT_PARITY_TEST(sl_peaky_p05)     { run_peaky_topp(5, 50, 0.8f, 0.5f, 99ull, 0xC121ull); }
 BT_PARITY_TEST(sl_peaky_p09)     { run_peaky_topp(8, 80, 1.0f, 0.9f, 256ull,0xC122ull); }
 BT_PARITY_TEST(sl_peaky_p095)    { run_peaky_topp(4, 40, 1.0f, 0.95f, 5ull, 0xC123ull); }
+
+// ─── spread logits (many kept tokens, the draw decides) ────────────────────
+BT_PARITY_TEST(sl_spread_qwen)   { run_spread(2048, 3072, 0.8f, 50, 0.95f, 4.0f, 0xC130ull, "spread_qwen"); }
+BT_PARITY_TEST(sl_spread_topk)   { run_spread(2048, 3072, 1.0f, 40, 1.0f, 4.0f, 0xC131ull, "spread_topk"); }
+BT_PARITY_TEST(sl_spread_topp)   { run_spread(2048, 3072, 1.0f, 0, 0.9f, 4.0f, 0xC132ull, "spread_topp"); }
+BT_PARITY_TEST(sl_spread_full)   { run_spread(2048, 3072, 1.0f, 0, 1.0f, 2.0f, 0xC133ull, "spread_full"); }
+BT_PARITY_TEST(sl_spread_neginf) { run_spread(2048, 3072, 0.8f, 50, 0.95f, 4.0f, 0xC134ull, "spread_neginf", 2048); }
+BT_PARITY_TEST(sl_spread_neginf_full) { run_spread(2048, 3072, 1.0f, 0, 1.0f, 2.0f, 0xC135ull, "spread_neginf_full", 1024); }
 
 // ─── sample_logits_into: same coverage on the graph-safe variant ───────────
 BT_PARITY_TEST(sli_argmax_4x32)  { run_into_argmax(4, 32, 0xD100ull); }
