@@ -191,8 +191,6 @@ void flash_attention_gqa_forward(const Tensor& Q,
         throw std::runtime_error("flash_attention_gqa_forward: K/V width must be num_kv_heads*head_dim");
     if (num_q_heads % num_kv_heads != 0)
         throw std::runtime_error("flash_attention_gqa_forward: num_kv_heads must divide num_q_heads");
-    if (Lk < Lq)
-        throw std::runtime_error("flash_attention_gqa_forward: requires Lk >= Lq");
     if (causal && Lq != Lk)
         throw std::runtime_error("flash_attention_gqa_forward: causal requires Lq == Lk");
     if (O.rows != Lq || O.cols != Dq || O.dtype != dt)
@@ -220,7 +218,7 @@ void flash_attention_gqa_forward(const Tensor& Q,
         d_mask, nullptr, nullptr,
         Lq, Lk, Dq, Dkv, Dq,
         num_q_heads, num_kv_heads, head_dim,
-        0, causal, false, 0, Lk - Lq, 0.0f);
+        0, causal, false, 0, 0, 0.0f);
 }
 
 } // namespace detail::cuda

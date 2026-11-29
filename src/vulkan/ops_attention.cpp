@@ -400,7 +400,6 @@ void flash_attention_gqa_forward(const Tensor& Q, const Tensor& K, const Tensor&
     if (num_q_heads <= 0 || num_kv_heads <= 0) fail(op, "head counts must be positive");
     const int hkv = kv_heads(Q, K, V, num_q_heads, op);
     if (hkv != num_kv_heads) fail(op, "K/V width must be num_kv_heads * head_dim");
-    if (K.rows < Q.rows) fail(op, "requires Lk >= Lq");
     if (causal && Q.rows != K.rows) fail(op, "causal requires Lq == Lk");
     ensure_out(O, Q.rows, Q.cols, Q.dtype);
     if (Q.rows == 0 || Q.cols == 0) return;

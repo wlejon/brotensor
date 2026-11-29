@@ -196,6 +196,15 @@ BT_PARITY_TEST(gqa_gpu_fp32_bidir_gqa_L12_q8_kv4_hd32_mask) {
 BT_PARITY_TEST(gqa_gpu_fp32_causal_gqa_L8_q8_kv2_hd16) {
     run_gpu_fp32(8, 8, 8, 2, 16, true, nullptr, 0x722ull);
 }
+// Cross attention: more queries than keys (PixArt's image tokens over a short
+// caption), at a head_dim (72) outside the fused tensor-core kernel.
+BT_PARITY_TEST(gqa_gpu_fp32_cross_Lq300_Lk40_h4_hd72_mask) {
+    auto m = partial_mask(40);
+    run_gpu_fp32(300, 40, 4, 4, 72, false, &m, 0x723ull);
+}
+BT_PARITY_TEST(gqa_cpu_cross_Lq30_Lk8_q4_kv2_hd16) {
+    run_cpu_ref(30, 8, 4, 2, 16, false, nullptr, 0x706ull);
+}
 
 // ─── 3b. GPU FP16 vs naive reference (the production dtype) ─────────────────
 BT_PARITY_TEST(gqa_gpu_fp16_bidir_gqa_L12_q8_kv4_hd32) {

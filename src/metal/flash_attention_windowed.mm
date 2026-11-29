@@ -90,8 +90,6 @@ void flash_attention_gqa_forward(const Tensor& Q,
         throw std::runtime_error("flash_attention_gqa_forward: K/V width must be num_kv_heads*head_dim");
     if (num_q_heads % num_kv_heads != 0)
         throw std::runtime_error("flash_attention_gqa_forward: num_kv_heads must divide num_q_heads");
-    if (Lk < Lq)
-        throw std::runtime_error("flash_attention_gqa_forward: requires Lk >= Lq");
     if (causal && Lq != Lk)
         throw std::runtime_error("flash_attention_gqa_forward: causal requires Lq == Lk");
     if (O.rows != Lq || O.cols != Dq || O.dtype != dt)
@@ -125,7 +123,7 @@ void flash_attention_gqa_forward(const Tensor& Q,
     p.ldq = Dq; p.ldk = Dkv; p.ldo = Dq;
     p.hd = head_dim; p.hq = num_q_heads; p.hkv = num_kv_heads;
     p.mode = FA_MODE_ROWS;
-    p.q_offset = Lk - Lq;
+    p.q_offset = 0;  // only causal reads it, and causal has Lq == Lk
     p.causal = causal;
     fa_rows_metal(p);
 }

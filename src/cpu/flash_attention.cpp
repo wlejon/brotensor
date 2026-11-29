@@ -483,8 +483,6 @@ void flash_attention_gqa_forward(const ::brotensor::Tensor& Q,
         throw std::runtime_error("flash_attention_gqa_forward: K/V width must be num_kv_heads*head_dim");
     if (num_q_heads % num_kv_heads != 0)
         throw std::runtime_error("flash_attention_gqa_forward: num_kv_heads must divide num_q_heads");
-    if (Lk < Lq)
-        throw std::runtime_error("flash_attention_gqa_forward: requires Lk >= Lq");
     if (causal && Lq != Lk)
         throw std::runtime_error("flash_attention_gqa_forward: causal requires Lq == Lk");
     ensure_f32(O, Lq, Dq);
