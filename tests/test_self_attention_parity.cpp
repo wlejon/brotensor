@@ -237,7 +237,7 @@ void run_sab_vs_mha(int L, int D, int num_heads, uint64_t seed) {
 }
 
 void run_sab_bf16(int L, int D, int num_heads, float scale, bool with_bias,
-                  uint64_t seed) {
+                  uint64_t seed, const std::vector<float>* mask = nullptr) {
     SplitMix64 rng(seed);
     Tensor X  = make_qbf_cpu(L, D, rng, 0.3f);
     Tensor Wq = make_qbf_cpu(D, D, rng, 0.3f);
@@ -253,7 +253,8 @@ void run_sab_bf16(int L, int D, int num_heads, float scale, bool with_bias,
     const Tensor* bias_cpu = with_bias ? &bias : nullptr;
 
     Tensor O_c;
-    brotensor::self_attention_bias_forward(X, Wq, Wk, Wv, Wo, nullptr,
+    brotensor::self_attention_bias_forward(X, Wq, Wk, Wv, Wo,
+                                           mask ? mask->data() : nullptr,
                                            bias_cpu, num_heads, scale, O_c);
 
     Tensor gX  = to_bf16_gpu_t(X);
@@ -262,9 +263,11 @@ void run_sab_bf16(int L, int D, int num_heads, float scale, bool with_bias,
     Tensor gbias;
     const Tensor* bias_gpu = nullptr;
     if (with_bias) { gbias = bias.to(gpu_device()); bias_gpu = &gbias; }
+    Tensor d_mask_buf = upload_mask(mask);
+    const float* d_mask = static_cast<const float*>(d_mask_buf.data);
 
     Tensor gO;
-    brotensor::self_attention_bias_forward(gX, gWq, gWk, gWv, gWo, nullptr,
+    brotensor::self_attention_bias_forward(gX, gWq, gWk, gWv, gWo, d_mask,
                                            bias_gpu, num_heads, scale, gO);
 
     compare_tensors(O_c, bf16_cuda_to_cpu(gO), "sab.O.bf16", 8e-2f, 8e-2f);
@@ -424,6 +427,18 @@ BT_PARITY_TEST(sab_bf16_L8_D32_h4_bias) {
 }
 BT_PARITY_TEST(sab_bf16_L12_D64_h8_bias) {
     run_sab_bf16(12, 64, 8, 0.125f, true, 0x621ull);
+}
+// head_dim >= 16: the tensor-core path (strided per-head score and PV GEMMs);
+// an L that is not a multiple of 8 pads the score rows.
+BT_PARITY_TEST(sab_bf16_L13_D64_h4_hd16_bias) {
+    run_sab_bf16(13, 64, 4, 0.25f, true, 0x623ull);
+}
+BT_PARITY_TEST(sab_bf16_L77_D256_h4_hd64_t5scale) {
+    run_sab_bf16(77, 256, 4, 1.0f, true, 0x624ull);
+}
+BT_PARITY_TEST(sab_bf16_L21_D128_h2_hd64_bias_mask) {
+    auto m = partial_mask(21);
+    run_sab_bf16(21, 128, 2, 0.125f, true, 0x625ull, &m);
 }
 BT_PARITY_TEST(sab_bf16_L8_D32_h4_t5scale) {
     run_sab_bf16(8, 32, 4, 1.0f, true, 0x622ull);

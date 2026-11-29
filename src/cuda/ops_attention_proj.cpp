@@ -6,6 +6,8 @@
 //   self_attention_forward, self_attention_forward_train.
 
 #include "cu_mir_cache.h"
+#include "cuda_driver.h"
+#include "ops_gemm_mma_mir.h"
 #include "../vulkan/shaders/op_codes.h"
 
 #include <brotensor/detail/dispatch.h>
@@ -26,6 +28,7 @@ using ::brotensor::Tensor;
 // Defined in batched_ops.cu / gemm.cu / int8_quant.cu / matmul.cu / concat.cu /
 // flash_attention.cu / ops_misc.cpp / ops_attention_bwd.cpp / ops_attention_relpos.cpp.
 void linear_forward_batched(const Tensor& W, const Tensor& bias, const Tensor& X_BD, Tensor& Y_BD);
+void linear_forward_batched_fp16(const Tensor& W, const Tensor* bias, const Tensor& X_BD, Tensor& Y_BD);
 void linear_forward_batched_int8w_fp16(const Tensor& W_int8, const Tensor& scales,
                                        const Tensor* bias, const Tensor& X_BD, Tensor& Y_BD);
 void matmul(const Tensor& A, const Tensor& B, Tensor& C);
@@ -225,6 +228,84 @@ struct ProjSpec {
     Tensor *Attnh = nullptr, *Yc = nullptr, *AttnAvg = nullptr, *O = nullptr;
 };
 
+// FP16 / BF16 attention with no FP32 intermediates requested: projections in
+// the input dtype on tensor cores; then one strided launch over all heads for
+// the scores (heads are hd-wide column blocks of Q and K, so the batch stride
+// is hd) into FP32 rows of pitch Lkp (Lk rounded up to 8), the masked / biased
+// softmax writing P in the input dtype (pad columns zero), and one launch
+// for P V straight into the merged (Lq, D) output. False when not taken.
+bool proj_attention_mma(const ProjSpec& s, int Lq, int Lk, int D, int hd) {
+    const Tensor& X = *s.X;
+    const Dtype dt = X.dtype;
+    const int H = s.H;
+    if ((dt != Dtype::FP16 && dt != Dtype::BF16) || s.Qh || s.Kh || s.Vh || s.Attnh || s.Yc ||
+        s.AttnAvg || hd < 16 || (hd & 7) != 0 || (D & 7) != 0 || H > 65535 || !supports_sm80()) {
+        return false;
+    }
+    const int Lkp = (Lk + 7) & ~7;
+    const long long rows = static_cast<long long>(H) * Lq;
+    if (rows * Lkp > 0x7fffffffLL) return false;
+    for (const Tensor* b : {s.bq, s.bk, s.bv, s.bo}) {
+        if (present(b) && (b->dtype != dt || b->size() != D)) {
+            fail(s.op, "a projection bias must have W.rows elements of X's dtype");
+        }
+    }
+    const ::brotensor::Device dev = X.device;
+    // K and V carry Lkp rows, the pad zero: the score GEMM runs n = Lkp (its
+    // pad columns are never read) and the PV GEMM reads whole 8-row K tiles.
+    Tensor Q = Tensor::empty_on(dev, Lq, D, dt);
+    Tensor K = (Lkp == Lk) ? Tensor::empty_on(dev, Lk, D, dt) : Tensor::zeros_on(dev, Lkp, D, dt);
+    Tensor V = (Lkp == Lk) ? Tensor::empty_on(dev, Lk, D, dt) : Tensor::zeros_on(dev, Lkp, D, dt);
+    Tensor Kv = Tensor::view(dev, K.data, Lk, D, dt);
+    Tensor Vv = Tensor::view(dev, V.data, Lk, D, dt);
+    auto bias_of = [](const Tensor* b) { return present(b) ? b : nullptr; };
+    linear_forward_batched_fp16(*s.Wq, bias_of(s.bq), X, Q);
+    linear_forward_batched_fp16(*s.Wk, bias_of(s.bk), *s.C, Kv);
+    linear_forward_batched_fp16(*s.Wv, bias_of(s.bv), *s.C, Vv);
+
+    const int sms = sm_count();
+    Tensor S = Tensor::empty_on(dev, static_cast<int>(rows), Lkp, Dtype::FP32);
+    Tensor P = Tensor::zeros_on(dev, static_cast<int>(rows), Lkp, dt);
+    const long long LqLkp = static_cast<long long>(Lq) * Lkp;
+    if (!mma_gemm::launch_mir_gemm_mma_strided(dt, Q.data, D, K.data, D, S.data, Lkp, true, H,
+                                               Lq, Lkp, hd, hd, hd, LqLkp, sms)) {
+        fail(s.op, "strided score GEMM rejected an aligned shape");
+    }
+
+    const float scale = std::isnan(s.scale)
+        ? static_cast<float>(1.0 / std::sqrt(static_cast<double>(hd)))
+        : s.scale;
+    const std::uint8_t flags = static_cast<std::uint8_t>(
+        (s.kmask ? 1u : 0u) | (s.qmask ? 2u : 0u) | 4u);
+    CUfunction fn = mir_function(
+        {MirKind::AttnSoftmax, s.bias ? 1u : 0u, dt, Dtype::FP32, 1, Dtype::FP32, flags});
+    const std::int32_t bhs = static_cast<std::int32_t>(
+        s.bias_hs < 0 ? static_cast<long long>(Lq) * Lk : s.bias_hs);
+    const std::uintptr_t ptrs[] = {addr(S.data), addr(P.data), addr(s.bias), addr(s.kmask),
+                                   addr(s.qmask)};
+    const std::int32_t ints[] = {static_cast<std::int32_t>(rows), Lk, Lq, 0, Lkp, Lkp, 0, bhs};
+    const float flts[] = {scale};
+    mir_dispatch_args(fn, static_cast<std::uint32_t>(std::clamp<long long>(rows, 1, 65535)), 256u,
+                      ptrs, ints, flts);
+
+    Tensor Yc = Tensor::empty_on(dev, Lq, D, dt);
+    if (!mma_gemm::launch_mir_gemm_mma_nn_strided(dt, P.data, Lkp, V.data, D, Yc.data, D, false, H,
+                                                  Lq, hd, Lkp, LqLkp, hd, hd, sms)) {
+        fail(s.op, "strided PV GEMM rejected an aligned shape");
+    }
+    if (!s.qmask) {
+        linear_forward_batched_fp16(*s.Wo, bias_of(s.bo), Yc, *s.O);
+        return true;
+    }
+    Tensor Ot = Tensor::empty_on(dev, Lq, D, dt);
+    linear_forward_batched_fp16(*s.Wo, bias_of(s.bo), Yc, Ot);
+    Tensor O32 = Tensor::empty_on(dev, Lq, D, Dtype::FP32);
+    cast_tensor(Ot, O32);
+    run_attn_aux(0u, dt, O32.data, s.O->data, s.qmask,
+                 static_cast<std::uint32_t>(Lq), static_cast<std::uint32_t>(D));
+    return true;
+}
+
 void proj_attention(const ProjSpec& s) {
     const char* op = s.op;
     const Tensor &X = *s.X, &C = *s.C;
@@ -256,6 +337,8 @@ void proj_attention(const ProjSpec& s) {
         }
         return;
     }
+
+    if (proj_attention_mma(s, Lq, Lk, D, hd)) return;
 
     Tensor Q = Tensor::empty_on(dev, Lq, D, Dtype::FP32);
     Tensor K = Tensor::empty_on(dev, Lk, D, Dtype::FP32);
