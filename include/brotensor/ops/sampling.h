@@ -108,6 +108,24 @@ void rand_uniform(uint64_t key, uint64_t counter, Tensor& Y);
 void rand_bernoulli(float p, uint64_t key, uint64_t counter, Tensor& Y);
 
 
+// Neural source-filter harmonic source (NSF SineGen and its harmonic merge,
+// as in HiFi-GAN / iSTFTNet vocoders), one value a sample:
+//   Y[t]   = tanh(b + sum_h w[h] s_h[t]),  h = 0 .. D-1 (harmonic h+1)
+//   s_h[t] = voiced ? sine_amp sin(phase0[h] + 2pi (h+1) cyc[t]) + noise_std n
+//                   : uv_std n
+// f0 is per frame, each frame `upsample` samples; voiced where f0 > 0; cyc[t]
+// is the fundamental's cycles through sample t over voiced samples
+// (cyc advances f0 / sample_rate a voiced sample). n is the standard normal
+// randn draws at counter t D + h under `key`.
+//   f0     : (1, F) FP32
+//   phase0 : (D, 1) FP32, radians
+//   w      : (1, D) FP32;  b: (1, 1) FP32
+//   Y      : OUT (1, F * upsample) FP32 (resized)
+void sine_source_forward(const Tensor& f0, const Tensor& phase0, const Tensor& w, const Tensor& b,
+                         int upsample, float sample_rate, float sine_amp, float noise_std, float uv_std,
+                         uint64_t key, Tensor& Y);
+
+
 // Truncated standard normal in [lo, hi] (lo < hi required). Rejection
 // sampling on top of Box-Muller; per element, retries advance the substream
 // by rows*cols (so each element's retry stream is independent of every

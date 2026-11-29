@@ -118,6 +118,51 @@ inline std::size_t check_y(const char* op, const ::brotensor::Tensor& Y) {
 
 } // namespace
 
+// ─── sine_source_forward ────────────────────────────────────────────────────
+// The GPU kernels' arithmetic (mir_audio.cpp AU_SINE_CYC / AU_SINE_SRC):
+// per-frame cycles kept in [0, 1), harmonic phase frac((h+1) cyc).
+void sine_source_forward(const ::brotensor::Tensor& f0, const ::brotensor::Tensor& phase0,
+                         const ::brotensor::Tensor& w, const ::brotensor::Tensor& b, int upsample,
+                         float sample_rate, float sine_amp, float noise_std, float uv_std, uint64_t key,
+                         ::brotensor::Tensor& Y) {
+    const int F = f0.cols, D = w.cols;
+    const float* f = f0.host_f32();
+    const float* ph = phase0.host_f32();
+    const float* wh = w.host_f32();
+    const float bias = b.host_f32()[0];
+    float* y = Y.host_f32_mut();
+    const float per_frame = static_cast<float>(upsample) / sample_rate;
+    const float inv_sr = 1.0f / sample_rate;
+    constexpr float kTwoPi = 6.28318530717958647692f;
+    float cur = 0.0f;
+    for (int fr = 0; fr < F; ++fr) {
+        const float fv = f[fr];
+        const bool voiced = fv > 0.0f;
+        for (int j = 0; j < upsample; ++j) {
+            const int t = fr * upsample + j;
+            const float cyc = cur + static_cast<float>(j + 1) * (fv * inv_sr);
+            float acc = bias;
+            for (int h = 0; h < D; ++h) {
+                const float n = philox_normal(key, static_cast<uint64_t>(t) * D + h);
+                float s;
+                if (voiced) {
+                    float x = static_cast<float>(h + 1) * cyc;
+                    x -= std::floor(x);
+                    s = std::sin(x * kTwoPi + ph[h]) * sine_amp + n * noise_std;
+                } else {
+                    s = n * uv_std;
+                }
+                acc += wh[h] * s;
+            }
+            y[t] = std::tanh(acc);
+        }
+        if (voiced) {
+            cur += fv * per_frame;
+            cur -= std::floor(cur);
+        }
+    }
+}
+
 // ─── randn ──────────────────────────────────────────────────────────────────
 void randn(uint64_t key, uint64_t counter, ::brotensor::Tensor& Y) {
     const std::size_t n = check_y("randn", Y);

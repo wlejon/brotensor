@@ -277,6 +277,7 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.silu_forward                                = &dm::silu_forward;
     ops.snake_backward                              = &dm::snake_backward;
     ops.snake_forward                               = &dm::snake_forward;
+    ops.sine_source_forward                         = &dm::sine_source_forward;
     ops.softmax_backward                            = &dm::softmax_backward;
     ops.softmax_forward                             = &dm::softmax_forward;
     ops.softmax_rows_forward                        = &dm::softmax_rows_forward;

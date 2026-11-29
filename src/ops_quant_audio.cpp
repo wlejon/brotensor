@@ -791,6 +791,25 @@ void rand_bernoulli(float p, uint64_t key, uint64_t counter, Tensor& Y) {
     v.rand_bernoulli(p, key, counter, Y);
 }
 
+void sine_source_forward(const Tensor& f0, const Tensor& phase0, const Tensor& w, const Tensor& b,
+                         int upsample, float sample_rate, float sine_amp, float noise_std, float uv_std,
+                         uint64_t key, Tensor& Y) {
+    const int D = w.cols;
+    if (f0.dtype != Dtype::FP32 || phase0.dtype != Dtype::FP32 || w.dtype != Dtype::FP32 ||
+        b.dtype != Dtype::FP32 || f0.rows != 1 || f0.cols < 1 || w.rows != 1 || D < 1 ||
+        phase0.size() != D || b.size() != 1 || upsample < 1 || !(sample_rate > 0.0f)) {
+        throw std::runtime_error(
+            "brotensor: sine_source_forward: f0 (1, F), phase0 (D, 1), w (1, D), b (1, 1) FP32, "
+            "upsample >= 1, sample_rate > 0");
+    }
+    const auto& v = detail::dispatch_with_opts(f0, phase0, {&w, &b, &Y});
+    if (!v.sine_source_forward) detail::throw_not_implemented("sine_source_forward", f0.device);
+    detail::adopt_output(Y, f0.device);
+    const int n = f0.cols * upsample;
+    if (Y.rows != 1 || Y.cols != n || Y.dtype != Dtype::FP32) Y.resize(1, n, Dtype::FP32);
+    v.sine_source_forward(f0, phase0, w, b, upsample, sample_rate, sine_amp, noise_std, uv_std, key, Y);
+}
+
 void randn_truncated(float lo, float hi, uint64_t key, uint64_t counter,
                      Tensor& Y) {
     const auto& v = detail::dispatch(Y);

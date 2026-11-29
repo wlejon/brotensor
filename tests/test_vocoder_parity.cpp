@@ -193,7 +193,31 @@ void run_leaky_bwd(int rows, int cols, float slope, uint64_t seed) {
                     kAtol, kRtol);
 }
 
+// sine_source_forward: Kokoro's shape (9 harmonics, 300 samples a frame at
+// 24 kHz) over voiced and unvoiced frames, long enough that the cycle prefix
+// wraps many times. Values go through tanh, so the tolerance is absolute.
+void run_sine_source(int F, int U, int D, uint64_t seed) {
+    SplitMix64 rng(seed);
+    Tensor f0 = Tensor::mat(1, F);
+    for (int f = 0; f < F; ++f) {
+        f0.host_f32_mut()[f] = (f % 7 == 3) ? 0.0f : 80.0f + 220.0f * rng.next_f01();
+    }
+    Tensor ph = Tensor::mat(D, 1), w = Tensor::mat(1, D), b = Tensor::mat(1, 1);
+    for (int h = 0; h < D; ++h) ph.host_f32_mut()[h] = h == 0 ? 0.0f : 6.2831853f * rng.next_f01();
+    fill_random(w, rng, 0.5f);
+    fill_random(b, rng, 0.1f);
+    Tensor cY;
+    brotensor::sine_source_forward(f0, ph, w, b, U, 24000.0f, 0.1f, 0.003f, 0.1f / 3.0f, 0x5eedull, cY);
+    Tensor gf = f0.to(gpu_device()), gph = ph.to(gpu_device()), gw = w.to(gpu_device()), gb = b.to(gpu_device());
+    Tensor gY;
+    brotensor::sine_source_forward(gf, gph, gw, gb, U, 24000.0f, 0.1f, 0.003f, 0.1f / 3.0f, 0x5eedull, gY);
+    compare_tensors(cY, download_to_host(gY), "sine_source", 2e-4f, 0.0f);
+}
+
 } // namespace
+
+BT_PARITY_TEST(sine_source_kokoro)   { run_sine_source(400, 300, 9, 0x8100ull); }
+BT_PARITY_TEST(sine_source_small)    { run_sine_source(5, 7, 3, 0x8101ull); }
 
 // ─── snake_forward (plain + snakebeta) ─────────────────────────────────────
 BT_PARITY_TEST(snake_fwd_plain_2x3x5)  { run_snake_fwd(2, 3, 5, false, 0x8000ull); }

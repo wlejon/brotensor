@@ -696,6 +696,10 @@
     X(rand_uniform,                            void,  (uint64_t key, uint64_t counter, ::brotensor::Tensor& Y))                                   \
     X(rand_bernoulli,                          void,  (float p, uint64_t key, uint64_t counter, ::brotensor::Tensor& Y))                          \
     X(randn_truncated,                         void,  (float lo, float hi, uint64_t key, uint64_t counter, ::brotensor::Tensor& Y))               \
+    X(sine_source_forward,                     void,  (const ::brotensor::Tensor& f0, const ::brotensor::Tensor& phase0,                          \
+                                                       const ::brotensor::Tensor& w, const ::brotensor::Tensor& b, int upsample,                     \
+                                                       float sample_rate, float sine_amp, float noise_std, float uv_std,                             \
+                                                       uint64_t key, ::brotensor::Tensor& Y))                                                        \
     /* ─── StyleGAN3-R synthesis primitives — sin/cos/rsqrt + pixel_norm ─── */                                                                   \
     X(sin_forward,                             void,  (const ::brotensor::Tensor& x, ::brotensor::Tensor& y))                                      \
     X(sin_backward,                            void,  (const ::brotensor::Tensor& x, const ::brotensor::Tensor& dY, ::brotensor::Tensor& dX))      \

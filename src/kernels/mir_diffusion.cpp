@@ -44,6 +44,8 @@ Value* u32_to_u01(Ctx& c, Value* w) {
     return c.b.build_mul(top24, c.f32(1.0f / 16777216.0f));
 }
 
+}  // namespace
+
 Value* philox_normal(Ctx& c, Value* k0, Value* k1, Value* sub64) {
     auto [c0, c1] = philox_words(c, k0, k1, sub64);
     Value* u1 = c.b.build_sub(c.f32(1.0f), u32_to_u01(c, c0));
@@ -58,6 +60,8 @@ Value* philox_normal(Ctx& c, Value* k0, Value* k1, Value* sub64) {
     (void)s;
     return c.b.build_mul(radius, co);
 }
+
+namespace {
 
 void emit_ew_sampler(Ctx& c, Value* n, int lanes, const std::function<void(Value* base, int k)>& emit_k) {
     Value* gid = c.kb.global_tid_x();

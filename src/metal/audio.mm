@@ -353,6 +353,23 @@ void audio_pad1d(const Tensor& X, int rows, int L, int pad_left, int pad_right,
 
 // ─── Snake ──────────────────────────────────────────────────────────────────
 
+// sine_source_forward: the cycle prefix (one thread), then a thread a sample.
+void sine_source_forward(const Tensor& f0, const Tensor& phase0, const Tensor& w, const Tensor& b,
+                         int upsample, float sample_rate, float sine_amp, float noise_std, float uv_std,
+                         std::uint64_t key, Tensor& Y) {
+    const int F = f0.cols;
+    Tensor cyc = Tensor::empty_on(f0.device, 1, F, Dtype::FP32);
+    const void* ptrs[] = {f0.data, cyc.data, phase0.data, w.data, b.data, Y.data};
+    const std::int32_t ints[] = {F, upsample, w.cols, static_cast<std::int32_t>(key),
+                                 static_cast<std::int32_t>(key >> 32)};
+    const float flts[] = {sample_rate, sine_amp, noise_std, uv_std};
+    const MirKernel cyc_k = mir_kernel(MirKey{MirKind::Audio, AU_SINE_CYC, Dtype::FP32, Dtype::FP32, 1, Dtype::FP32, 0});
+    mir_dispatch_args(cyc_k, 1u, "sine_source_forward", ptrs, ints, flts);
+    const MirKernel src_k = mir_kernel(MirKey{MirKind::Audio, AU_SINE_SRC, Dtype::FP32, Dtype::FP32, 1, Dtype::FP32, 0});
+    mir_dispatch_args(src_k, mir_groups_1d(static_cast<std::uint32_t>(Y.cols), 1, kAudioBlock),
+                      "sine_source_forward", ptrs, ints, flts);
+}
+
 void snake_forward(const Tensor& X, const Tensor& alpha, const Tensor* beta,
                    int N, int C, int L, Tensor& Y) {
     const char* op = "snake_forward";

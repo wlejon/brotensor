@@ -485,6 +485,10 @@ void masked_diffusion_commit(const ::brotensor::Tensor& pred,
 
 // ── Counter-based noise generation (Philox 4x32-10) — noise.cpp ──
 void randn(uint64_t key, uint64_t counter, ::brotensor::Tensor& Y);
+void sine_source_forward(const ::brotensor::Tensor& f0, const ::brotensor::Tensor& phase0,
+                         const ::brotensor::Tensor& w, const ::brotensor::Tensor& b, int upsample,
+                         float sample_rate, float sine_amp, float noise_std, float uv_std, uint64_t key,
+                         ::brotensor::Tensor& Y);
 void rand_uniform(uint64_t key, uint64_t counter, ::brotensor::Tensor& Y);
 void rand_bernoulli(float p, uint64_t key, uint64_t counter,
                     ::brotensor::Tensor& Y);
@@ -807,6 +811,7 @@ void register_cpu_nn_ops(::brotensor::detail::OpsVTable& ops) {
 
     // ── Counter-based noise generation (Philox 4x32-10) ──
     ops.randn                        = &randn;
+    ops.sine_source_forward          = &sine_source_forward;
     ops.rand_uniform                 = &rand_uniform;
     ops.rand_bernoulli               = &rand_bernoulli;
     ops.randn_truncated              = &randn_truncated;

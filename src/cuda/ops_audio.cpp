@@ -368,6 +368,24 @@ void pad1d_backward(const Tensor& dY, int N, int C, int L, int pad_left, int pad
 
 // ─── Snake ──────────────────────────────────────────────────────────────────
 
+// ─── sine_source_forward: the cycle prefix (one thread), then a thread a sample.
+void sine_source_forward(const Tensor& f0, const Tensor& phase0, const Tensor& w, const Tensor& b,
+                         int upsample, float sample_rate, float sine_amp, float noise_std, float uv_std,
+                         std::uint64_t key, Tensor& Y) {
+    const int F = f0.cols;
+    Tensor cyc = Tensor::empty_on(f0.device, 1, F, Dtype::FP32);
+    const std::uintptr_t ptrs[] = {addr(f0.data), addr(cyc.data), addr(phase0.data),
+                                   addr(w.data),  addr(b.data),   addr(Y.data)};
+    const std::int32_t ints[] = {F, upsample, w.cols, static_cast<std::int32_t>(key),
+                                 static_cast<std::int32_t>(key >> 32)};
+    const float flts[] = {sample_rate, sine_amp, noise_std, uv_std};
+    CUfunction cfn = mir_function(MirKey{MirKind::Audio, AU_SINE_CYC, Dtype::FP32, Dtype::FP32, 1, Dtype::FP32, 0});
+    mir_dispatch_args(cfn, 1u, kernels::kAudioBlock, ptrs, ints, flts);
+    CUfunction sfn = mir_function(MirKey{MirKind::Audio, AU_SINE_SRC, Dtype::FP32, Dtype::FP32, 1, Dtype::FP32, 0});
+    mir_dispatch_args(sfn, mir_groups_1d(static_cast<std::uint32_t>(Y.cols), 1, kernels::kAudioBlock),
+                      kernels::kAudioBlock, ptrs, ints, flts);
+}
+
 void snake_forward(const Tensor& X, const Tensor& alpha, const Tensor* beta,
                    int N, int C, int L, Tensor& Y) {
     constexpr const char* op = "snake_forward";
@@ -501,6 +519,7 @@ void fill_cuda_vtable_conv1d(::brotensor::detail::OpsVTable& v) {
 
 void fill_cuda_vtable_vocoder(::brotensor::detail::OpsVTable& v) {
     v.snake_forward = &snake_forward;
+    v.sine_source_forward = &sine_source_forward;
     v.snake_backward = &snake_backward;
     v.elu_forward = &elu_forward;
     v.elu_backward = &elu_backward;

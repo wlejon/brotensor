@@ -278,6 +278,25 @@ void check_snake(const char* op, const Tensor& X, const Tensor& alpha, const Ten
     need(op, !beta || (beta->dtype == Dtype::FP32 && beta->size() == C), "beta must have C FP32 elements");
 }
 
+// sine_source_forward: the cycle prefix (one thread), then a thread a sample.
+void sine_source_forward(const Tensor& f0, const Tensor& phase0, const Tensor& w, const Tensor& b, int upsample,
+                         float sample_rate, float sine_amp, float noise_std, float uv_std, std::uint64_t key,
+                         Tensor& Y) {
+    DeviceCtx& d = device_of(f0);
+    const int F = f0.cols;
+    Tensor cyc = Tensor::empty_on(f0.device, 1, F, Dtype::FP32);
+    const std::uint64_t ptrs[] = {addr(f0.data), addr(cyc.data), addr(phase0.data),
+                                  addr(w.data),  addr(b.data),   addr(Y.data)};
+    const std::int32_t ints[] = {F, upsample, w.cols, static_cast<std::int32_t>(key),
+                                 static_cast<std::int32_t>(key >> 32)};
+    const float flts[] = {sample_rate, sine_amp, noise_std, uv_std};
+    const MirKernel cyc_k = mir_kernel(d, MirKey{MirKind::Audio, AU_SINE_CYC, Dtype::FP32, Dtype::FP32, 1, Dtype::FP32, 0});
+    mir_dispatch_args(d, cyc_k, 1u, ptrs, ints, flts);
+    const MirKernel src_k = mir_kernel(d, MirKey{MirKind::Audio, AU_SINE_SRC, Dtype::FP32, Dtype::FP32, 1, Dtype::FP32, 0});
+    mir_dispatch_args(d, src_k, mir_groups_1d(static_cast<std::uint32_t>(Y.cols), 1, kernels::kAudioBlock), ptrs,
+                      ints, flts);
+}
+
 void snake_forward(const Tensor& X, const Tensor& alpha, const Tensor* beta, int N, int C, int L, Tensor& Y) {
     const char* op = "snake_forward";
     check_snake(op, X, alpha, beta, N, C, L);
@@ -407,6 +426,7 @@ void fill_vulkan_vtable_audio(::brotensor::detail::OpsVTable& v) {
     v.pad1d_forward = &pad1d_forward;
     v.pad1d_backward = &pad1d_backward;
     v.snake_forward = &snake_forward;
+    v.sine_source_forward = &sine_source_forward;
     v.snake_backward = &snake_backward;
     v.resample1d_forward = &resample1d_forward;
     v.resample1d_backward = &resample1d_backward;

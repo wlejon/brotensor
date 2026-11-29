@@ -1,5 +1,6 @@
 #include "mir_audio.h"
 #include "mir_common.h"
+#include "mir_diffusion.h"
 #include "mir_math.h"
 
 #include "../vulkan/shaders/op_codes.h"
@@ -524,6 +525,55 @@ void build_convt1d_fwd(Ctx& c, const std::vector<Value*>& p, Dtype dt, bool has_
     });
 }
 
+// sine_source_forward. p: f0(0) cyc(1) phase0(2) w(3) b(4) y(5)
+//   F(6) U(7) D(8) k0(9) k10(10) sr(11) amp(12) noise_std(13) uv_std(14)
+// AU_SINE_CYC, one thread: cyc[f] = the fundamental's cycles before frame f,
+// over voiced frames, kept in [0, 1) (harmonic h's phase is frac((h+1) cyc),
+// h+1 being whole, so the fraction is all a harmonic needs).
+void build_sine_cycles(Ctx& c, const std::vector<Value*>& p) {
+    Value* per_frame = emit_div_rn(c, c.kb.i32_to_f32(p[7]), p[11]);  // U / sr
+    c.kb.if_then(c.b.build_eq(c.kb.global_tid_x(), c.i32(0)), [&] {
+        c.kb.for_range_reduce(c.i32(0), p[6], c.i32(1), c.f32(0.0f), [&](Value* f, Value* cur) {
+            c.kb.store_f32(ptr_at(c, p[1], f, 4), cur);
+            Value* f0 = c.kb.load_f32(ptr_at(c, p[0], f, 4));
+            Value* nx = c.b.build_add(cur, c.b.build_mul(f0, per_frame));
+            nx = c.b.build_sub(nx, c.b.build_floor_f32(nx));
+            return c.b.build_select(c.b.build_sgt(f0, c.f32(0.0f)), nx, cur);
+        });
+    });
+}
+
+// AU_SINE_SRC, a thread a sample t (frame f = t / U, j = t mod U):
+//   y = tanh(b + sum_h w_h s_h),
+//   s_h = voiced ? amp sin(phase0_h + 2pi frac((h+1)(cyc[f] + (j+1) f0/sr))) + noise_std n
+//                : uv_std n,   n = Philox normal at counter t D + h.
+void build_sine_source(Ctx& c, const std::vector<Value*>& p) {
+    Value* U = p[7];
+    Value* D = p[8];
+    Value* total = c.b.build_mul(p[6], U);
+    Value* inv_sr = emit_div_rn(c, c.f32(1.0f), p[11]);
+    Value* two_pi = c.f32(6.28318530717958647692f);
+    emit_vec_grid_stride(c, total, 1, kAudioBlock, [&](Value* t) {
+        Value* f = c.b.build_udiv(t, U);
+        Value* j1 = c.b.build_add(c.b.build_sub(t, c.b.build_mul(f, U)), c.i32(1));
+        Value* f0 = c.kb.load_f32(ptr_at(c, p[0], f, 4));
+        Value* voiced = c.b.build_sgt(f0, c.f32(0.0f));
+        Value* cyc = c.b.build_add(c.kb.load_f32(ptr_at(c, p[1], f, 4)),
+                                   c.b.build_mul(c.kb.i32_to_f32(j1), c.b.build_mul(f0, inv_sr)));
+        Value* ctr0 = c.b.build_mul(t, D);
+        Value* acc = c.kb.for_range_reduce(c.i32(0), D, c.i32(1), c.kb.load_f32(p[4]), [&](Value* h, Value* a) {
+            Value* n = philox_normal(c, p[9], p[10], c.b.build_zext_i64(c.b.build_add(ctr0, h)));
+            Value* x = c.b.build_mul(c.kb.i32_to_f32(c.b.build_add(h, c.i32(1))), cyc);
+            x = c.b.build_sub(x, c.b.build_floor_f32(x));
+            Value* arg = c.b.build_fma_f32(x, two_pi, c.kb.load_f32(ptr_at(c, p[2], h, 4)));
+            Value* sv = c.b.build_fma_f32(emit_sincos_acc(c, arg).first, p[12], c.b.build_mul(n, p[13]));
+            Value* s = c.b.build_select(voiced, sv, c.b.build_mul(n, p[14]));
+            return c.b.build_fma_f32(c.kb.load_f32(ptr_at(c, p[3], h, 4)), s, a);
+        });
+        c.kb.store_f32(ptr_at(c, p[5], t, 4), emit_tanh(c, acc));
+    });
+}
+
 void build_vq(Ctx& c, const std::vector<Value*>& p, Dtype dt) {
     // p: x(0) codebook(1) quantized(2) indices(3) N(4) D(5) K(6)
     Value* N = p[4];
@@ -607,6 +657,12 @@ brass::Function* build_audio_mir(brass::Module& mod, std::uint32_t op, Dtype dt,
                       Type::i32(), Type::i32(), Type::i32(), Type::i32(), Type::i32(), Type::i32(),
                       Type::i32(), Type::i32(), Type::i32(), Type::i32(), Type::i32()};
             break;
+        case AU_SINE_CYC:
+        case AU_SINE_SRC:
+            params = {Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(),
+                      Type::i32(), Type::i32(), Type::i32(), Type::i32(), Type::i32(),
+                      Type::f32(), Type::f32(), Type::f32(), Type::f32()};
+            break;
         default:
             return nullptr;
     }
@@ -648,6 +704,12 @@ brass::Function* build_audio_mir(brass::Module& mod, std::uint32_t op, Dtype dt,
             break;
         case AU_CONVT_FWD:
             build_convt1d_fwd(c, p, dt, aux0 != 0u);
+            break;
+        case AU_SINE_CYC:
+            build_sine_cycles(c, p);
+            break;
+        case AU_SINE_SRC:
+            build_sine_source(c, p);
             break;
         default:
             break;

@@ -201,6 +201,8 @@
 #define AU_VQ               9
 #define AU_COL2IM           10
 #define AU_CONVT_FWD        11
+#define AU_SINE_CYC         12   // sine_source_forward: per-frame cycle prefix
+#define AU_SINE_SRC         13   // sine_source_forward: the samples
 
 // dft.comp (spec constant 0) and SP_BASIS's modes
 #define SP_BASIS            0
