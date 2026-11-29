@@ -199,6 +199,7 @@
 #define AU_FSQ              8
 #define AU_VQ               9
 #define AU_COL2IM           10
+#define AU_CONVT_FWD        11
 
 // dft.comp (spec constant 0) and SP_BASIS's modes
 #define SP_BASIS            0

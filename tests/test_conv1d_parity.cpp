@@ -222,6 +222,10 @@ const ConvTCfg kStride2 {1, 3, 5,  5, 4,  2, 1, 1, 1, 1};
 const ConvTCfg kPadded  {2, 4, 7,  6, 3,  1, 1, 0, 1, 1};
 const ConvTCfg kDilated {1, 3, 8,  4, 3,  1, 0, 0, 2, 1};
 const ConvTCfg kGrouped {2, 6, 6,  8, 3,  2, 1, 0, 1, 2};
+// C_in/groups > 16: the GEMM + col2im path (the rest take the direct kernel).
+const ConvTCfg kWide    {2, 40, 9, 24, 4, 2, 1, 1, 1, 1};
+// Kokoro's decoder upsample: depthwise, stride 2.
+const ConvTCfg kDepthwise {1, 64, 33, 64, 3, 2, 1, 1, 1, 64};
 
 } // namespace
 
@@ -232,6 +236,8 @@ BT_PARITY_TEST(convt1d_fwd_stride2)      { run_convt_fwd(kStride2, true,  0x7002
 BT_PARITY_TEST(convt1d_fwd_padded)       { run_convt_fwd(kPadded,  false, 0x7003ull); }
 BT_PARITY_TEST(convt1d_fwd_dilated)      { run_convt_fwd(kDilated, true,  0x7004ull); }
 BT_PARITY_TEST(convt1d_fwd_grouped)      { run_convt_fwd(kGrouped, true,  0x7005ull); }
+BT_PARITY_TEST(convt1d_fwd_wide_gemm)    { run_convt_fwd(kWide,    true,  0x7006ull); }
+BT_PARITY_TEST(convt1d_fwd_depthwise)    { run_convt_fwd(kDepthwise, true, 0x7007ull); }
 
 // ─── conv_transpose1d_backward_input ───────────────────────────────────────
 BT_PARITY_TEST(convt1d_bwd_input_plain)   { run_convt_bwd_input(kPlain,   0x7010ull); }

@@ -101,6 +101,16 @@ void conv_transpose1d_forward(const Tensor& X, const Tensor& Wt, const Tensor* b
     if (N == 0) return;
     DeviceCtx& d = device_of(X);
     const int Cgi = C_in / groups, Cgo = C_out / groups, M = Cgo * kL;
+    // Grouped or narrow: one direct gather launch (AU_CONVT_FWD) instead of a
+    // GEMM per group, which makes a depthwise upsample all dispatches.
+    if (groups > 1 || Cgi <= 16) {
+        const std::uint64_t ptrs[] = {addr(X.data), addr(Wt.data), bias ? addr(bias->data) : 0, addr(Y.data)};
+        const std::int32_t ints[] = {i32(N),      i32(C_in),    i32(L),   i32(C_out), i32(kL), i32(stride),
+                                     i32(padding), i32(dilation), i32(Cgi), i32(Cgo),   i32(L_out)};
+        run_audio(d, AU_CONVT_FWD, dt, static_cast<std::uint8_t>(bias ? 1u : 0u),
+                  std::uint64_t(N) * C_out * L_out, false, ptrs, ints);
+        return;
+    }
     const std::uint64_t es = dt == Dtype::FP32 ? 4u : 2u;
     const Dtype cdt = dt == Dtype::BF16 ? Dtype::FP32 : dt;
     const std::uint64_t ces = cdt == Dtype::FP32 ? 4u : 2u;

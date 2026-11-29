@@ -463,6 +463,67 @@ void build_col2im1d(Ctx& c, const std::vector<Value*>& p, Dtype dt, bool has_bia
     });
 }
 
+// conv_transpose1d as a direct gather: one thread per output (n, oc, lo)
+// sums Wt over the taps whose input position l = (lo + pad - k*dil) / st is
+// whole and in range, and the group's Cgin input channels. Wt is (C_in,
+// Cgout*kL). One launch for any groups, where the GEMM + col2im path costs a
+// transpose and a matmul per group and image: a depthwise upsample (groups =
+// channels, Cgin = Cgout = 1) is all launches and no math that way.
+void build_convt1d_fwd(Ctx& c, const std::vector<Value*>& p, Dtype dt, bool has_bias) {
+    // p: X(0) Wt(1) bias(2) Y(3) N(4) Cin(5) L(6) Cout(7) kL(8) st(9) pad(10) dil(11)
+    //    Cgin(12) Cgout(13) Lout(14)
+    Value* Cin = p[5];
+    Value* L = p[6];
+    Value* Cout = p[7];
+    Value* kL = p[8];
+    Value* st = p[9];
+    Value* pad = p[10];
+    Value* dil = p[11];
+    Value* Cgin = p[12];
+    Value* Cgout = p[13];
+    Value* Lout = p[14];
+    Value* total = c.b.build_mul(c.b.build_mul(p[4], Cout), Lout);
+
+    emit_vec_grid_stride(c, total, 1, kAudioBlock, [&](Value* i) {
+        Value* noc = c.b.build_udiv(i, Lout);
+        Value* lo = c.b.build_sub(i, c.b.build_mul(noc, Lout));
+        Value* n = c.b.build_udiv(noc, Cout);
+        Value* oc = c.b.build_sub(noc, c.b.build_mul(n, Cout));
+        Value* g = c.b.build_udiv(oc, Cgout);
+        Value* ocl = c.b.build_sub(oc, c.b.build_mul(g, Cgout));
+        Value* cin0 = c.b.build_mul(g, Cgin);
+        Value* x_n = c.b.build_mul(n, Cin);
+        Value* init = has_bias ? load_elem_dt(c, dt, p[2], oc) : c.f32(0.0f);
+        Value* acc = c.kb.for_range_reduce(c.i32(0), kL, c.i32(1), init, [&](Value* k, Value* cur) {
+            Value* t = c.b.build_sub(c.b.build_add(lo, pad), c.b.build_mul(k, dil));
+            return emit_if_else_values(
+                c, c.b.build_sge(t, c.i32(0)), {Type::f32()},
+                [&]() -> std::vector<Value*> {
+                    Value* l = c.b.build_udiv(t, st);
+                    Value* div_ok = c.b.build_eq(c.b.build_sub(t, c.b.build_mul(l, st)), c.i32(0));
+                    Value* in_l = c.b.build_and(div_ok, c.b.build_slt(l, L));
+                    return emit_if_else_values(
+                        c, in_l, {Type::f32()},
+                        [&]() -> std::vector<Value*> {
+                            Value* sum = c.kb.for_range_reduce(
+                                c.i32(0), Cgin, c.i32(1), cur, [&](Value* ci, Value* a) {
+                                    Value* cin = c.b.build_add(cin0, ci);
+                                    Value* xi = c.b.build_add(c.b.build_mul(c.b.build_add(x_n, cin), L), l);
+                                    Value* wi = c.b.build_add(
+                                        c.b.build_mul(c.b.build_add(c.b.build_mul(cin, Cgout), ocl), kL), k);
+                                    return c.b.build_fma_f32(load_elem_dt(c, dt, p[0], xi),
+                                                             load_elem_dt(c, dt, p[1], wi), a);
+                                });
+                            return {sum};
+                        },
+                        [&]() -> std::vector<Value*> { return {cur}; });
+                },
+                [&]() -> std::vector<Value*> { return {cur}; })[0];
+        });
+        store_elem_dt(c, dt, p[3], i, acc);
+    });
+}
+
 void build_vq(Ctx& c, const std::vector<Value*>& p, Dtype dt) {
     // p: x(0) codebook(1) quantized(2) indices(3) N(4) D(5) K(6)
     Value* N = p[4];
@@ -541,6 +602,11 @@ brass::Function* build_audio_mir(brass::Module& mod, std::uint32_t op, Dtype dt,
                       Type::i32(), Type::i32(), Type::i32(), Type::i32(), Type::i32(),
                       Type::i32(), Type::i32(), Type::i32(), Type::i32()};
             break;
+        case AU_CONVT_FWD:
+            params = {Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(),
+                      Type::i32(), Type::i32(), Type::i32(), Type::i32(), Type::i32(), Type::i32(),
+                      Type::i32(), Type::i32(), Type::i32(), Type::i32(), Type::i32()};
+            break;
         default:
             return nullptr;
     }
@@ -579,6 +645,9 @@ brass::Function* build_audio_mir(brass::Module& mod, std::uint32_t op, Dtype dt,
             break;
         case AU_COL2IM:
             build_col2im1d(c, p, dt, aux0 != 0u, aux1);
+            break;
+        case AU_CONVT_FWD:
+            build_convt1d_fwd(c, p, dt, aux0 != 0u);
             break;
         default:
             break;

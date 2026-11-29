@@ -163,6 +163,18 @@ void conv_transpose1d_forward(const Tensor& X, const Tensor& Wt, const Tensor* b
 
     const int Cgi = C_in / groups;
     const int Cgo = C_out / groups;
+    // Grouped or narrow: one direct gather launch (AU_CONVT_FWD) instead of a
+    // matmul per group, which makes a depthwise upsample all dispatches.
+    if (groups > 1 || Cgi <= 16) {
+        const void* ptrs[] = {X.data, Wt.data, bias ? bias->data : nullptr, Y.data};
+        const std::int32_t ints[] = {
+            i32(N), i32(C_in), i32(L), i32(C_out), i32(kL), i32(stride), i32(padding),
+            i32(dilation), i32(Cgi), i32(Cgo), i32(L_out),
+        };
+        run_audio(op, AU_CONVT_FWD, dt, static_cast<std::uint8_t>(bias ? 1u : 0u),
+                  std::uint64_t(N) * C_out * L_out, false, ptrs, ints);
+        return;
+    }
     const int M = Cgo * kL;
     const std::size_t es = esize(dt);
     const Dtype cdt = dt == Dtype::BF16 ? Dtype::FP32 : dt;

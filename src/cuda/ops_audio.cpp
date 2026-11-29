@@ -183,6 +183,22 @@ void conv_transpose1d_forward(const Tensor& X, const Tensor& Wt, const Tensor* b
 
     const int Cgi = C_in / groups;
     const int Cgo = C_out / groups;
+
+    // Grouped or narrow: one direct gather launch. The GEMM + col2im path
+    // below issues a transpose and a matmul per group and image, so a
+    // depthwise upsample (groups = channels) is ~2 * channels launches.
+    if (groups > 1 || Cgi <= 16) {
+        const std::uintptr_t ptrs[] = {addr(X.data), addr(Wt.data), bias ? addr(bias->data) : 0,
+                                       addr(Y.data)};
+        const std::int32_t ints[] = {
+            i32(N), i32(C_in), i32(L), i32(C_out), i32(kL), i32(stride), i32(padding),
+            i32(dilation), i32(Cgi), i32(Cgo), i32(L_out),
+        };
+        run_audio(AU_CONVT_FWD, dt, static_cast<std::uint8_t>(bias ? 1u : 0u),
+                  static_cast<std::uint64_t>(N) * C_out * L_out, false, ptrs, ints);
+        return;
+    }
+
     const int M = Cgo * kL;
     const std::size_t es = esize(dt);
     const std::uint64_t per_image = static_cast<std::uint64_t>(C_out) * kL * L;
