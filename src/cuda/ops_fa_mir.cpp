@@ -88,12 +88,17 @@ void dispatch_fa_rows(FaMode mode, Dtype dt, const Device& dev,
     const std::uint64_t yz = static_cast<std::uint64_t>(lq) * h_groups;
     std::uint32_t nsplit = 1u;
     int chunk = lk;
-    if (lk >= 512 && lq <= 4 && yz < 64u) {
+    // Decode (few query rows over few head groups) is a grid of yz blocks
+    // walking every key: Qwen3-0.6B is 8 blocks on a 128-SM GPU. Split the
+    // keys so the grid reaches ~256 blocks, down to kMinChunk keys a block;
+    // FaCombine merges the partial softmax rows.
+    constexpr std::uint64_t kMinChunk = 32u;
+    if (lk >= 2 * static_cast<int>(kMinChunk) && lq <= 4 && yz < 64u) {
         const std::uint32_t target = std::max<std::uint32_t>(
             2u, std::min<std::uint32_t>(64u, 256u / std::max<std::uint32_t>(1u, static_cast<std::uint32_t>(yz))));
         std::uint64_t raw = cdiv64(static_cast<std::uint64_t>(lk), target);
-        raw = cdiv64(raw, 128u) * 128u;
-        if (raw < 256u) raw = 256u;
+        raw = cdiv64(raw, 32u) * 32u;
+        if (raw < kMinChunk) raw = kMinChunk;
         chunk = static_cast<int>(raw);
         nsplit = static_cast<std::uint32_t>(cdiv64(static_cast<std::uint64_t>(lk), static_cast<std::uint32_t>(chunk)));
     }
