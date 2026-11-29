@@ -24,23 +24,21 @@ inline bool active() { return g_active.load(std::memory_order_relaxed) || t_capt
 
 // The work of the next kernel this thread launches: floating-point operations
 // (on the tensor cores or the FP32 pipes) and the bytes it must move to or
-// from DRAM at least. Ignored unless active().
-void work(double flops, double bytes, bool tensor_cores);
+// from DRAM at least, and optionally its shape (a short tag, e.g. "690x1024x4096"),
+// by which the report breaks the kernel's time down. Ignored unless active().
+void work(double flops, double bytes, bool tensor_cores, const char* shape = nullptr);
 
 // work() for `batch` (m, k) x (k, n) products whose operands and C (elements
-// of a_el, b_el, c_el bytes) each cross DRAM once.
-inline void gemm_work(double batch, double m, double n, double k, double a_el, double b_el, double c_el,
-                      bool tensor_cores) {
-    if (active()) work(2.0 * batch * m * n * k, batch * (m * k * a_el + k * n * b_el + m * n * c_el), tensor_cores);
-}
+// of a_el, b_el, c_el bytes) each cross DRAM once; shape "[batch x] m x n x k".
+void gemm_work(double batch, double m, double n, double k, double a_el, double b_el, double c_el,
+               bool tensor_cores);
 
 // work() for an implicit-GEMM conv: M output pixels x Cout channels over a K
 // = Cin*kH*kW reduction, reading x_elems input elements and the Cout x K
-// weights and writing Y (all of el bytes), plus split-K partials it writes.
-inline void conv_work(double m, double cout, double k, double x_elems, double el, double partial_bytes,
-                      bool tensor_cores) {
-    if (active()) work(2.0 * m * cout * k, el * (x_elems + cout * k + m * cout) + partial_bytes, tensor_cores);
-}
+// weights and writing Y (all of el bytes), plus split-K partials it writes;
+// shape "M x Cout x K".
+void conv_work(double m, double cout, double k, double x_elems, double el, double partial_bytes,
+               bool tensor_cores);
 
 // work() for a split-K fold: adds the splits - 1 FP32 partials of n_out
 // outputs into Y (y_el bytes an element, read and written).

@@ -100,6 +100,8 @@ int main() try {
     const int shapes[][3] = {
         {4096, 4096, 4096}, {1024, 1024, 1024}, {512, 4096, 4096},
         {1, 4096, 4096},    {128, 3072, 768},   {1000, 999, 1001},
+        // Speech encoders' FFNs: Parakeet 0.6B over 55 s, Whisper large-v3's 30 s window.
+        {690, 4096, 1024},  {690, 1024, 4096},  {1500, 5120, 1280}, {1500, 1280, 5120},
     };
     for (const auto& s : shapes) {
         bench_nn(s[0], s[1], s[2]);

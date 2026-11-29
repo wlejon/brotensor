@@ -184,6 +184,7 @@ struct Pending {
     double bytes = 0.0;
     bool tc = false;
     bool set = false;
+    char shape[40] = {};
 };
 thread_local Pending t_work;
 
@@ -196,6 +197,7 @@ struct KInfo {
     double bytes = 0.0;
     bool tc = false;
     bool has_work = false;
+    std::string shape;
 };
 using KSeq = std::vector<KInfo>;
 
@@ -234,6 +236,7 @@ KInfo take_info(const Launch& l) {
         k.bytes = t_work.bytes;
         k.tc = t_work.tc;
         k.has_work = true;
+        k.shape = t_work.shape;
         t_work = Pending{};
     }
     return k;
@@ -366,16 +369,42 @@ struct Group {
     bool tc = false;
     double fill_ms = 0.0;   // sum of fill x ms over calls with a known fill
     double fill_w = 0.0;
+    struct Shape {
+        std::uint64_t calls = 0;
+        double ms = 0.0;
+        double flops = 0.0;
+        double bytes = 0.0;
+    };
+    std::unordered_map<std::string, Shape> shapes;  // calls whose op named its shape
 };
 
 }  // namespace
 
-void work(double flops, double bytes, bool tensor_cores) {
+void work(double flops, double bytes, bool tensor_cores, const char* shape) {
     if (!active()) return;
     t_work.flops = flops;
     t_work.bytes = bytes;
     t_work.tc = tensor_cores;
     t_work.set = true;
+    if (shape) std::snprintf(t_work.shape, sizeof(t_work.shape), "%s", shape);
+    else t_work.shape[0] = '\0';
+}
+
+void gemm_work(double batch, double m, double n, double k, double a_el, double b_el, double c_el,
+               bool tensor_cores) {
+    if (!active()) return;
+    char shape[sizeof(Pending::shape)];
+    if (batch > 1) std::snprintf(shape, sizeof(shape), "%.0fx %.0fx%.0fx%.0f", batch, m, n, k);
+    else std::snprintf(shape, sizeof(shape), "%.0fx%.0fx%.0f", m, n, k);
+    work(2.0 * batch * m * n * k, batch * (m * k * a_el + k * n * b_el + m * n * c_el), tensor_cores, shape);
+}
+
+void conv_work(double m, double cout, double k, double x_elems, double el, double partial_bytes,
+               bool tensor_cores) {
+    if (!active()) return;
+    char shape[sizeof(Pending::shape)];
+    std::snprintf(shape, sizeof(shape), "%.0fx%.0fx%.0f", m, cout, k);
+    work(2.0 * m * cout * k, el * (x_elems + cout * k + m * cout) + partial_bytes, tensor_cores, shape);
 }
 
 thread_local int t_capture_depth = 0;
@@ -588,6 +617,13 @@ std::string session_end(int iterations) {
                 g.flops += k->flops;
                 g.bytes += k->bytes;
                 g.tc = g.tc || k->tc;
+                if (!k->shape.empty()) {
+                    Group::Shape& sh = g.shapes[k->shape];
+                    ++sh.calls;
+                    sh.ms += ms;
+                    sh.flops += k->flops;
+                    sh.bytes += k->bytes;
+                }
             }
             if (k && k->fn && sms > 0 && a.blocks > 0) {
                 auto key = std::make_tuple(k->fn, k->threads, k->smem);
@@ -677,6 +713,31 @@ std::string session_end(int iterations) {
         appendf(out, "  %-44s %8.1f %8.3f %5.1f%% %9.3f\n", nm, static_cast<double>(rest.calls) / it, rest.ms / it,
                 busy > 0 ? 100.0 * rest.ms / busy : 0.0, rest.idle_before / it);
     }
+
+    // The heaviest shapes of the ops that name them.
+    constexpr std::size_t kShapeOps = 8, kShapesPerOp = 6;
+    std::size_t shown = 0;
+    for (const Group* gp : sorted) {
+        if (shown == kShapeOps) break;
+        if (gp->shapes.empty()) continue;
+        if (shown++ == 0) out += "\n  by shape (heaviest ops that report one)\n";
+        appendf(out, "  %s\n", gp->name.c_str());
+        std::vector<std::pair<const std::string*, const Group::Shape*>> shs;
+        for (const auto& kv : gp->shapes) shs.emplace_back(&kv.first, &kv.second);
+        std::sort(shs.begin(), shs.end(), [](const auto& a, const auto& b) { return a.second->ms > b.second->ms; });
+        for (std::size_t j = 0; j < shs.size() && j < kShapesPerOp; ++j) {
+            const Group::Shape& sh = *shs[j].second;
+            const double pk = gp->tc ? peak_tc : peak_fp32;
+            const double fl = sh.ms > 0 ? sh.flops / (sh.ms * 1e-3) : 0.0;
+            const double bw = sh.ms > 0 ? sh.bytes / (sh.ms * 1e-3) : 0.0;
+            appendf(out, "    %-40s %8.1f %8.3f %8.1f us %8.1f TFLOP/s %4.0f%% %7.0f GB/s %4.0f%%\n",
+                    shs[j].first->c_str(), static_cast<double>(sh.calls) / it, sh.ms / it,
+                    sh.ms / static_cast<double>(sh.calls) * 1e3, fl * 1e-12, pk > 0 ? 100.0 * fl / pk : 0.0,
+                    bw * 1e-9, peak_bw > 0 ? 100.0 * bw / peak_bw : 0.0);
+        }
+        if (shs.size() > kShapesPerOp) appendf(out, "    (%zu more shapes)\n", shs.size() - kShapesPerOp);
+    }
+
     out += "\n  busy: share of GPU busy time; idle-pre: GPU idle just before the op ran; fill: blocks over the\n"
            "  GPU's resident-block slots, per wave (100% fills every SM every wave); %pk: of the peak above\n"
            "  (tensor peak for ops on the tensor cores), for ops whose work is known; GB/s counts the bytes\n"
