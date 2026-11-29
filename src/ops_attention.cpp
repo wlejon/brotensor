@@ -513,6 +513,73 @@ void matmul_backward(const Tensor& A, const Tensor& B, const Tensor& dC,
     v.matmul_backward(A, B, dC, dA, dB);
 }
 
+namespace {
+
+// gates (T, 4H) = X W_ih^T + b_ih + b_hh.
+Tensor lstm_input_gates(const char* op, const Tensor& X, const Tensor& W_ih, const Tensor& W_hh,
+                        const Tensor* b_ih, const Tensor* b_hh) {
+    const int G = W_hh.rows;
+    if (W_ih.rows != G || W_hh.cols * 4 != G || W_ih.cols != X.cols) {
+        throw std::runtime_error(std::string("brotensor: ") + op +
+                                 ": W_ih must be (4H, I) and W_hh (4H, H) for X (T, I)");
+    }
+    for (const Tensor* b : {b_ih, b_hh}) {
+        if (b && (b->rows != G || b->cols != 1 || b->dtype != X.dtype)) {
+            throw std::runtime_error(std::string("brotensor: ") + op + ": biases must be (4H, 1) in X's dtype");
+        }
+    }
+    Tensor bias = Tensor::zeros_on(X.device, G, 1, X.dtype);
+    if (b_ih) add_inplace(bias, *b_ih);
+    if (b_hh) add_inplace(bias, *b_hh);
+    Tensor gates = Tensor::empty_on(X.device, X.rows, G, X.dtype);
+    linear_forward_batched(W_ih, bias, X, gates);
+    return gates;
+}
+
+}  // namespace
+
+void lstm_forward(const Tensor& X, const Tensor& W_ih, const Tensor& W_hh,
+                  const Tensor* b_ih, const Tensor* b_hh,
+                  const Tensor* W_ih_r, const Tensor* W_hh_r,
+                  const Tensor* b_ih_r, const Tensor* b_hh_r,
+                  Tensor& Y) {
+    constexpr const char* op = "lstm_forward";
+    if ((W_ih_r == nullptr) != (W_hh_r == nullptr)) {
+        throw std::runtime_error("brotensor: lstm_forward: W_ih_r and W_hh_r go together");
+    }
+    if (W_hh_r && (W_hh_r->rows != W_hh.rows || W_hh_r->cols != W_hh.cols)) {
+        throw std::runtime_error("brotensor: lstm_forward: the directions' hidden sizes differ");
+    }
+    if (X.rows <= 0) throw std::runtime_error("brotensor: lstm_forward: X has no rows");
+    const Tensor gf = lstm_input_gates(op, X, W_ih, W_hh, b_ih, b_hh);
+    if (!W_hh_r) {
+        lstm_recurrence(gf, W_hh, nullptr, nullptr, Y);
+        return;
+    }
+    const Tensor gr = lstm_input_gates(op, X, *W_ih_r, *W_hh_r, b_ih_r, b_hh_r);
+    lstm_recurrence(gf, W_hh, &gr, W_hh_r, Y);
+}
+
+void lstm_recurrence(const Tensor& gates_f, const Tensor& W_hh_f,
+                     const Tensor* gates_r, const Tensor* W_hh_r, Tensor& Y) {
+    if ((gates_r == nullptr) != (W_hh_r == nullptr)) {
+        throw std::runtime_error("brotensor: lstm_recurrence: gates_r and W_hh_r go together");
+    }
+    const int H = W_hh_f.cols;
+    const int T = gates_f.rows;
+    if (W_hh_f.rows != 4 * H || gates_f.cols != 4 * H || W_hh_f.dtype != gates_f.dtype ||
+        (gates_r && (gates_r->rows != T || gates_r->cols != 4 * H || gates_r->dtype != gates_f.dtype ||
+                     W_hh_r->rows != 4 * H || W_hh_r->cols != H || W_hh_r->dtype != gates_f.dtype))) {
+        throw std::runtime_error("brotensor: lstm_recurrence: gates must be (T, 4H) and W_hh (4H, H), one dtype");
+    }
+    const auto& v = detail::dispatch_with_opts(gates_f, W_hh_f, {gates_r, W_hh_r, &Y});
+    if (!v.lstm_recurrence) detail::throw_not_implemented("lstm_recurrence", gates_f.device);
+    detail::adopt_output(Y, gates_f.device);
+    const int cols = gates_r ? 2 * H : H;
+    if (Y.rows != T || Y.cols != cols || Y.dtype != gates_f.dtype) Y.resize(T, cols, gates_f.dtype);
+    v.lstm_recurrence(gates_f, W_hh_f, gates_r, W_hh_r, Y);
+}
+
 void lstm_forward_train(const Tensor& X, const Tensor& W_ih, const Tensor& W_hh,
                         const Tensor* b_ih, const Tensor* b_hh,
                         const Tensor* h0, const Tensor* c0, int T, int B,

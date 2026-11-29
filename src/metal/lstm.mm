@@ -1,4 +1,5 @@
-// Metal LSTM training: lstm_forward_train and lstm_backward (BPTT), FP32.
+// Metal LSTM: the inference recurrence (lstm_recurrence, one fused LS_STEP
+// dispatch a step), and training: lstm_forward_train and lstm_backward (BPTT), FP32.
 //
 // PyTorch nn.LSTM layout: W_ih (4H, I), W_hh (4H, H), gates [i | f | g | o];
 // gates holds post-activation values, C cell states, Y hidden states (T*B rows,
@@ -10,6 +11,7 @@
 
 #include "mtl_mir_cache.h"
 
+#include "../kernels/mir_lstm.h"
 #include "../vulkan/shaders/op_codes.h"
 
 #include <brotensor/ops.h>
@@ -240,6 +242,27 @@ void lstm_backward(const Tensor& X, const Tensor& W_ih, const Tensor& W_hh,
     }
     if (db_ih) col_sum_accum(dZ, *db_ih);
     if (db_hh) col_sum_accum(dZ, *db_hh);
+}
+
+// The inference recurrence: one LS_STEP dispatch a timestep, both directions
+// in it (grid.y).
+void lstm_recurrence(const Tensor& gates_f, const Tensor& W_hh_f, const Tensor* gates_r,
+                     const Tensor* W_hh_r, Tensor& Y) {
+    const int T = gates_f.rows, H = W_hh_f.cols;
+    const std::uint32_t dirs = gates_r ? 2u : 1u;
+    Tensor cell = Tensor::empty_on(gates_f.device, static_cast<int>(dirs), H, Dtype::FP32);
+    const MirKernel mk = mir_kernel(
+        {MirKind::Lstm, std::uint32_t(LS_STEP), gates_f.dtype, Dtype::FP32, 1, Dtype::FP32, 0});
+    constexpr std::uint32_t kUnits = kernels::kLstmStepBlock / 32u;
+    const std::uint32_t gx = (static_cast<std::uint32_t>(H) + kUnits - 1u) / kUnits;
+    const void* ptrs[] = {
+        gates_f.data, W_hh_f.data, gates_r ? gates_r->data : gates_f.data,
+        W_hh_r ? W_hh_r->data : W_hh_f.data, Y.data, cell.data,
+    };
+    for (int step = 0; step < T; ++step) {
+        const std::int32_t ints[] = {T, H, step, Y.cols};
+        mir_dispatch_args_3d(mk, gx, dirs, 1u, "lstm_recurrence", ptrs, ints, {});
+    }
 }
 
 }  // namespace brotensor::detail::metal

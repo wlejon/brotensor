@@ -325,6 +325,7 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.modulated_conv2d_backward                   = &dm::modulated_conv2d_backward;
     // Deformable conv (fwd), LSTM cell, fused fp16 linear+activation.
     ops.deform_conv2d_forward                       = &dm::deform_conv2d_forward;
+    ops.lstm_recurrence                             = &dm::lstm_recurrence;
     ops.lstm_forward_train                          = &dm::lstm_forward_train;
     ops.lstm_backward                               = &dm::lstm_backward;
     ops.linear_forward_batched_fp16_act             = &dm::linear_forward_batched_fp16_act;

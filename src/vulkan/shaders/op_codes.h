@@ -159,6 +159,7 @@
 // lstm.comp (spec constant 0)
 #define LS_FWD              0    // one step's activations, c and h
 #define LS_BWD              1    // one step's pre-activation gradients and cell carry
+#define LS_STEP             2    // inference: a step's W_hh h_{t-1}, gates, c and h, both directions
 
 // bnorm.comp (spec constant 0)
 #define BN_TRAIN_FWD        0    // batch statistics, Y, saved mean / rstd, running-stat update

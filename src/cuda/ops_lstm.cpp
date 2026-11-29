@@ -1,7 +1,9 @@
-// CUDA LSTM training (lstm_forward_train, lstm_backward, FP32) backed by
-// Brass MIR -> PTX (MirKind::Lstm + MirKind::Norm NORM_COL_SUM) and CUDA GEMMs.
+// CUDA LSTM: the inference recurrence (lstm_recurrence, one fused LS_STEP
+// launch a step) and training (lstm_forward_train, lstm_backward, FP32), backed
+// by Brass MIR -> PTX (MirKind::Lstm + MirKind::Norm NORM_COL_SUM) and CUDA GEMMs.
 
 #include "cu_mir_cache.h"
+#include "../kernels/mir_lstm.h"
 #include "../vulkan/shaders/op_codes.h"
 
 #include <brotensor/detail/dispatch.h>
@@ -181,7 +183,28 @@ void lstm_backward(const Tensor& X, const Tensor& W_ih, const Tensor& W_hh,
     if (db_hh) col_sum_accum(dZ, *db_hh);
 }
 
+// One LS_STEP launch a timestep, both directions in it (grid.y).
+void lstm_recurrence(const Tensor& gates_f, const Tensor& W_hh_f, const Tensor* gates_r,
+                     const Tensor* W_hh_r, Tensor& Y) {
+    const int T = gates_f.rows, H = W_hh_f.cols;
+    const std::uint32_t dirs = gates_r ? 2u : 1u;
+    Tensor cell = Tensor::empty_on(gates_f.device, static_cast<int>(dirs), H, Dtype::FP32);
+    CUfunction fn = mir_function({MirKind::Lstm, std::uint32_t(LS_STEP), gates_f.dtype, Dtype::FP32, 1, Dtype::FP32, 0});
+    constexpr std::uint32_t kUnits = kernels::kLstmStepBlock / 32u;
+    const std::uint32_t gx = (static_cast<std::uint32_t>(H) + kUnits - 1u) / kUnits;
+    const auto a = [](const void* p) { return reinterpret_cast<std::uintptr_t>(p); };
+    const std::uintptr_t ptrs[] = {
+        a(gates_f.data), a(W_hh_f.data), a(gates_r ? gates_r->data : gates_f.data),
+        a(W_hh_r ? W_hh_r->data : W_hh_f.data), a(Y.data), a(cell.data),
+    };
+    for (int step = 0; step < T; ++step) {
+        const std::int32_t ints[] = {T, H, step, Y.cols};
+        mir_dispatch_args_3d(fn, gx, dirs, 1u, kernels::kLstmStepBlock, ptrs, ints, {});
+    }
+}
+
 void fill_cuda_vtable_lstm(::brotensor::detail::OpsVTable& v) {
+    v.lstm_recurrence = &lstm_recurrence;
     v.lstm_forward_train = &lstm_forward_train;
     v.lstm_backward = &lstm_backward;
 }

@@ -1,5 +1,6 @@
-// CPU implementation of the trainable LSTM cell (ops/lstm.h) — training
-// forward with per-step caching, and full back-propagation-through-time.
+// CPU implementation of the LSTM ops (ops/lstm.h): the inference recurrence,
+// the training forward with per-step caching, and full back-propagation-
+// through-time.
 //
 // PyTorch nn.LSTM weight layout: W_ih (4H,I), W_hh (4H,H), gate-row blocks in
 // order [input, forget, cell, output]; gate g uses tanh, the rest sigmoid.
@@ -37,7 +38,49 @@ const float* opt_ptr(const ::brotensor::Tensor* t, const char* what,
     return t->host_f32();
 }
 
+// One direction of lstm_recurrence: h_t into Y's columns [col0, col0 + H).
+void lstm_recur_dir(const float* gates, const float* whh, int T, int H, bool reverse,
+                    float* y, int ldy, int col0) {
+    const int G = 4 * H;
+    std::vector<float> c(static_cast<std::size_t>(H), 0.0f);
+    for (int step = 0; step < T; ++step) {
+        const int t = reverse ? T - 1 - step : step;
+        const float* hprev = step == 0 ? nullptr
+                                       : y + static_cast<std::size_t>(reverse ? t + 1 : t - 1) * ldy + col0;
+        const float* g = gates + static_cast<std::size_t>(t) * G;
+        float* h = y + static_cast<std::size_t>(t) * ldy + col0;
+        for (int n = 0; n < H; ++n) {
+            float z[4] = {g[n], g[H + n], g[2 * H + n], g[3 * H + n]};
+            if (hprev) {
+                for (int q = 0; q < 4; ++q) {
+                    const float* w = whh + static_cast<std::size_t>(q * H + n) * H;
+                    float acc = 0.0f;
+                    for (int k = 0; k < H; ++k) acc += w[k] * hprev[k];
+                    z[q] += acc;
+                }
+            }
+            c[n] = sigmoidf(z[1]) * c[n] + sigmoidf(z[0]) * std::tanh(z[2]);
+            h[n] = sigmoidf(z[3]) * std::tanh(c[n]);
+        }
+    }
+}
+
 }  // namespace
+
+void lstm_recurrence(const ::brotensor::Tensor& gates_f, const ::brotensor::Tensor& W_hh_f,
+                     const ::brotensor::Tensor* gates_r, const ::brotensor::Tensor* W_hh_r,
+                     ::brotensor::Tensor& Y) {
+    require_cpu_f32(gates_f, "gates");
+    require_cpu_f32(W_hh_f, "W_hh");
+    if (gates_r) {
+        require_cpu_f32(*gates_r, "gates_r");
+        require_cpu_f32(*W_hh_r, "W_hh_r");
+    }
+    const int T = gates_f.rows, H = W_hh_f.cols;
+    float* y = Y.host_f32_mut();
+    lstm_recur_dir(gates_f.host_f32(), W_hh_f.host_f32(), T, H, false, y, Y.cols, 0);
+    if (gates_r) lstm_recur_dir(gates_r->host_f32(), W_hh_r->host_f32(), T, H, true, y, Y.cols, H);
+}
 
 void lstm_forward_train(const ::brotensor::Tensor& X, const ::brotensor::Tensor& W_ih,
                         const ::brotensor::Tensor& W_hh,

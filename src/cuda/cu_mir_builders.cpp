@@ -126,6 +126,7 @@ brass::Function* build_mir_kernel(brass::Module& mod, const MirKey& k) {
         case MirKind::ResampleBwd:
             return kernels::build_resample_bwd_mir(mod, k.op, k.dt0, static_cast<std::uint32_t>(k.flags));
         case MirKind::Lstm:
+            if (k.op == kernels::kLstmStepOp) return kernels::build_lstm_step_mir(mod, k.dt0);
             return kernels::build_lstm_mir(mod, k.op, (k.flags & 1u) != 0, (k.flags & 2u) != 0);
         case MirKind::DeltaRule:
             return kernels::build_delta_rule_mir(mod, k.op, static_cast<std::uint32_t>(k.flags));

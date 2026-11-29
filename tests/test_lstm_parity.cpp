@@ -148,7 +148,97 @@ const LstmCfg kBare     {3, 1, 4, 4,  false, false};
 const LstmCfg kWide     {5, 3, 8, 7,  true,  true};
 const LstmCfg kSingleT  {1, 2, 3, 5,  true,  true};
 
+// ─── inference: lstm_forward (batch 1, one or both directions) ─────────────
+struct InferCfg {
+    int T, I, H;
+    bool bias, bidir;
+};
+
+struct DirWeights {
+    Tensor Wih, Whh, bih, bhh;
+};
+
+DirWeights make_dir(const InferCfg& c, SplitMix64& rng) {
+    DirWeights d{Tensor::mat(4 * c.H, c.I), Tensor::mat(4 * c.H, c.H), {}, {}};
+    fill_random(d.Wih, rng, 0.5f);
+    fill_random(d.Whh, rng, 0.5f);
+    if (c.bias) {
+        d.bih = Tensor::mat(4 * c.H, 1);
+        d.bhh = Tensor::mat(4 * c.H, 1);
+        fill_random(d.bih, rng, 0.3f);
+        fill_random(d.bhh, rng, 0.3f);
+    }
+    return d;
+}
+
+Tensor reversed_rows(const Tensor& X) {
+    Tensor R = Tensor::mat(X.rows, X.cols);
+    for (int t = 0; t < X.rows; ++t)
+        for (int j = 0; j < X.cols; ++j)
+            R.host_f32_mut()[static_cast<std::size_t>(t) * X.cols + j] =
+                X.host_f32()[static_cast<std::size_t>(X.rows - 1 - t) * X.cols + j];
+    return R;
+}
+
+void run_infer(const InferCfg& c, uint64_t seed) {
+    SplitMix64 rng(seed);
+    Tensor X = Tensor::mat(c.T, c.I);
+    fill_random(X, rng, 0.6f);
+    DirWeights f = make_dir(c, rng);
+    DirWeights r = make_dir(c, rng);
+    auto b = [&](Tensor& t) { return c.bias ? &t : nullptr; };
+
+    Tensor cY;
+    brotensor::lstm_forward(X, f.Wih, f.Whh, b(f.bih), b(f.bhh),
+                            c.bidir ? &r.Wih : nullptr, c.bidir ? &r.Whh : nullptr,
+                            c.bidir ? b(r.bih) : nullptr, c.bidir ? b(r.bhh) : nullptr, cY);
+
+    // The CPU recurrence against the training forward: the forward half
+    // directly, the reverse half over the reversed sequence.
+    const int W = c.bidir ? 2 * c.H : c.H;
+    Tensor tY, tG, tC;
+    brotensor::lstm_forward_train(X, f.Wih, f.Whh, b(f.bih), b(f.bhh), nullptr, nullptr, c.T, 1,
+                                  tY, tG, tC, nullptr, nullptr);
+    Tensor half = Tensor::mat(c.T, c.H);
+    for (int t = 0; t < c.T; ++t)
+        for (int j = 0; j < c.H; ++j)
+            half.host_f32_mut()[t * c.H + j] = cY.host_f32()[t * W + j];
+    compare_tensors(tY, half, "lstm_infer_cpu_fwd_vs_train", kAtol, kRtol);
+    if (c.bidir) {
+        Tensor rY;
+        brotensor::lstm_forward_train(reversed_rows(X), r.Wih, r.Whh, b(r.bih), b(r.bhh), nullptr, nullptr,
+                                      c.T, 1, rY, tG, tC, nullptr, nullptr);
+        for (int t = 0; t < c.T; ++t)
+            for (int j = 0; j < c.H; ++j)
+                half.host_f32_mut()[t * c.H + j] = cY.host_f32()[(c.T - 1 - t) * W + c.H + j];
+        compare_tensors(rY, half, "lstm_infer_cpu_rev_vs_train", kAtol, kRtol);
+    }
+
+    const auto g = [](const Tensor& t) { return t.to(gpu_device()); };
+    Tensor gX = g(X), gfWih = g(f.Wih), gfWhh = g(f.Whh), grWih = g(r.Wih), grWhh = g(r.Whh);
+    Tensor gfb1, gfb2, grb1, grb2;
+    if (c.bias) { gfb1 = g(f.bih); gfb2 = g(f.bhh); grb1 = g(r.bih); grb2 = g(r.bhh); }
+    Tensor gY;
+    brotensor::lstm_forward(gX, gfWih, gfWhh, b(gfb1), b(gfb2),
+                            c.bidir ? &grWih : nullptr, c.bidir ? &grWhh : nullptr,
+                            c.bidir ? b(grb1) : nullptr, c.bidir ? b(grb2) : nullptr, gY);
+    compare_tensors(cY, download_to_host(gY), "lstm_infer_Y", kAtol, kRtol);
+}
+
+const InferCfg kInferUni    {9, 6, 13, true, false};
+const InferCfg kInferBi     {9, 6, 13, true, true};
+const InferCfg kInferNoBias {5, 4, 8, false, true};
+const InferCfg kInferOneT   {1, 3, 5, true, true};
+// Kokoro's predictor shape: 640 -> 2x256 bidirectional.
+const InferCfg kInferKokoro {37, 640, 256, true, true};
+
 } // namespace
+
+BT_PARITY_TEST(lstm_infer_uni)     { run_infer(kInferUni,    0x1c00ull); }
+BT_PARITY_TEST(lstm_infer_bi)      { run_infer(kInferBi,     0x1c01ull); }
+BT_PARITY_TEST(lstm_infer_nobias)  { run_infer(kInferNoBias, 0x1c02ull); }
+BT_PARITY_TEST(lstm_infer_one_t)   { run_infer(kInferOneT,   0x1c03ull); }
+BT_PARITY_TEST(lstm_infer_kokoro)  { run_infer(kInferKokoro, 0x1c04ull); }
 
 BT_PARITY_TEST(lstm_fwd_small)    { run_forward(kSmall,   0x1a00ull); }
 BT_PARITY_TEST(lstm_fwd_nobias)   { run_forward(kNoBias,  0x1a01ull); }

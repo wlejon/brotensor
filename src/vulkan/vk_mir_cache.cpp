@@ -146,7 +146,9 @@ const brass::target::SpirvKernel* compile_mir(const MirKey& k) {
             fn = kernels::build_resample_bwd_mir(mod, k.op, k.dt0, static_cast<std::uint32_t>(k.flags));
             break;
         case MirKind::Lstm:
-            fn = kernels::build_lstm_mir(mod, k.op, (k.flags & 1u) != 0, (k.flags & 2u) != 0);
+            fn = k.op == kernels::kLstmStepOp
+                ? kernels::build_lstm_step_mir(mod, k.dt0)
+                : kernels::build_lstm_mir(mod, k.op, (k.flags & 1u) != 0, (k.flags & 2u) != 0);
             break;
         case MirKind::DeltaRule:
             fn = kernels::build_delta_rule_mir(mod, k.op, static_cast<std::uint32_t>(k.flags));

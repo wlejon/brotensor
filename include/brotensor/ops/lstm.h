@@ -25,6 +25,32 @@
 
 namespace brotensor {
 
+// Inference forward over one sequence (batch 1), one direction or both. The
+// input projection of every step is one batched GEMM a direction (b_ih + b_hh
+// folded into its bias); the recurrence is then one launch a step on a GPU,
+// both directions in it: each hidden unit's four gate dot products against
+// h_{t-1}, read in place from Y, and the cell update.
+//
+//   X            : (T, I)
+//   W_ih, W_hh   : (4H, I), (4H, H), gate-row blocks i|f|g|o
+//   b_ih, b_hh   : (4H, 1), or null -> 0
+//   W_ih_r ...   : the reverse direction's, all null for one direction; it
+//                  reads the sequence from t = T-1 down
+//   Y            : OUT (T, H), or (T, 2H) bidirectional: [forward | reverse]
+//
+// FP32 everywhere; FP16 / BF16 on the GPUs (W in X's dtype, cell state FP32).
+// h0 = c0 = 0.
+void lstm_forward(const Tensor& X, const Tensor& W_ih, const Tensor& W_hh,
+                  const Tensor* b_ih, const Tensor* b_hh,
+                  const Tensor* W_ih_r, const Tensor* W_hh_r,
+                  const Tensor* b_ih_r, const Tensor* b_hh_r,
+                  Tensor& Y);
+
+// The recurrence under lstm_forward: gates_f / gates_r are (T, 4H) input
+// projections with both biases in. Y as above.
+void lstm_recurrence(const Tensor& gates_f, const Tensor& W_hh_f,
+                     const Tensor* gates_r, const Tensor* W_hh_r, Tensor& Y);
+
 // Training forward. I (input size) and H (hidden size) are inferred from the
 // weight shapes; T and B are passed explicitly since X folds them into rows.
 //

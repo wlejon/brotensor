@@ -431,6 +431,9 @@
                                                        ::brotensor::Tensor& dW_ih, ::brotensor::Tensor& dW_hh,                                                          \
                                                        ::brotensor::Tensor* db_ih, ::brotensor::Tensor* db_hh,                                                          \
                                                        ::brotensor::Tensor* dh0, ::brotensor::Tensor* dc0))                                                             \
+    X(lstm_recurrence,                         void,  (const ::brotensor::Tensor& gates_f, const ::brotensor::Tensor& W_hh_f,                                           \
+                                                       const ::brotensor::Tensor* gates_r, const ::brotensor::Tensor* W_hh_r,                                         \
+                                                       ::brotensor::Tensor& Y))                                                                                         \
     X(rope_forward,                            void,  (const ::brotensor::Tensor& X, int head_dim, int num_heads, int seq_offset, float theta_base,                     \
                                                        ::brotensor::Tensor& Y))                                                                                         \
     X(rope_backward,                           void,  (const ::brotensor::Tensor& dY, int head_dim, int num_heads, int seq_offset, float theta_base,                    \

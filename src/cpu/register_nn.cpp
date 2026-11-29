@@ -583,6 +583,9 @@ void image_u8_to_f32_nhwc_to_nchw(const uint8_t* src,
                                   int N, int H, int W, int C,
                                   float scale, float bias,
                                   ::brotensor::Tensor& Y);
+void lstm_recurrence(const ::brotensor::Tensor& gates_f, const ::brotensor::Tensor& W_hh_f,
+                     const ::brotensor::Tensor* gates_r, const ::brotensor::Tensor* W_hh_r,
+                     ::brotensor::Tensor& Y);
 void lstm_forward_train(const ::brotensor::Tensor& X, const ::brotensor::Tensor& W_ih,
                         const ::brotensor::Tensor& W_hh,
                         const ::brotensor::Tensor* b_ih, const ::brotensor::Tensor* b_hh,
@@ -678,6 +681,7 @@ void linear_forward_batched_int8w_fp16(const ::brotensor::Tensor& W_int8, const 
 
 void register_cpu_nn_ops(::brotensor::detail::OpsVTable& ops) {
     // ── LSTM ──
+    ops.lstm_recurrence            = &lstm_recurrence;
     ops.lstm_forward_train         = &lstm_forward_train;
     ops.lstm_backward              = &lstm_backward;
 
