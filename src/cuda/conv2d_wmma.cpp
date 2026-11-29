@@ -3,6 +3,7 @@
 
 #include "cu_mir_cache.h"
 #include "cuda_driver.h"
+#include "cuda_profile.h"
 #include "../kernels/mir_conv_mma.h"
 
 #include <algorithm>
@@ -83,6 +84,8 @@ bool launch_conv2d_mma_impl(
         (bias != nullptr ? 1u : 0u) | (aligned_k8 ? 2u : 0u) | (splits > 1 ? 4u : 0u));
     CUfunction fn = mir_function(
         {MirKind::Conv2dMma, op, dt, ::brotensor::Dtype::FP32, 1, ::brotensor::Dtype::FP32, flags});
+    prof::conv_work(M, C_out, static_cast<double>(K), static_cast<double>(N) * C_in * H * W, 2.0,
+                    4.0 * static_cast<double>(splits - 1) * static_cast<double>(n_out), true);
     if (splits == 1) {
         const std::uintptr_t ptrs[] = {addr(X), addr(Wt), addr(bias), addr(Y)};
         const std::int32_t ints[] = {N, C_in, H, W, C_out, H_out, W_out, M, HW_out, K_tot};
@@ -98,6 +101,7 @@ bool launch_conv2d_mma_impl(
     CUfunction ffn = mir_function({MirKind::ConvAux, 7u, dt});
     const std::uintptr_t fptrs[] = {addr(part), addr(Y)};
     const std::int32_t fints[] = {static_cast<std::int32_t>(n_out), static_cast<std::int32_t>(splits - 1)};
+    prof::fold_work(static_cast<double>(n_out), static_cast<double>(splits), 2.0);
     mir_dispatch_args_3d(ffn, static_cast<std::uint32_t>((n_out + 255) / 256), 1u, 1u, 256u,
                          fptrs, fints, {});
     cuda_free(part);

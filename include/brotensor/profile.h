@@ -21,6 +21,11 @@
 //     once: below 1 the GPU is not filled), and achieved TFLOP/s and GB/s with
 //     their share of peak for ops that report their work.
 //
+// BROTENSOR_PROFILE=1 profiles a whole process with no code change: the
+// session starts in init() and the report goes to stderr at exit (any other
+// value but 0 names a file to write it to). It then counts model loading and
+// first-use kernel compiles too: the per-op table is the part to read.
+//
 // CUPTI is loaded at run time: BROTENSOR_CUPTI names the library, else the
 // newest under $CUDA_PATH/extras/CUPTI/lib64 is used; without it the report
 // says so. Tagging each launch costs the host about a microsecond (the report

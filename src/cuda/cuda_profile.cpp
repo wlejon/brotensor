@@ -56,7 +56,23 @@ using CUptiResult = int;
 constexpr CUptiResult kCuptiSuccess = 0;
 constexpr int kKindMemcpy = 1;
 constexpr int kKindMemset = 2;
-constexpr int kKindDriver = 4;  // only so the external correlation records are emitted
+// External correlation records are emitted only beside driver API records,
+// so kind DRIVER is on, and where CUPTI can select APIs every driver API but
+// the ones the wrappers tag is switched off (cupti_driver_cbid.h:
+// cuMemsetD8Async, cuMemcpyHtoD/HtoDAsync/DtoH/DtoHAsync/DtoDAsync_v2,
+// cuMemcpy2DAsync_v2, cuLaunchKernel, cuGraphLaunch): tracing every call
+// slowed a launch-bound model threefold. kDriverCbidLimit runs past the
+// header's CBID_SIZE (784) for newer drivers; unknown ids are refused harmlessly.
+constexpr int kKindDriver = 4;
+constexpr std::uint32_t kTaggedApis[] = {216, 276, 277, 278, 279, 281, 289, 307, 514};
+constexpr std::uint32_t kDriverCbidLimit = 1024;
+
+bool is_tagged_api(std::uint32_t cbid) {
+    for (std::uint32_t t : kTaggedApis) {
+        if (t == cbid) return true;
+    }
+    return false;
+}
 constexpr int kKindConcurrentKernel = 10;
 constexpr int kKindExternalCorrelation = 39;
 constexpr int kExternalCustom0 = 3;
@@ -74,6 +90,7 @@ struct Cupti {
     CUptiResult(BROTENSOR_CUDAAPI* next_record)(std::uint8_t* buffer, std::size_t valid, void** record) = nullptr;
     CUptiResult(BROTENSOR_CUDAAPI* push_external)(int kind, std::uint64_t id) = nullptr;
     CUptiResult(BROTENSOR_CUDAAPI* pop_external)(int kind, std::uint64_t* id) = nullptr;
+    CUptiResult(BROTENSOR_CUDAAPI* enable_driver_api)(std::uint32_t cbid, std::uint8_t enable) = nullptr;  // optional
     bool callbacks_registered = false;
     std::string path;
     bool ok() const {
@@ -144,6 +161,7 @@ Cupti& cupti() {
             resolve(lib, "cuptiActivityGetNextRecord", c.next_record);
             resolve(lib, "cuptiActivityPushExternalCorrelationId", c.push_external);
             resolve(lib, "cuptiActivityPopExternalCorrelationId", c.pop_external);
+            resolve(lib, "cuptiActivityEnableDriverApi", c.enable_driver_api);
             if (c.ok()) {
                 c.path = path;
                 return;
@@ -384,8 +402,12 @@ void session_begin() {
             s.acts.clear();
             s.ext.clear();
         }
-        for (int k : {kKindConcurrentKernel, kKindMemcpy, kKindMemset, kKindDriver, kKindExternalCorrelation}) {
-            c.enable(k);
+        for (int k : {kKindConcurrentKernel, kKindMemcpy, kKindMemset, kKindExternalCorrelation}) c.enable(k);
+        c.enable(kKindDriver);
+        if (c.enable_driver_api) {
+            for (std::uint32_t cbid = 1; cbid < kDriverCbidLimit; ++cbid) {
+                if (!is_tagged_api(cbid)) c.enable_driver_api(cbid, 0);
+            }
         }
         s.host_t0 = Clock::now();
     }
@@ -406,8 +428,12 @@ std::string session_end(int iterations) {
         return out;
     }
     c.flush_all(kFlushForced);
-    for (int k : {kKindConcurrentKernel, kKindMemcpy, kKindMemset, kKindDriver, kKindExternalCorrelation}) {
-        c.disable(k);
+    for (int k : {kKindConcurrentKernel, kKindMemcpy, kKindMemset, kKindExternalCorrelation}) c.disable(k);
+    c.disable(kKindDriver);
+    if (c.enable_driver_api) {
+        for (std::uint32_t cbid = 1; cbid < kDriverCbidLimit; ++cbid) {
+            if (!is_tagged_api(cbid)) c.enable_driver_api(cbid, 1);
+        }
     }
     std::lock_guard<std::mutex> lk(s.mu);
     if (s.acts.empty()) {

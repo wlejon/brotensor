@@ -38,6 +38,8 @@ extern "C" void brotensor_probe_and_register_metal();
 
 namespace brotensor {
 
+namespace detail { void profile_from_env(); }  // profile.cpp
+
 namespace {
 
 std::mutex& init_mutex() {
@@ -133,6 +135,7 @@ void init() {
         global_default_set_flag().store(true, std::memory_order_relaxed);
     }
 
+    detail::profile_from_env();
     init_done_flag().store(true, std::memory_order_release);
 }
 

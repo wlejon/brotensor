@@ -32,13 +32,7 @@ void note_igemm_work(long long M, long long K, int Cout, int Cin, int H, int W, 
     if (!prof::active()) return;
     const double x = gemm ? static_cast<double>(M) * K
                           : static_cast<double>(M / (HWo > 0 ? HWo : 1)) * Cin * H * W;
-    const double bytes = 4.0 * (x + static_cast<double>(Cout) * K + static_cast<double>(M) * Cout);
-    prof::work(2.0 * static_cast<double>(M) * Cout * K, bytes, tc);
-}
-
-// The split-K fold: reads the splits - 1 partial sums and Y, writes Y.
-void note_fold_work(long long n_out, long long splits) {
-    prof::work(static_cast<double>(n_out) * (splits - 1), 4.0 * static_cast<double>(n_out) * (splits + 1), false);
+    prof::conv_work(static_cast<double>(M), Cout, static_cast<double>(K), x, 4.0, 0.0, tc);
 }
 
 // Compute-bound FP32 convs and GEMMs (the 1x1 conv of H = W = 1) go to the
@@ -86,7 +80,7 @@ bool launch_igemm_mma(const float* X, const float* Wt, const float* bias, float*
         CUfunction ffn = mir_function({MirKind::ConvAux, 7u, Dtype::FP32});
         const std::uintptr_t fptrs[] = {addr(part), addr(Y)};
         const std::int32_t fints[] = {static_cast<int>(n_out), static_cast<int>(splits - 1)};
-        note_fold_work(n_out, splits);
+        prof::fold_work(static_cast<double>(n_out), static_cast<double>(splits), 4.0);
         mir_dispatch_args_3d(ffn, grid1d_blocks(n_out, 256), 1u, 1u, 256u, fptrs, fints, {});
         cuda_free(part);
     }
@@ -152,7 +146,7 @@ bool conv2d_igemm_f32(const float* X, const float* Wt, const float* bias, float*
         CUfunction ffn = mir_function({MirKind::ConvAux, 7u, Dtype::FP32});
         const std::uintptr_t fptrs[] = {addr(part), addr(Y)};
         const std::int32_t fints[] = {static_cast<int>(n_out), static_cast<int>(splits - 1)};
-        note_fold_work(n_out, splits);
+        prof::fold_work(static_cast<double>(n_out), static_cast<double>(splits), 4.0);
         mir_dispatch_args_3d(ffn, grid1d_blocks(n_out, 256), 1u, 1u, 256u, fptrs, fints, {});
         cuda_free(part);
     }

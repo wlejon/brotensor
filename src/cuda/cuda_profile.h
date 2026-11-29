@@ -29,6 +29,20 @@ inline void gemm_work(double batch, double m, double n, double k, double a_el, d
     if (active()) work(2.0 * batch * m * n * k, batch * (m * k * a_el + k * n * b_el + m * n * c_el), tensor_cores);
 }
 
+// work() for an implicit-GEMM conv: M output pixels x Cout channels over a K
+// = Cin*kH*kW reduction, reading x_elems input elements and the Cout x K
+// weights and writing Y (all of el bytes), plus split-K partials it writes.
+inline void conv_work(double m, double cout, double k, double x_elems, double el, double partial_bytes,
+                      bool tensor_cores) {
+    if (active()) work(2.0 * m * cout * k, el * (x_elems + cout * k + m * cout) + partial_bytes, tensor_cores);
+}
+
+// work() for a split-K fold: adds the splits - 1 FP32 partials of n_out
+// outputs into Y (y_el bytes an element, read and written).
+inline void fold_work(double n_out, double splits, double y_el) {
+    if (active()) work(n_out * (splits - 1), n_out * (4.0 * (splits - 1) + 2.0 * y_el), false);
+}
+
 // What the driver wrappers report.
 struct Launch {
     CUfunction fn = nullptr;      // kernels (for occupancy)
