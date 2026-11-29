@@ -6,6 +6,9 @@
 #include "detail/cuda_check.h"
 #include "../vulkan/shaders/op_codes.h"
 
+#include <brotensor/ops/activation.h>
+#include <brotensor/ops/elementwise.h>
+
 #include <algorithm>
 #include <cstdint>
 #include <limits>
@@ -68,13 +71,35 @@ void dispatch_mir_gemm_simt(const void* a, Dtype dt_a,
                             const Device& dev) {
     if (batch <= 0 || m <= 0 || n <= 0) return;
     // A large FP32 X W^T goes to the tensor cores, operands split into BF16
-    // hi + lo (FP32's range, ~17 bits), sums in FP32.
+    // hi + lo (FP32's range, ~17 bits), sums in FP32. The epilogue's
+    // activation and accumulate (bias, then act, then += C) run as one pass
+    // after it: the kernel splits K, so its own epilogue sees partial sums.
     if (batch == 1 && !ta && !nb && dt_a == Dtype::FP32 && dt_b == Dtype::FP32 && dt_c == Dtype::FP32 &&
-        (bias == nullptr || dt_bias == Dtype::FP32) && epi == EPI_STORE && act == 0 &&
-        lda == k && ldb == k && ldc == n &&
-        gemm_f32_nt_mma(static_cast<const float*>(a), static_cast<const float*>(b),
-                        static_cast<const float*>(bias), static_cast<float*>(c), m, n, k)) {
-        return;
+        (bias == nullptr || dt_bias == Dtype::FP32) && (epi == EPI_STORE || epi == EPI_ACCUM) &&
+        act >= LACT_NONE && act <= LACT_QUICK_GELU && lda == k && ldb == k && ldc == n) {
+        Tensor tmp;
+        float* y = static_cast<float*>(c);
+        if (epi == EPI_ACCUM) {
+            tmp = Tensor::empty_on(dev, m, n, Dtype::FP32);
+            y = static_cast<float*>(tmp.data);
+        }
+        if (gemm_f32_nt_mma(static_cast<const float*>(a), static_cast<const float*>(b),
+                            static_cast<const float*>(bias), y, m, n, k)) {
+            Tensor yv = Tensor::view(dev, y, m, n, Dtype::FP32);
+            switch (act) {
+                case LACT_RELU:       ::brotensor::relu_forward(yv, yv); break;
+                case LACT_GELU_TANH:  ::brotensor::gelu_forward(yv, yv); break;
+                case LACT_GELU_EXACT: ::brotensor::gelu_exact_forward(yv, yv); break;
+                case LACT_SILU:       ::brotensor::silu_forward(yv, yv); break;
+                case LACT_QUICK_GELU: ::brotensor::quick_gelu_forward(yv, yv); break;
+                default: break;
+            }
+            if (epi == EPI_ACCUM) {
+                Tensor cv = Tensor::view(dev, c, m, n, Dtype::FP32);
+                ::brotensor::add_inplace(cv, yv);
+            }
+            return;
+        }
     }
     // A few rows against a wide (k, n) B: a 64/128-row tile would be mostly
     // padding, so each thread streams 4 columns of B instead (Gemv NN).

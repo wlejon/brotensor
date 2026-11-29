@@ -179,6 +179,9 @@ BT_PARITY_TEST(fp32_operands) {
     check(5, 128, 200, 3, kStore, false, true, Dtype::FP32, 0x72);
     check(300, 768, 768, 2, kStore, true, true, Dtype::FP32, 0x73);
     check(37, 256, 512, 4, kAcc, true, true, Dtype::FP32, 0x74);
+    // Past 2^24 multiply-adds: the tensor-core GEMM, then act / accumulate.
+    check(320, 512, 512, 3, kAcc, true, true, Dtype::FP32, 0x78);
+    check(256, 1024, 512, 3, kStore, true, false, Dtype::FP32, 0x79);
     check(64, 256, 128, 0, kAcc, false, false, Dtype::FP32, 0x75);
     check(21, 128, 100, 0, kGeglu, false, true, Dtype::FP32, 0x76);
     check(9, 256, 128, 0, kSwiglu, false, false, Dtype::FP32, 0x77);
