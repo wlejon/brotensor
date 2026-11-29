@@ -109,7 +109,7 @@ Free functions for sizing a buffer without special-casing the quant carriers:
 
 Times are CUPTI activity records, stamped by the GPU, so the profiler adds nothing to the streams and a host-bound region is measured as it runs; tagging each launch costs the host about 0.2 µs. CUPTI loads at run time: `BROTENSOR_CUPTI` names the library, otherwise the newest under `$CUDA_PATH/extras/CUPTI/lib64` (or `/usr/local/cuda` on Linux) is used, and without one the report says so. Peaks come from the device's clocks, memory bus and SM architecture; the tensor peak is the dense FP16/BF16-in, FP32-accumulate `mma.sync` rate, which GeForce parts run at half the rate of their workstation siblings. Other backends return a line saying profiling is CUDA only.
 
-An op reports its work with `detail::cuda::prof::work(flops, bytes, tensor_cores)` just before its launch (`src/cuda/cuda_profile.h`); the FP32 implicit-GEMM convs (SIMT and tensor-core), their split-K fold, and the SIMT GEMM / GEMV paths do.
+An op reports its work with `detail::cuda::prof::work(flops, bytes, tensor_cores)` (or `gemm_work` for a GEMM shape) just before its launch (`src/cuda/cuda_profile.h`). The FP32 implicit-GEMM convs (SIMT and tensor-core) and their split-K fold, the SIMT GEMM / GEMV paths, the tensor-core GEMMs (batched, strided, split-K, NN), unary and binary elementwise ops, and row / column norms do; other kernels show time and fill only.
 
 ## safetensors (`<brotensor/safetensors.h>`)
 
