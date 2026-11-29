@@ -19,6 +19,10 @@
 #endif
 
 #include <array>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -70,6 +74,21 @@ std::string key_string_for(const MirKey& k) {
            std::to_string(k.aux);
 }
 
+// BROTENSOR_MIR_TIMING=1: one stderr line per kernel compiled in this process,
+// with where its time went (MIR build, brass optimize, PTX emit, the driver's
+// load of the PTX into a cubin) and which cache tier answered.
+bool mir_timing_enabled() {
+    static const bool on = [] {
+        const char* v = std::getenv("BROTENSOR_MIR_TIMING");
+        return v && *v && *v != '0';
+    }();
+    return on;
+}
+
+double ms_since(std::chrono::steady_clock::time_point t) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+}
+
 bool ptr_ok(std::uintptr_t p, Dtype dt, int lanes) {
     if (p == 0) return true;
     const std::uintptr_t req =
@@ -96,14 +115,23 @@ CUfunction compile_mir(const MirKey& k, int dev) {
         disk_sig += ":nt" + std::to_string(ptx_opts.maxntid[0]) +
                     "_mc" + std::to_string(ptx_opts.minnctapersm);
     }
+    using clock = std::chrono::steady_clock;
+    const auto t_start = clock::now();
+    double ms_build = 0.0, ms_opt = 0.0, ms_emit = 0.0, ms_load = 0.0;
+    const char* tier = "cubin";
     auto& jit_eng = jit::CudaJitEngine::for_device(dev);
     CUfunction cu_fn = jit_eng.try_load_direct_cubin(mem_key, disk_sig);
     if (!cu_fn) {
         std::string ptx;
         std::string fn_name = mem_key;
+        tier = "ptx";
         if (!brotensor::jit::KernelDiskCache::instance().load_ptx(disk_sig, ptx)) {
+            tier = "compile";
+            auto t = clock::now();
             brass::Module mod("cu_mir");
             brass::Function* fn = build_mir_kernel(mod, k);
+            ms_build = ms_since(t);
+            t = clock::now();
             {
                 brass::GpuOptOptions gopt;
                 gopt.opt_level = 2;
@@ -120,8 +148,11 @@ CUfunction compile_mir(const MirKey& k, int dev) {
                 gopt.enable_load_coalesce = !mma_loop;
                 brass::optimize_gpu_function(*fn, mod, gopt);
             }
+            ms_opt = ms_since(t);
+            t = clock::now();
             fn_name = std::string(fn->name());
             ptx = brass::target::PtxTarget::emit_function(*fn, ptx_opts);
+            ms_emit = ms_since(t);
             brotensor::jit::KernelDiskCache::instance().store_ptx(disk_sig, ptx);
         } else {
             const std::size_t pos = ptx.find(".visible .entry ");
@@ -133,7 +164,27 @@ CUfunction compile_mir(const MirKey& k, int dev) {
                 }
             }
         }
+        const auto t = clock::now();
         cu_fn = jit_eng.get_function_cached(mem_key, disk_sig, ptx, fn_name);
+        ms_load = ms_since(t);
+    }
+    if (mir_timing_enabled()) {
+        // Wall clock, so the line sits against a host's timestamped log.
+        const auto now = std::chrono::system_clock::now();
+        const std::time_t tt = std::chrono::system_clock::to_time_t(now);
+        std::tm tm{};
+#if defined(_WIN32)
+        localtime_s(&tm, &tt);
+#else
+        localtime_r(&tt, &tm);
+#endif
+        const int msec = static_cast<int>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 1000);
+        std::fprintf(stderr,
+                     "[%02d:%02d:%02d.%03d] brotensor mir: %-44s %-7s total %8.1f ms  build %7.1f  opt %8.1f  "
+                     "emit %7.1f  load %8.1f\n",
+                     tm.tm_hour, tm.tm_min, tm.tm_sec, msec, mem_key.c_str(), tier, ms_since(t_start), ms_build,
+                     ms_opt, ms_emit, ms_load);
     }
 
     MirCache& cache = mir_cache(dev);
