@@ -45,22 +45,28 @@ Value* emit_tanh(Ctx& c, Value* x) {
     return c.b.build_select(c.b.build_slt(ax, c.f32(0.25f)), small, large);
 }
 
+// Single-precision erf, under 1 ulp: |x| <= 0.927734375 is x + x P(x^2); above,
+// 1 - exp(Q(|x|)) with the sign restored. No division (an epilogue that runs it
+// per element, a GEMM's GeGLU, stays cheap); the exp underflows to 0 for large
+// |x|, giving exactly 1.
 Value* emit_erf(Ctx& c, Value* x) {
-    Value* ax = c.kb.fmin(c.kb.fabs(x), c.f32(20.0f));
-    Value* x2 = c.b.build_mul(ax, ax);
-    static constexpr float kErfMac[] = {
-        1.0f, -1.0f / 3.0f, 0.1f, -1.0f / 42.0f, 1.0f / 216.0f, -1.0f / 1320.0f};
-    Value* small = c.b.build_mul(c.b.build_mul(c.f32(1.1283791670955126f), ax), horner(c, x2, kErfMac));
+    Value* ax = c.kb.fabs(x);
+    Value* s = c.b.build_mul(x, x);
+    static constexpr float kSmall[] = {
+        1.28379166e-1f, -3.76125336e-1f, 1.12819925e-1f, -2.67681349e-2f,
+        4.99119423e-3f, -5.96761703e-4f};
+    Value* small = c.b.build_fma_f32(horner(c, s, kSmall), x, x);
 
-    Value* t = c.b.build_sdiv(c.f32(1.0f), c.b.build_fma_f32(ax, c.f32(0.5f), c.f32(1.0f)));
-    static constexpr float kErfcPoly[] = {
-        -1.26551223f,  1.00002368f,  0.37409196f,  0.09678418f, -0.18628806f,
-         0.27886807f, -1.13520398f,  1.48851587f, -0.82215223f,  0.17087277f};
-    Value* p = horner(c, t, kErfcPoly);
-    Value* erfc_exp = emit_exp(c, c.b.build_sub(p, x2));
-    Value* large = c.b.build_sub(c.f32(1.0f), c.b.build_mul(t, erfc_exp));
-    Value* mag = c.b.build_select(c.b.build_slt(ax, c.f32(0.5f)), small, large);
-    return c.b.build_select(c.b.build_slt(x, c.f32(0.0f)), c.b.build_neg(mag), mag);
+    Value* r = c.b.build_fma_f32(c.f32(-1.72853470e-5f), ax, c.f32(3.83197126e-4f));
+    Value* u = c.b.build_fma_f32(c.f32(-3.88396438e-3f), ax, c.f32(2.42546219e-2f));
+    r = c.b.build_fma_f32(r, s, u);
+    r = c.b.build_fma_f32(r, ax, c.f32(-1.06777877e-1f));
+    r = c.b.build_fma_f32(r, ax, c.f32(-6.34846687e-1f));
+    r = c.b.build_fma_f32(r, ax, c.f32(-1.28717512e-1f));
+    r = c.b.build_fma_f32(r, ax, c.b.build_neg(ax));
+    Value* mag = c.b.build_sub(c.f32(1.0f), emit_exp(c, r));
+    Value* large = c.b.build_select(c.b.build_slt(x, c.f32(0.0f)), c.b.build_neg(mag), mag);
+    return c.b.build_select(c.b.build_sgt(ax, c.f32(0.927734375f)), large, small);
 }
 
 Value* emit_gelu_tanh(Ctx& c, Value* x) {
