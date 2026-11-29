@@ -2,12 +2,17 @@
 
 #include "cu_mir_cache.h"
 #include "cuda_driver.h"
+#include "detail/cuda_check.h"
 #include "../vulkan/shaders/op_codes.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+
+namespace brotensor {
+void* cuda_current_stream();
+}
 
 namespace brotensor::detail::cuda {
 
@@ -94,19 +99,32 @@ void dispatch_mir_gemm_simt(const void* a, Dtype dt_a,
             // A is stored (k, m)); down B's column (or along its row when B is (n, k)).
             const std::int64_t a_k = ta ? lda : 1;
             const std::int64_t b_k = nb ? ldb : 1;
-            in_split = true;
-            dispatch_mir_gemm_simt(a, dt_a, b, dt_b, c, dt_c, nullptr, dt_bias, 1, m, n, k0,
-                                   lda, ldb, ldc, 0, 0, 0, ta, nb, EPI_STORE, 0, dev);
-            in_split = false;
-            Tensor part = Tensor::empty_on(dev, (S - 1) * m, n, Dtype::FP32);
+            // A 16-bit C takes chunk 0 as an FP32 partial too (C zeroed, every
+            // chunk folded), so the sum is rounded to C's dtype once.
+            const bool c32 = (dt_c == Dtype::FP32);
+            const int np = c32 ? S - 1 : S;
             const std::int64_t mn = static_cast<std::int64_t>(m) * n;
+            Tensor part = Tensor::empty_on(dev, np * m, n, Dtype::FP32);
+            in_split = true;
+            if (c32) {
+                dispatch_mir_gemm_simt(a, dt_a, b, dt_b, c, dt_c, nullptr, dt_bias, 1, m, n, k0,
+                                       lda, ldb, ldc, 0, 0, 0, ta, nb, EPI_STORE, 0, dev);
+            } else {
+                BROTENSOR_CUDA_CHECK(memset_zero_async(
+                    c, static_cast<std::size_t>(mn) * elem_sz(dt_c),
+                    reinterpret_cast<CUstream>(::brotensor::cuda_current_stream())));
+                dispatch_mir_gemm_simt(a, dt_a, b, dt_b, part.data, Dtype::FP32, nullptr, dt_bias, 1,
+                                       m, n, k0, lda, ldb, n, 0, 0, 0, ta, nb, EPI_STORE, 0, dev);
+            }
+            in_split = false;
+            void* rest = c32 ? part.data : ptr_add_elems_mut(part.data, mn, Dtype::FP32);
             dispatch_mir_gemm_simt(ptr_add_elems(a, k0 * a_k, dt_a), dt_a,
                                    ptr_add_elems(b, k0 * b_k, dt_b), dt_b,
-                                   part.data, Dtype::FP32, nullptr, dt_bias, S - 1, m, n, kc,
+                                   rest, Dtype::FP32, nullptr, dt_bias, S - 1, m, n, kc,
                                    lda, ldb, n, kc * a_k, kc * b_k, mn, ta, nb, EPI_STORE, 0, dev);
             CUfunction ffn = mir_function({MirKind::ConvAux, 7u, dt_c});
             const std::uintptr_t fptrs[] = {addr(part.data), addr(c)};
-            const std::int32_t fints[] = {static_cast<std::int32_t>(mn), S - 1};
+            const std::int32_t fints[] = {static_cast<std::int32_t>(mn), np};
             mir_dispatch_args_3d(ffn, static_cast<std::uint32_t>(cdiv64(mn, 256u)), 1u, 1u, 256u,
                                  fptrs, fints, {});
             return;
