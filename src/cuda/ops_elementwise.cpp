@@ -2,6 +2,7 @@
 
 #include "cu_mir_cache.h"
 #include "cuda_driver.h"
+#include "cuda_profile.h"
 #include "detail/cuda_check.h"
 #include "../vulkan/shaders/op_codes.h"
 
@@ -50,6 +51,7 @@ void unary(const char* op, const Tensor& x, Tensor& y, std::uint32_t code,
     if (n == 0) return;
     const int lanes = mir_vec_lanes(x.dtype, n, addr(x.data), addr(y.data));
     CUfunction fn = mir_function({MirKind::Unary, code, x.dtype, x.dtype, static_cast<std::uint8_t>(lanes)});
+    prof::work(0.0, 2.0 * n * dtype_size_bytes(x.dtype), false);
     mir_dispatch_5(fn, mir_groups_1d(n, lanes), x.data, y.data, n, a, b);
 }
 
@@ -71,6 +73,7 @@ void binary(const char* op, Tensor& y, const Tensor& x, std::uint32_t code,
     if (n == 0) return;
     const int lanes = mir_vec_lanes_mixed(y.dtype, x.dtype, n, addr(y.data), addr(x.data));
     CUfunction fn = mir_function({MirKind::Binary, code, y.dtype, x.dtype, static_cast<std::uint8_t>(lanes)});
+    prof::work(0.0, static_cast<double>(n) * (2.0 * dtype_size_bytes(y.dtype) + dtype_size_bytes(x.dtype)), false);
     mir_dispatch_5(fn, mir_groups_1d(n, lanes), y.data, x.data, n, a, b);
 }
 
@@ -211,6 +214,7 @@ void add_inplace(Tensor& y, const Tensor& x) {
     if (n == 0) return;
     const int lanes = mir_vec_lanes_mixed(y.dtype, x.dtype, n, addr(y.data), addr(x.data));
     CUfunction fn = mir_function({MirKind::Binary, BOP_ADD, y.dtype, x.dtype, static_cast<std::uint8_t>(lanes)});
+    prof::work(0.0, static_cast<double>(n) * (2.0 * dtype_size_bytes(y.dtype) + dtype_size_bytes(x.dtype)), false);
     mir_dispatch_5(fn, mir_groups_1d(n, lanes), y.data, x.data, n, 0.0f, 0.0f);
 }
 

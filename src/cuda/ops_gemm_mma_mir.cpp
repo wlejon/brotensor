@@ -1,6 +1,7 @@
 #include "ops_gemm_mma_mir.h"
 
 #include "cu_mir_cache.h"
+#include "cuda_profile.h"
 #include "ops_gemm_mir.h"
 #include "../kernels/mir_gemm_mma.h"
 
@@ -54,6 +55,8 @@ void dispatch_mma_kernel(Dtype dt, const void* a, const void* w, void* c,
     };
     const std::uint32_t gz = has_partial ? static_cast<std::uint32_t>(splits)
                                          : static_cast<std::uint32_t>(batch);
+    // Split K: the splits share one product, C written as FP32 partials.
+    prof::gemm_work(batched ? batch : 1, m, n, k, 2.0, 2.0, has_partial ? 4.0 * splits : 2.0, true);
     if (batched) {
         const std::int32_t ints[] = {m, n, k, kps, gy, sa, sb, sc};
         mir_dispatch_args_3d(
@@ -223,6 +226,7 @@ bool launch_mir_gemm_mma_strided(Dtype dt, const void* a, int lda, const void* w
         reinterpret_cast<std::uintptr_t>(a), reinterpret_cast<std::uintptr_t>(w),
         reinterpret_cast<std::uintptr_t>(c), 0u, 0u};
     const int kps = cdiv_i(k, 32);
+    prof::gemm_work(batch, m, n, k, 2.0, 2.0, c_f32 ? 4.0 : 2.0, true);
     if (batched) {
         const std::int32_t ints[] = {m, n, k, kps, gy, static_cast<std::int32_t>(sa),
                                      static_cast<std::int32_t>(sw), static_cast<std::int32_t>(sc),
@@ -260,6 +264,7 @@ bool launch_mir_gemm_mma_nn_strided(Dtype dt, const void* a, int lda, const void
     const std::uintptr_t ptrs[] = {
         reinterpret_cast<std::uintptr_t>(a), reinterpret_cast<std::uintptr_t>(b),
         reinterpret_cast<std::uintptr_t>(c)};
+    prof::gemm_work(batch, m, n, k, 2.0, 2.0, c_f32 ? 4.0 : 2.0, true);
     if (batched) {
         const std::int32_t ints[] = {m, n, k, gy, static_cast<std::int32_t>(sa),
                                      static_cast<std::int32_t>(sb), static_cast<std::int32_t>(sc),

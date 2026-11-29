@@ -2,6 +2,7 @@
 
 #include "cu_mir_cache.h"
 #include "cuda_driver.h"
+#include "cuda_profile.h"
 #include "../kernels/mir_norm.h"
 #include "../vulkan/shaders/op_codes.h"
 
@@ -77,6 +78,9 @@ void run_norm(NormDtypes dts, std::uint32_t mode, const NormLaunch& nl) {
     CUfunction fn = mir_function(
         {MirKind::Norm, mode, dts.x, dts.y, static_cast<std::uint8_t>(lanes), dts.g, flags});
     const std::uint32_t groups = cols ? (nl.d + 31u) / 32u : nl.rows;
+    // A row norm reads x and writes y; a column reduction reads x.
+    prof::work(0.0, static_cast<double>(nl.rows) * nl.d *
+                        (dtype_size_bytes(dts.x) + (cols ? 0 : dtype_size_bytes(dts.y))), false);
     mir_dispatch_norm(
         fn, (std::min)(groups, 65535u),
         nl.x, nl.y, nl.g, nl.b, nl.xh, nl.s0, nl.s1,

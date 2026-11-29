@@ -3,6 +3,7 @@
 
 #include "cu_mir_cache.h"
 #include "cuda_driver.h"
+#include "cuda_profile.h"
 #include "detail/cuda_check.h"
 #include "ops_gemm_mir.h"
 #include "../kernels/mir_gemm_mma.h"
@@ -89,6 +90,7 @@ bool launch_nn_mma(Dtype dt, const void* a, const void* b, void* c, int m, int n
         reinterpret_cast<std::uintptr_t>(c),
     };
     const std::int32_t ints[] = {m, n, k, gy};
+    prof::gemm_work(1, m, n, k, 2.0, 2.0, 2.0, true);
     mir_dispatch_args_3d(fn, static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy), 1u,
                          tcfg.threads, ptrs, ints, {});
     return true;

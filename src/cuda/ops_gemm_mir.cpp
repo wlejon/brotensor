@@ -47,13 +47,11 @@ std::uint8_t* ptr_add_elems_mut(void* p, std::int64_t elems, Dtype dt) {
     return static_cast<std::uint8_t*>(p) + static_cast<std::size_t>(elems) * elem_sz(dt);
 }
 
-// The profiler's work for `batch` (m, k) x (k, n) products on the FP32 pipes:
-// each operand and C crossing DRAM once.
+// The profiler's work for `batch` products on the FP32 pipes.
 void note_gemm_work(int batch, int m, int n, int k, Dtype dt_a, Dtype dt_b, Dtype dt_c) {
     if (!prof::active()) return;
-    const double bt = batch, M = m, N = n, K = k;
-    prof::work(2.0 * bt * M * N * K,
-               bt * (M * K * elem_sz(dt_a) + K * N * elem_sz(dt_b) + M * N * elem_sz(dt_c)), false);
+    prof::gemm_work(batch, m, n, k, static_cast<double>(elem_sz(dt_a)), static_cast<double>(elem_sz(dt_b)),
+                    static_cast<double>(elem_sz(dt_c)), false);
 }
 
 }  // namespace

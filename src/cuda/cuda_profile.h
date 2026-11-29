@@ -22,6 +22,13 @@ inline bool active() { return g_active.load(std::memory_order_relaxed); }
 // from DRAM at least. Ignored when no session is active.
 void work(double flops, double bytes, bool tensor_cores);
 
+// work() for `batch` (m, k) x (k, n) products whose operands and C (elements
+// of a_el, b_el, c_el bytes) each cross DRAM once.
+inline void gemm_work(double batch, double m, double n, double k, double a_el, double b_el, double c_el,
+                      bool tensor_cores) {
+    if (active()) work(2.0 * batch * m * n * k, batch * (m * k * a_el + k * n * b_el + m * n * c_el), tensor_cores);
+}
+
 // What the driver wrappers report.
 struct Launch {
     CUfunction fn = nullptr;      // kernels (for occupancy)
