@@ -3,6 +3,10 @@
 // (MirKind::AttnSoftmax, Cast) + CUDA GEMMs / gather_rows.
 
 #include "cu_mir_cache.h"
+#include "cuda_driver.h"
+#include "ops_gemm_mir.h"
+#include "ops_gemm_mma_mir.h"
+#include "../vulkan/shaders/op_codes.h"
 
 #include <brotensor/detail/dispatch.h>
 #include <brotensor/tensor.h>
@@ -23,7 +27,6 @@ using ::brotensor::Tensor;
 // Defined in batched_ops.cu / gemm.cu / matmul.cu / concat.cu / ops_spatial.cpp.
 void linear_forward_batched(const Tensor& W, const Tensor& bias, const Tensor& X_BD, Tensor& Y_BD);
 void linear_forward_batched_fp16(const Tensor& W, const Tensor* bias, const Tensor& X_BD, Tensor& Y_BD);
-void matmul(const Tensor& A, const Tensor& B, Tensor& C);
 void copy_d2d(const Tensor& src, int src_off, Tensor& dst, int dst_off, int n);
 void copy_d2d_strided(const Tensor& src, int src_off, int src_pitch,
                       Tensor& dst, int dst_off, int dst_pitch, int width, int height);
@@ -51,20 +54,6 @@ const Tensor* present(const Tensor* t) noexcept {
 
 std::uintptr_t addr(const void* p) noexcept {
     return reinterpret_cast<std::uintptr_t>(p);
-}
-
-void* byte_off(void* p, std::size_t bytes) noexcept {
-    return static_cast<char*>(p) + bytes;
-}
-
-void cast_to_f32(const Tensor& src, Tensor& dst) {
-    const long long n_ll = src.size();
-    if (n_ll <= 0) return;
-    const std::uint32_t n = static_cast<std::uint32_t>(n_ll);
-    const int lanes = mir_vec_lanes_mixed(src.dtype, Dtype::FP32, n, addr(src.data), addr(dst.data));
-    CUfunction fn = mir_function(
-        {MirKind::Cast, 0u, src.dtype, Dtype::FP32, static_cast<std::uint8_t>(lanes)});
-    mir_dispatch_cast(fn, mir_groups_1d(n, lanes), src.data, dst.data, n);
 }
 
 void project_typed(const Tensor& X, const Tensor& W, const Tensor* b, Tensor& Y,
@@ -160,73 +149,76 @@ void sam_attention(const char* op, const Tensor& X, const Tensor& Wq, const Tens
     project_typed(Xu, Wk, present(bk), K, dt == Dtype::FP32 ? &zero_d : nullptr);
     project_typed(Xu, Wv, present(bv), V, dt == Dtype::FP32 ? &zero_d : nullptr);
 
-    Tensor Q_f32_buf;
-    const Tensor* Q_f32p = &Q;
-    if (dt != Dtype::FP32) {
-        Q_f32_buf = Tensor::empty_on(dev, R, D, Dtype::FP32);
-        cast_to_f32(Q, Q_f32_buf);
-        Q_f32p = &Q_f32_buf;
-    }
-
+    // Per head h, every unit u is one batch entry of a strided GEMM: the
+    // head's columns are read in place (leading dimension D) and units sit
+    // Lu * D apart, so there is no head split and no per-(unit, head) launch.
+    // Scores and the rel-pos factors are laid out [h][u][Lu][...] — panel
+    // b = h U + u at rows b Lu .. — the order the SAM softmax indexes. Score
+    // and probability rows have pitch Lp (Lu rounded up to 8) so every row
+    // starts 16-byte aligned for the tensor-core loads; P's pad columns are
+    // zero, which the PV GEMM reads up to the next multiple of 8.
     const int ph = 2 * gh - 1, pw = 2 * gw - 1;
-    Tensor Q_uh = Tensor::empty_on(dev, H * Lu, dh, Dtype::FP32);
-    Tensor K_uh = Tensor::empty_on(dev, H * Lu, dh, dt);
-    Tensor V_uh = Tensor::empty_on(dev, H * Lu, dh, dt);
-    Tensor Bh = Tensor::empty_on(dev, H * Lu, ph, Dtype::FP32);
-    Tensor Bw = Tensor::empty_on(dev, H * Lu, pw, Dtype::FP32);
-    Tensor S = Tensor::empty_on(dev, H * Lu, Lu, Dtype::FP32);
+    const int Lp = (Lu + 7) & ~7;
+    const long long rows_all = static_cast<long long>(H) * R;
+    need(op, rows_all * Lp <= 0x7fffffffLL, "attention scores too large");
+    Tensor Bh = Tensor::empty_on(dev, static_cast<int>(rows_all), ph, Dtype::FP32);
+    Tensor Bw = Tensor::empty_on(dev, static_cast<int>(rows_all), pw, Dtype::FP32);
+    Tensor S = Tensor::empty_on(dev, static_cast<int>(rows_all), Lp, Dtype::FP32);
     Tensor P_tmp;
-    if (dt != Dtype::FP32) P_tmp = Tensor::empty_on(dev, H * Lu, Lu, dt);
-    Tensor Y_uh = Tensor::empty_on(dev, H * Lu, dh, dt);
+    if (dt != Dtype::FP32) P_tmp = Tensor::zeros_on(dev, static_cast<int>(rows_all), Lp, dt);
+    void* p_buf = (dt == Dtype::FP32) ? S.data : P_tmp.data;
     Tensor Yc = Tensor::empty_on(dev, R, D, dt);
 
-    Tensor zb_ph = Tensor::zeros_on(dev, ph, 1, Dtype::FP32);
-    Tensor zb_pw = Tensor::zeros_on(dev, pw, 1, Dtype::FP32);
-    Tensor zb_lu = Tensor::zeros_on(dev, Lu, 1, Dtype::FP32);
+    const long long LuD = static_cast<long long>(Lu) * D;
+    const long long LuLp = static_cast<long long>(Lu) * Lp;
+    const int sms = sm_count();
+    auto off = [&](const void* p, long long elems, std::size_t esz) {
+        return static_cast<const char*>(p) + elems * static_cast<long long>(esz);
+    };
+    for (int h = 0; h < H; ++h) {
+        const void* qh = off(Q.data, static_cast<long long>(h) * dh, es);
+        const void* kh = off(K.data, static_cast<long long>(h) * dh, es);
+        float* bh = static_cast<float*>(Bh.data) + static_cast<long long>(h) * R * ph;
+        float* bw = static_cast<float*>(Bw.data) + static_cast<long long>(h) * R * pw;
+        float* sh = static_cast<float*>(S.data) + static_cast<long long>(h) * R * Lp;
+        dispatch_mir_gemm_simt(qh, dt, rel_h.data, dt, bh, Dtype::FP32, nullptr, Dtype::FP32,
+                               1, R, ph, dh, D, dh, ph, 0, 0, 0, false, false, EPI_STORE, 0, dev);
+        dispatch_mir_gemm_simt(qh, dt, rel_w.data, dt, bw, Dtype::FP32, nullptr, Dtype::FP32,
+                               1, R, pw, dh, D, dh, pw, 0, 0, 0, false, false, EPI_STORE, 0, dev);
+        if (dt == Dtype::FP32 ||
+            !mma_gemm::launch_mir_gemm_mma_strided(dt, qh, D, kh, D, sh, Lp, true, U, Lu, Lu, dh,
+                                                   LuD, LuD, LuLp, sms)) {
+            dispatch_mir_gemm_simt(qh, dt, kh, dt, sh, Dtype::FP32, nullptr, Dtype::FP32,
+                                   U, Lu, Lu, dh, D, D, Lp, LuD, LuD, LuLp,
+                                   false, false, EPI_STORE, 0, dev);
+        }
+    }
+
     CUfunction sm_fn = mir_function(
         {MirKind::AttnSoftmax, 2u, dt, Dtype::FP32, 1, Dtype::FP32, 0u});
     const std::uint32_t sm_bhs =
         static_cast<std::uint32_t>(gw) | (static_cast<std::uint32_t>(gh) << 16);
-    const std::uint32_t sm_rows = static_cast<std::uint32_t>(H * Lu);
-
-    for (int u = 0; u < U; ++u) {
-        for (int h = 0; h < H; ++h) {
-            copy_d2d_strided(*Q_f32p, u * Lu * D + h * dh, D, Q_uh, h * Lu * dh, dh, dh, Lu);
-            copy_d2d_strided(K, u * Lu * D + h * dh, D, K_uh, h * Lu * dh, dh, dh, Lu);
-            copy_d2d_strided(V, u * Lu * D + h * dh, D, V_uh, h * Lu * dh, dh, dh, Lu);
-        }
-        linear_forward_batched(rel_h, zb_ph, Q_uh, Bh);
-        linear_forward_batched(rel_w, zb_pw, Q_uh, Bw);
-
-        const std::size_t q_stride_f = static_cast<std::size_t>(Lu) * dh * sizeof(float);
-        const std::size_t k_stride_dt = static_cast<std::size_t>(Lu) * dh * es;
-        const std::size_t s_stride_f = static_cast<std::size_t>(Lu) * Lu * sizeof(float);
-        const std::size_t p_stride_dt = static_cast<std::size_t>(Lu) * Lu * es;
-
-        for (int h = 0; h < H; ++h) {
-            const Tensor qh = Tensor::view(dev, byte_off(Q_uh.data, h * q_stride_f), Lu, dh, Dtype::FP32);
-            const Tensor kh = Tensor::view(dev, byte_off(K_uh.data, h * k_stride_dt), Lu, dh, dt);
-            Tensor sh = Tensor::view(dev, byte_off(S.data, h * s_stride_f), Lu, Lu, Dtype::FP32);
-            linear_forward_batched(kh, zb_lu, qh, sh);
-        }
-
-        void* p_buf = (dt == Dtype::FP32) ? S.data : P_tmp.data;
+    const std::uint32_t sm_rows = static_cast<std::uint32_t>(rows_all);
+    {
         const std::uintptr_t ptrs[] = {
             addr(S.data), addr(p_buf), addr(Bh.data), addr(Bw.data), 0};
         const std::int32_t ints[] = {
-            static_cast<std::int32_t>(sm_rows), Lu, Lu, 0, Lu, Lu, 0,
+            static_cast<std::int32_t>(sm_rows), Lu, Lu, 0, Lp, Lp, 0,
             static_cast<std::int32_t>(sm_bhs)};
         const float flts[] = {scale};
         mir_dispatch_args(sm_fn, std::clamp(sm_rows, 1u, 65535u), 256u, ptrs, ints, flts);
+    }
 
-        for (int h = 0; h < H; ++h) {
-            const Tensor ph_v = Tensor::view(dev, byte_off(p_buf, h * p_stride_dt), Lu, Lu, dt);
-            const Tensor vh_v = Tensor::view(dev, byte_off(V_uh.data, h * k_stride_dt), Lu, dh, dt);
-            Tensor yh_v = Tensor::view(dev, byte_off(Y_uh.data, h * k_stride_dt), Lu, dh, dt);
-            matmul(ph_v, vh_v, yh_v);
-        }
-        for (int h = 0; h < H; ++h) {
-            copy_d2d_strided(Y_uh, h * Lu * dh, dh, Yc, u * Lu * D + h * dh, D, dh, Lu);
+    // Y[u rows, h cols] = P[h][u] (Lu, Lu) @ V[u rows, h cols] (Lu, dh), written in place.
+    for (int h = 0; h < H; ++h) {
+        const void* p_h = off(p_buf, static_cast<long long>(h) * R * Lp, es);
+        const void* v_h = off(V.data, static_cast<long long>(h) * dh, es);
+        void* y_h = const_cast<char*>(off(Yc.data, static_cast<long long>(h) * dh, es));
+        if (dt == Dtype::FP32 ||
+            !mma_gemm::launch_mir_gemm_mma_nn_strided(dt, p_h, Lp, v_h, D, y_h, D, U, Lu, dh, Lu,
+                                                      LuLp, LuD, LuD, sms)) {
+            dispatch_mir_gemm_simt(p_h, dt, v_h, dt, y_h, dt, nullptr, dt, U, Lu, dh, Lu, Lp, D, D,
+                                   LuLp, LuD, LuD, false, true, EPI_STORE, 0, dev);
         }
     }
 

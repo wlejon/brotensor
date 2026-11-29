@@ -16,11 +16,14 @@ struct GemmMmaNnSpec {
     std::uint8_t cfg = 0;  // 0..3 (shares kGemmMmaCfgs tile geometry)
     bool aligned_mnk = false;
     bool swizzle_l2 = false;
+    bool batched = false;  // grid.z batching with strideA/B/C (elements)
+    bool strided = false;  // row pitches lda/ldb/ldc (else K, N, N)
 };
 
 // Params:
 //   ptrs (3): A(0), B(1), C(2)
-//   ints (4): M(3), N(4), K(5), grid_m(6)
+//   ints: M(3), N(4), K(5), grid_m(6) [, strideA, strideB, strideC when batched]
+//         [, lda, ldb, ldc when strided]. Pitches are elements, rows 16-byte aligned.
 brass::Function* build_gemm_mma_nn_mir(brass::Module& mod, const GemmMmaNnSpec& spec);
 
 }  // namespace brotensor::kernels

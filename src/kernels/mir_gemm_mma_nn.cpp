@@ -67,22 +67,37 @@ Function* build_gemm_mma_nn_mir(Module& mod, const GemmMmaNnSpec& spec) {
     const int a_stage_bytes = bm * static_cast<int>(kNnBk) * 2;
     const int b_stage_bytes = static_cast<int>(kNnBk) * bn * 2;
 
-    Function* fn = mod.create_function(
-        "mir_gemm_mma_nn", Type::void_type(),
-        {Type::ptr(), Type::ptr(), Type::ptr(),
-         Type::i32(), Type::i32(), Type::i32(), Type::i32()});
+    std::vector<Type> param_types = {Type::ptr(), Type::ptr(), Type::ptr(),
+                                     Type::i32(), Type::i32(), Type::i32(), Type::i32()};
+    const int extra = (spec.batched ? 3 : 0) + (spec.strided ? 3 : 0);
+    for (int i = 0; i < extra; ++i) param_types.push_back(Type::i32());
+    Function* fn = mod.create_function("mir_gemm_mma_nn", Type::void_type(), param_types);
 
     brass::codegen::KernelBuilder kb(mod, fn);
     Ctx c(kb);
     auto p = entry_params(c, fn);
-    // p: A(0) B(1) C(2) M(3) N(4) K(5) grid_m(6)
+    // p: A(0) B(1) C(2) M(3) N(4) K(5) grid_m(6) [sA sB sC] [lda ldb ldc]
     Value* A = p[0];
     Value* B = p[1];
     Value* C = p[2];
+    if (spec.batched) {
+        Value* bz64 = c.b.build_zext_i64(kb.ctaid_z());
+        auto shift_batch = [&](Value* base, Value* stride32) {
+            Value* elems = c.b.build_mul(bz64, c.b.build_zext_i64(stride32));
+            return c.b.build_add(base, c.b.build_shl(elems, kb.const_i64(1)));
+        };
+        A = shift_batch(A, p[7]);
+        B = shift_batch(B, p[8]);
+        C = shift_batch(C, p[9]);
+    }
     Value* M = p[3];
     Value* N = p[4];
     Value* K = p[5];
     Value* grid_m = p[6];
+    const std::size_t ld0 = spec.batched ? 10u : 7u;
+    Value* lda = spec.strided ? p[ld0] : K;
+    Value* ldb = spec.strided ? p[ld0 + 1] : N;
+    Value* ldc = spec.strided ? p[ld0 + 2] : N;
 
     Value* smem = kb.shared_alloc_u16(kNnStages * (cfg.bm + cfg.bn) * kNnBk);
     Value* sA_base = c.b.build_trunc_i32(smem);
@@ -125,7 +140,7 @@ Function* build_gemm_mma_nn_mir(Module& mod, const GemmMmaNnSpec& spec) {
         Value* ch = c.b.build_and(lin, c.i32(3));
         a_s_off[iu] = c.b.build_add(sA_base, swz_a_bytes(c, row, ch));
         Value* gr = c.b.build_add(m0, row);
-        a_g_base[iu] = ptr_2d_i64(c, A, gr, K, c.b.build_shl(ch, c.i32(3)));
+        a_g_base[iu] = ptr_2d_i64(c, A, gr, lda, c.b.build_shl(ch, c.i32(3)));
         if (!spec.aligned_mnk) {
             Value* bit = c.b.build_select(c.b.build_slt(gr, M), c.i32(1 << i), c.i32(0));
             guard_mask = c.b.build_or(guard_mask, bit);
@@ -143,7 +158,7 @@ Function* build_gemm_mma_nn_mir(Module& mod, const GemmMmaNnSpec& spec) {
         b_s_off[iu] = c.b.build_add(sB_base, swz_b_bytes(c, k_row, n_ch, bn_row_shift));
         b_k_row[iu] = k_row;
         Value* gcol = c.b.build_add(n0, c.b.build_shl(n_ch, c.i32(3)));
-        b_g_base[iu] = ptr_2d_i64(c, B, k_row, N, gcol);
+        b_g_base[iu] = ptr_2d_i64(c, B, k_row, ldb, gcol);
         if (!spec.aligned_mnk) {
             Value* bit = c.b.build_select(c.b.build_slt(gcol, N), c.i32(1 << (a_chunks + i)), c.i32(0));
             guard_mask = c.b.build_or(guard_mask, bit);
@@ -173,7 +188,7 @@ Function* build_gemm_mma_nn_mir(Module& mod, const GemmMmaNnSpec& spec) {
     }
     const int b_kk1_off = 16 << bn_row_shift;  // +16 K-rows in byte offset (swz unchanged)
 
-    Value* N64 = c.b.build_zext_i64(N);
+    Value* N64 = c.b.build_zext_i64(ldb);
     auto emit_load_stage = [&](int stage, Value* kt_idx) {
         Value* k0 = c.b.build_shl(kt_idx, c.i32(5));
         Value* a_k_bytes = c.b.build_shl(c.b.build_zext_i64(kt_idx), kb.const_i64(6));  // 32 elems * 2B
@@ -322,7 +337,7 @@ Function* build_gemm_mma_nn_mir(Module& mod, const GemmMmaNnSpec& spec) {
                     Value* v0 = c.b.build_vextract_lane(frag, 2 * h);
                     Value* v1 = c.b.build_vextract_lane(frag, 2 * h + 1);
                     auto emit_st = [&] {
-                        kb.store_i32(ptr_2d_i64(c, C, row, N, col), pack_pair_i32(c, spec.dt, v0, v1));
+                        kb.store_i32(ptr_2d_i64(c, C, row, ldc, col), pack_pair_i32(c, spec.dt, v0, v1));
                     };
                     if (spec.aligned_mnk) emit_st();
                     else kb.if_then(c.b.build_slt(row, M), emit_st);

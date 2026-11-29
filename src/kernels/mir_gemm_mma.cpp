@@ -74,12 +74,25 @@ Function* build_gemm_mma_mir(Module& mod, const GemmMmaSpec& spec) {
         Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(),
         Type::i32(), Type::i32(), Type::i32(), Type::i32(), Type::i32()
     };
+    if ((spec.strided || spec.f32_out) && (spec.has_partial || spec.epi >= 2u)) {
+        throw std::runtime_error("build_gemm_mma_mir: strided / f32_out take the store or accumulate epilogue");
+    }
+    if (spec.f32_out && spec.epi != 0u) {
+        throw std::runtime_error("build_gemm_mma_mir: f32_out takes the store epilogue");
+    }
+    const int ld_base = (spec.batched && !spec.has_partial) ? 13 : 10;
     if (spec.batched && !spec.has_partial) {
         param_types.push_back(Type::i32());
         param_types.push_back(Type::i32());
         param_types.push_back(Type::i32());
     }
-    Function* fn = mod.create_function("mir_gemm_mma", Type::void_type(), param_types);
+    if (spec.strided) {
+        param_types.push_back(Type::i32());
+        param_types.push_back(Type::i32());
+        param_types.push_back(Type::i32());
+    }
+    Function* fn = mod.create_function(spec.f32_out ? "mir_gemm_mma_f32" : "mir_gemm_mma",
+                                       Type::void_type(), param_types);
 
     brass::codegen::KernelBuilder kb(mod, fn);
     Ctx c(kb);
@@ -90,17 +103,21 @@ Function* build_gemm_mma_mir(Module& mod, const GemmMmaSpec& spec) {
     Value* C_in = p[2];
     if (spec.batched && !spec.has_partial) {
         Value* bz64 = c.b.build_zext_i64(kb.ctaid_z());
-        auto shift_batch = [&](Value* base, Value* stride32) {
+        auto shift_batch = [&](Value* base, Value* stride32, int shift) {
             Value* elems = c.b.build_mul(bz64, c.b.build_zext_i64(stride32));
-            return c.b.build_add(base, c.b.build_shl(elems, kb.const_i64(1)));
+            return c.b.build_add(base, c.b.build_shl(elems, kb.const_i64(shift)));
         };
-        A_in = shift_batch(p[0], p[10]);
-        W_in = shift_batch(p[1], p[11]);
-        C_in = shift_batch(p[2], p[12]);
+        A_in = shift_batch(p[0], p[10], 1);
+        W_in = shift_batch(p[1], p[11], 1);
+        C_in = shift_batch(p[2], p[12], spec.f32_out ? 2 : 1);
     }
     Value* M = p[5];
     Value* N = p[6];
     Value* K = p[7];
+    // Row pitches in elements: K for A and W, N for C unless strided.
+    Value* lda = spec.strided ? p[static_cast<std::size_t>(ld_base)] : K;
+    Value* ldw = spec.strided ? p[static_cast<std::size_t>(ld_base + 1)] : K;
+    Value* ldc = spec.strided ? p[static_cast<std::size_t>(ld_base + 2)] : N;
     Value* kps = p[8];
     Value* grid_m = p[9];
 
@@ -168,7 +185,7 @@ Function* build_gemm_mma_mir(Module& mod, const GemmMmaSpec& spec) {
         a_s_off[iu] = c.b.build_add(sA_base, swz_bytes(c, row, ch));
         Value* gr = c.b.build_add(m0, row);
         Value* gk0 = c.b.build_shl(ch, c.i32(3));
-        a_g_base[iu] = ptr_2d_i64(c, A_split, gr, K, gk0, 1);
+        a_g_base[iu] = ptr_2d_i64(c, A_split, gr, lda, gk0, 1);
         if (!spec.aligned_mnk) {
             Value* bit = c.b.build_select(c.b.build_slt(gr, M), c.i32(1 << i), c.i32(0));
             row_ok_mask = c.b.build_or(row_ok_mask, bit);
@@ -198,7 +215,7 @@ Function* build_gemm_mma_mir(Module& mod, const GemmMmaSpec& spec) {
             gr = c.b.build_add(n0, row);
             if (!spec.aligned_mnk) valid_lim_cond = c.b.build_slt(gr, N);
         }
-        b_g_base[iu] = ptr_2d_i64(c, W_split, gr, K, gk0, 1);
+        b_g_base[iu] = ptr_2d_i64(c, W_split, gr, ldw, gk0, 1);
         if (!spec.aligned_mnk) {
             Value* bit = c.b.build_select(valid_lim_cond, c.i32(1 << (a_chunks + i)), c.i32(0));
             row_ok_mask = c.b.build_or(row_ok_mask, bit);
@@ -525,7 +542,13 @@ Function* build_gemm_mma_mir(Module& mod, const GemmMmaSpec& spec) {
                                     v0 = emit_gemm_act(c, spec.act, v0);
                                     v1 = emit_gemm_act(c, spec.act, v1);
                                 }
-                                Value* dst_c = ptr_2d_i64(c, C_in, row, N, col, 1);
+                                if (spec.f32_out) {
+                                    Value* dst_f = ptr_2d_i64(c, C_in, row, ldc, col, 2);
+                                    kb.store_f32(dst_f, v0, 0);
+                                    kb.store_f32(dst_f, v1, 4);
+                                    return;
+                                }
+                                Value* dst_c = ptr_2d_i64(c, C_in, row, ldc, col, 1);
                                 if (spec.epi == 1) {
                                     auto [old0, old1] = unpack_pair_f32(c, spec.dt, kb.load_i32(dst_c));
                                     v0 = c.b.build_add(v0, old0);

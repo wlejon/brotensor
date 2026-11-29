@@ -45,15 +45,6 @@ float* workspace(std::size_t floats, CUstream stream) {
     return buf[dev];
 }
 
-int sm_count() {
-    constexpr int MAX_DEVICES = 16;
-    static int n[MAX_DEVICES] = {};
-    const int dev = current_device();
-    if (dev < 0 || dev >= MAX_DEVICES) return 80;
-    if (!n[dev]) n[dev] = device_attribute(dev, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT);
-    return n[dev] ? n[dev] : 80;
-}
-
 std::uint8_t encode_hd(int hd) {
     if (hd == 64) return 0u;
     if (hd == 128) return 1u;

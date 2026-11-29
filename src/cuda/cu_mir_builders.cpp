@@ -234,6 +234,8 @@ brass::Function* build_mir_kernel(brass::Module& mod, const MirKey& k) {
             spec.swizzle_l2 = (k.flags & 8u) != 0;
             spec.fast_accum = (k.flags & 16u) != 0;
             spec.batched = (k.flags & 32u) != 0;
+            spec.strided = (k.flags & 64u) != 0;
+            spec.f32_out = (k.flags & 128u) != 0;
             return kernels::build_gemm_mma_mir(mod, spec);
         }
         case MirKind::GemmSplitkReduce: {
@@ -262,6 +264,8 @@ brass::Function* build_mir_kernel(brass::Module& mod, const MirKey& k) {
             spec.cfg = static_cast<std::uint8_t>(k.op & 0x0fu);
             spec.aligned_mnk = (k.flags & 1u) != 0;
             spec.swizzle_l2 = (k.flags & 2u) != 0;
+            spec.batched = (k.flags & 4u) != 0;
+            spec.strided = (k.flags & 8u) != 0;
             return kernels::build_gemm_mma_nn_mir(mod, spec);
         }
         case MirKind::GemmQuantMma: {

@@ -152,6 +152,15 @@ inline bool supports_sm80(int dev = -1) {
     return cached_major[dev] >= 8;
 }
 
+// Streaming multiprocessors on the current device (80 when it cannot be read).
+inline int sm_count() {
+    static int cached[16] = {};
+    const int dev = current_device();
+    if (dev < 0 || dev >= 16) return 80;
+    if (cached[dev] == 0) cached[dev] = device_attribute(dev, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT);
+    return cached[dev] > 0 ? cached[dev] : 80;
+}
+
 CUresult memcpy_d2d_async(void* dst, const void* src, std::size_t bytes, CUstream stream);
 CUresult memcpy_d2h_async(void* dst, const void* src, std::size_t bytes, CUstream stream);
 CUresult memcpy_2d_d2d_async(void* dst, std::size_t dst_pitch,

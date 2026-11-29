@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 
 namespace brotensor::detail::cuda::mma_gemm {
@@ -179,6 +180,96 @@ bool launch_mir_gemm_mma_batched(Dtype dt, const void* a, const void* w, void* c
             m, n, k, bias, act, 0, nullptr, nb,
             static_cast<int>(sa), static_cast<int>(sb), static_cast<int>(sc),
             p.cfg, 1, kps, false);
+    }
+    return true;
+}
+
+namespace {
+
+bool strided_ok(Dtype dt, std::initializer_list<const void*> ptrs, std::initializer_list<long long> elems) {
+    if (dt != Dtype::FP16 && dt != Dtype::BF16) return false;
+    for (const void* p : ptrs) {
+        if ((reinterpret_cast<std::uintptr_t>(p) & 15u) != 0u) return false;
+    }
+    for (long long e : elems) {
+        if (e < 0 || e > std::numeric_limits<std::int32_t>::max() || (e & 7) != 0) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+bool launch_mir_gemm_mma_strided(Dtype dt, const void* a, int lda, const void* w, int ldw,
+                                 void* c, int ldc, bool c_f32, int batch, int m, int n, int k,
+                                 long long sa, long long sw, long long sc, int sms) {
+    if (batch <= 0 || m <= 0 || n <= 0) return true;
+    if (batch > 65535 || k < 16 || (n & 1) != 0 || (ldc & 1) != 0 ||
+        sc < 0 || sc > std::numeric_limits<std::int32_t>::max() ||
+        !strided_ok(dt, {a, w}, {lda, ldw, sa, sw}) ||
+        (reinterpret_cast<std::uintptr_t>(c) & 7u) != 0u) {
+        return false;
+    }
+    const std::uint8_t cfg = plan_mir_gemm_mma(m, n, k, std::max(1, sms / batch), false).cfg;
+    const kernels::GemmMmaCfg& tcfg = kernels::kGemmMmaCfgs[cfg];
+    const int gx = cdiv_i(n, static_cast<int>(tcfg.bn));
+    const int gy = cdiv_i(m, static_cast<int>(tcfg.bm));
+    const bool aligned = (m % static_cast<int>(tcfg.bm) == 0) &&
+                         (n % static_cast<int>(tcfg.bn) == 0) && (k % 32 == 0);
+    const bool batched = batch > 1;
+    const std::uint8_t flags = static_cast<std::uint8_t>(
+        (aligned ? 4u : 0u) | (batched ? 32u : 0u) | 64u | (c_f32 ? 128u : 0u));
+    CUfunction fn = mir_function({MirKind::GemmMma, cfg, dt, dt, 1u, dt, flags});
+    const std::uintptr_t ptrs[] = {
+        reinterpret_cast<std::uintptr_t>(a), reinterpret_cast<std::uintptr_t>(w),
+        reinterpret_cast<std::uintptr_t>(c), 0u, 0u};
+    const int kps = cdiv_i(k, 32);
+    if (batched) {
+        const std::int32_t ints[] = {m, n, k, kps, gy, static_cast<std::int32_t>(sa),
+                                     static_cast<std::int32_t>(sw), static_cast<std::int32_t>(sc),
+                                     lda, ldw, ldc};
+        mir_dispatch_args_3d(fn, static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy),
+                             static_cast<std::uint32_t>(batch), tcfg.threads, ptrs, ints, {});
+    } else {
+        const std::int32_t ints[] = {m, n, k, kps, gy, lda, ldw, ldc};
+        mir_dispatch_args_3d(fn, static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy), 1u,
+                             tcfg.threads, ptrs, ints, {});
+    }
+    return true;
+}
+
+bool launch_mir_gemm_mma_nn_strided(Dtype dt, const void* a, int lda, const void* b, int ldb,
+                                    void* c, int ldc, int batch, int m, int n, int k,
+                                    long long sa, long long sb, long long sc, int sms) {
+    if (batch <= 0 || m <= 0 || n <= 0) return true;
+    if (batch > 65535 || k < 16 || (n & 7) != 0 || (ldc & 1) != 0 ||
+        sc < 0 || sc > std::numeric_limits<std::int32_t>::max() ||
+        !strided_ok(dt, {a, b}, {lda, ldb, sa, sb}) ||
+        (reinterpret_cast<std::uintptr_t>(c) & 3u) != 0u) {
+        return false;
+    }
+    const std::uint8_t cfg = plan_mir_gemm_mma(m, n, k, std::max(1, sms / batch), false).cfg;
+    const kernels::GemmMmaCfg& tcfg = kernels::kGemmMmaCfgs[cfg];
+    const int gx = cdiv_i(n, static_cast<int>(tcfg.bn));
+    const int gy = cdiv_i(m, static_cast<int>(tcfg.bm));
+    const bool aligned = (m % static_cast<int>(tcfg.bm) == 0) &&
+                         (n % static_cast<int>(tcfg.bn) == 0) && (k % 32 == 0);
+    const bool batched = batch > 1;
+    const std::uint8_t flags = static_cast<std::uint8_t>(
+        (aligned ? 1u : 0u) | (batched ? 4u : 0u) | 8u);
+    CUfunction fn = mir_function({MirKind::GemmMmaNn, cfg, dt, dt, 1u, dt, flags});
+    const std::uintptr_t ptrs[] = {
+        reinterpret_cast<std::uintptr_t>(a), reinterpret_cast<std::uintptr_t>(b),
+        reinterpret_cast<std::uintptr_t>(c)};
+    if (batched) {
+        const std::int32_t ints[] = {m, n, k, gy, static_cast<std::int32_t>(sa),
+                                     static_cast<std::int32_t>(sb), static_cast<std::int32_t>(sc),
+                                     lda, ldb, ldc};
+        mir_dispatch_args_3d(fn, static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy),
+                             static_cast<std::uint32_t>(batch), tcfg.threads, ptrs, ints, {});
+    } else {
+        const std::int32_t ints[] = {m, n, k, gy, lda, ldb, ldc};
+        mir_dispatch_args_3d(fn, static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy), 1u,
+                             tcfg.threads, ptrs, ints, {});
     }
     return true;
 }

@@ -40,16 +40,6 @@ float* split_workspace(std::size_t floats, CUstream stream) {
     return buf[dev];
 }
 
-int sm_count() {
-    using namespace brotensor::detail::cuda;
-    constexpr int MAX_DEVICES = 16;
-    static int n[MAX_DEVICES] = {};
-    const int dev = current_device();
-    if (dev < 0 || dev >= MAX_DEVICES) return 80;
-    if (!n[dev]) n[dev] = device_attribute(dev, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT);
-    return n[dev] ? n[dev] : 80;
-}
-
 void launch_common(Dtype dt, const void* Q, const void* K, const void* V, const float* mask, void* O,
                    int Lq, int Lk, int D, int num_heads, int num_kv_heads, int head_dim,
                    bool causal, int batch, CUstream stream) {
@@ -62,7 +52,7 @@ void launch_common(Dtype dt, const void* Q, const void* K, const void* V, const 
     int splits = 1;
     const long long ctas = static_cast<long long>(qtiles) * num_heads * batch;
     const int n_tiles = (Lk + bc - 1) / bc;
-    const int want = 2 * sm_count();
+    const int want = 2 * ::brotensor::detail::cuda::sm_count();
     if (ctas < want && n_tiles >= 8) {
         splits = static_cast<int>((want + ctas - 1) / ctas);
         splits = std::min(splits, std::min(n_tiles / 4, 32));

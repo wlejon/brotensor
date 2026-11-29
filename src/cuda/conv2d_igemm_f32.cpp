@@ -15,15 +15,6 @@ void  cuda_free(void* ptr);
 
 namespace {
 
-int sm_count() {
-    constexpr int kMaxDevices = 16;
-    static int n[kMaxDevices] = {};
-    const int dev = current_device();
-    if (dev < 0 || dev >= kMaxDevices) return 80;
-    if (!n[dev]) n[dev] = device_attribute(dev, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT);
-    return n[dev] ? n[dev] : 80;
-}
-
 std::uintptr_t addr(const void* p) noexcept {
     return reinterpret_cast<std::uintptr_t>(p);
 }

@@ -39,11 +39,14 @@ struct GemmMmaSpec {
     bool swizzle_l2 = false;
     bool fast_accum = false;    // FP16 m16n8k16 per-step f16->f32 fold
     bool batched = false;       // grid.z batching with strideA/B/C (!has_partial)
+    bool strided = false;       // row pitches lda/ldw/ldc (else K, K, N); store/accumulate only
+    bool f32_out = false;       // C is FP32 (store epilogue, no partial); batch strides in C elements
 };
 
 // Params:
 //   ptrs (5): A(0), W(1), C(2), bias(3), partial(4)
-//   ints (5 or 8 when batched): M(5), N(6), K(7), kps(8), grid_m(9) [, strideA(10), strideB(11), strideC(12)]
+//   ints: M(5), N(6), K(7), kps(8), grid_m(9) [, strideA, strideB, strideC when batched]
+//         [, lda, ldw, ldc when strided]. Pitches are elements, rows 16-byte aligned.
 brass::Function* build_gemm_mma_mir(brass::Module& mod, const GemmMmaSpec& spec);
 
 }  // namespace brotensor::kernels
