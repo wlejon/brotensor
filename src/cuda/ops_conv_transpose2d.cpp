@@ -52,9 +52,10 @@ bool conv_transpose2d_mma(::brotensor::Dtype dt, const void* X, const void* Wt, 
         sm_count());
     if (ok) {
         const long long total = static_cast<long long>(N) * Cout * Ho * Wo;
+        const bool idx32 = total <= 0x7fffffffLL && static_cast<long long>(N) * R * HW <= 0x7fffffffLL;
         CUfunction cfn = mir_function(
             {MirKind::ConvAux, 4u, dt, ::brotensor::Dtype::FP32, 1, ::brotensor::Dtype::FP32,
-             static_cast<std::uint8_t>(bias != nullptr ? 1u : 0u)});
+             static_cast<std::uint8_t>((bias != nullptr ? 1u : 0u) | (idx32 ? 2u : 0u))});
         const std::uintptr_t ptrs[] = {reinterpret_cast<std::uintptr_t>(cols),
                                        reinterpret_cast<std::uintptr_t>(bias),
                                        reinterpret_cast<std::uintptr_t>(Y)};

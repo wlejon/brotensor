@@ -100,9 +100,10 @@ bool conv_transpose2d_f32_gemm(const float* X, const float* Wt, const float* bia
                                      1, 1, 0, 0, 1, 1, H, W, stream);
     if (ok) {
         const long long total = static_cast<long long>(N) * Cout * Ho * Wo;
+        const bool idx32 = total <= 0x7fffffffLL && static_cast<long long>(N) * R * H * W <= 0x7fffffffLL;
         CUfunction cfn = mir_function(
             {MirKind::ConvAux, 4u, Dtype::FP32, Dtype::FP32, 1, Dtype::FP32,
-             static_cast<std::uint8_t>(bias != nullptr ? 1u : 0u)});
+             static_cast<std::uint8_t>((bias != nullptr ? 1u : 0u) | (idx32 ? 2u : 0u))});
         const std::uintptr_t ptrs[] = {addr(cols), addr(bias), addr(Y)};
         const std::int32_t ints[] = {N, Cout, H, W, kH, kW, sh, sw, ph, pw, dh, dw, Ho, Wo};
         mir_dispatch_args_3d(cfn, grid1d_blocks(total, 256), 1u, 1u, 256u, ptrs, ints, {});

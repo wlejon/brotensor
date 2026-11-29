@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace brotensor::kernels {
@@ -288,37 +289,43 @@ Function* build_conv3d_int8w(Module& mod, bool has_bias) {
     return finalize_fn(fn);
 }
 
-Function* build_col2im(Module& mod, bool has_bias, Dtype dt) {
+// idx32: Y and cols each hold fewer than 2^31 elements, so the output index
+// decomposes in 32-bit (a 64-bit divide is a long software sequence on GPUs).
+Function* build_col2im(Module& mod, bool has_bias, Dtype dt, bool idx32) {
     std::vector<Type> params(3, Type::ptr());
     params.insert(params.end(), 13, Type::i32());
     // 0:cols (f32) 1:bias (dt) 2:Y (dt) | 3:N 4:Cout 5:H 6:W 7:kH 8:kW 9:sh 10:sw 11:ph 12:pw
     // 13:dh 14:dw 15:Ho (16:Wo added below)
     params.push_back(Type::i32());  // 16:Wo
-    Function* fn = mod.create_function(dt == Dtype::FP32 ? "mir_col2im_f32" : "mir_col2im",
-                                       Type::void_type(), params);
+    Function* fn = mod.create_function(
+        std::string(dt == Dtype::FP32 ? "mir_col2im_f32" : "mir_col2im") + (idx32 ? "_i32" : ""),
+        Type::void_type(), params);
     brass::codegen::KernelBuilder kb(mod, fn);
     Ctx c(kb);
     auto p = entry_params(c, fn);
 
-    Value* total = c.b.build_mul(
-        c.b.build_mul(c.b.build_zext_i64(p[3]), c.b.build_zext_i64(p[4])),
-        c.b.build_mul(c.b.build_zext_i64(p[15]), c.b.build_zext_i64(p[16])));
-    Value* gid = c.b.build_zext_i64(kb.global_tid_x());
-    Value* stride = c.b.build_zext_i64(grid_stride_ew(c));
-    Value* Wo64 = c.b.build_zext_i64(p[16]);
-    Value* Ho64 = c.b.build_zext_i64(p[15]);
+    // Index arithmetic in i32 (idx32) or i64.
+    auto w = [&](Value* v) { return idx32 ? v : c.b.build_zext_i64(v); };
+    auto narrow = [&](Value* v) { return idx32 ? v : c.b.build_trunc_i32(v); };
+    Value* total = c.b.build_mul(c.b.build_mul(w(p[3]), w(p[4])), c.b.build_mul(w(p[15]), w(p[16])));
+    Value* gid = w(kb.global_tid_x());
+    Value* stride = w(grid_stride_ew(c));
+    Value* Wo_w = w(p[16]);
+    Value* Ho_w = w(p[15]);
+    Value* Co_w = w(p[4]);
     Value* Co64 = c.b.build_zext_i64(p[4]);
     Value* khw_hw = c.b.build_mul(
         c.b.build_mul(c.b.build_zext_i64(p[7]), c.b.build_zext_i64(p[8])),
         c.b.build_mul(c.b.build_zext_i64(p[5]), c.b.build_zext_i64(p[6])));
 
-    kb.for_range(gid, total, stride, [&](Value* idx) {
-        Value* ow = c.b.build_trunc_i32(c.b.build_umod(idx, Wo64));
-        Value* t = c.b.build_udiv(idx, Wo64);
-        Value* oh = c.b.build_trunc_i32(c.b.build_umod(t, Ho64));
-        Value* t2 = c.b.build_udiv(t, Ho64);
-        Value* oc = c.b.build_trunc_i32(c.b.build_umod(t2, Co64));
-        Value* n = c.b.build_trunc_i32(c.b.build_udiv(t2, Co64));
+    kb.for_range(gid, total, stride, [&](Value* idx_w) {
+        Value* ow = narrow(c.b.build_umod(idx_w, Wo_w));
+        Value* t = c.b.build_udiv(idx_w, Wo_w);
+        Value* oh = narrow(c.b.build_umod(t, Ho_w));
+        Value* t2 = c.b.build_udiv(t, Ho_w);
+        Value* oc = narrow(c.b.build_umod(t2, Co_w));
+        Value* n = narrow(c.b.build_udiv(t2, Co_w));
+        Value* idx = c.b.build_zext_i64(idx_w);
 
         Value* init_acc = has_bias ? load_elem_dt(c, dt, p[1], oc) : c.f32(0.0f);
         Value* cbase_idx = c.b.build_mul(
@@ -458,7 +465,7 @@ Function* build_conv_aux_mir(Module& mod, std::uint32_t op, Dtype dt, std::uint8
         case 1u: return build_bwd_weight(mod, dt, false);
         case 2u: return build_bwd_bias(mod, dt);
         case 3u: return build_conv3d_int8w(mod, (flags & 1u) != 0);
-        case 4u: return build_col2im(mod, (flags & 1u) != 0, dt);
+        case 4u: return build_col2im(mod, (flags & 1u) != 0, dt, (flags & 2u) != 0);
         case 5u: return build_resblock_shift(mod, dt, (flags & 1u) != 0);
         case 6u: return build_resblock_sum_hw(mod, dt);
         case 7u: return build_splitk_fold(mod, dt);

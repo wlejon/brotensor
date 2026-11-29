@@ -204,6 +204,11 @@ BT_PARITY_TEST(matmul_nonsquare) { run_matmul(7, 19, 11, 0x5002ull); }
 BT_PARITY_TEST(matmul_wide)      { run_matmul(3, 40, 5, 0x5003ull); }
 BT_PARITY_TEST(matmul_rowvec)    { run_matmul(1, 13, 9, 0x5004ull); }
 BT_PARITY_TEST(matmul_colvec)    { run_matmul(9, 13, 1, 0x5005ull); }
+// A few rows against a wide B (SAM's mask filters @ upscaled embedding): the
+// skinny NN path, 4-lane (N % 4 == 0) and scalar-tail loads.
+BT_PARITY_TEST(matmul_skinny_wide)      { run_matmul(4, 32, 8192, 0x5006ull); }
+BT_PARITY_TEST(matmul_skinny_wide_tail) { run_matmul(7, 33, 4103, 0x5007ull); }
+BT_PARITY_TEST(matmul_fp16_skinny_wide) { run_matmul_fp16(8, 24, 4096, 0x5044ull); }
 
 // ─── backward ──────────────────────────────────────────────────────────────
 BT_PARITY_TEST(matmul_bwd_1x1x1)     { run_matmul_bwd(1, 1, 1, 0x5010ull); }

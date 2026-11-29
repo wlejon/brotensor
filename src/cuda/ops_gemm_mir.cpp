@@ -51,6 +51,29 @@ void dispatch_mir_gemm_simt(const void* a, Dtype dt_a,
                             int epi, int act,
                             const Device& dev) {
     if (batch <= 0 || m <= 0 || n <= 0) return;
+    // A few rows against a wide (k, n) B: a 64/128-row tile would be mostly
+    // padding, so each thread streams 4 columns of B instead (Gemv NN).
+    if (nb && !ta && m <= 8 && n >= 4096 && k > 0 && (epi == EPI_STORE) &&
+        (bias == nullptr || dt_bias == dt_c)) {
+        for (int z = 0; z < batch; ++z) {
+            const void* az = ptr_add_elems(a, static_cast<std::int64_t>(z) * sa, dt_a);
+            const void* bz = ptr_add_elems(b, static_cast<std::int64_t>(z) * sb, dt_b);
+            void* cz = ptr_add_elems_mut(c, static_cast<std::int64_t>(z) * sc, dt_c);
+            const bool vec = (n % 4 == 0) && (ldb % 4 == 0) &&
+                             (addr(bz) % static_cast<std::uintptr_t>(4 * elem_sz(dt_b)) == 0u);
+            const std::uint32_t op = static_cast<std::uint32_t>(m) | (static_cast<std::uint32_t>(act) << 8);
+            const std::uint8_t flags = static_cast<std::uint8_t>((vec ? 1u : 0u) | (bias ? 2u : 0u) | 4u);
+            CUfunction fn = mir_function({MirKind::Gemv, op, dt_a, dt_b, 1u, dt_c, flags});
+            constexpr std::uint32_t kThreads = 64;
+            const std::uint64_t blocks = cdiv64(cdiv64(static_cast<std::uint64_t>(n), 4u), kThreads);
+            const std::uint32_t gx = static_cast<std::uint32_t>(std::min<std::uint64_t>(blocks, 65535u));
+            const std::uint32_t gy = static_cast<std::uint32_t>(cdiv64(blocks, gx));
+            const std::uintptr_t ptrs[] = {addr(az), addr(bz), addr(cz), bias ? addr(bias) : 0u};
+            const std::int32_t ints[] = {m, n, k, lda, ldb, ldc, 0};
+            mir_dispatch_args_3d(fn, gx, gy, 1u, kThreads, ptrs, ints, {});
+        }
+        return;
+    }
     const bool geglu = (epi == EPI_GEGLU);
     const bool swiglu = (epi == EPI_SWIGLU);
     if ((geglu || swiglu) && batch != 1) {

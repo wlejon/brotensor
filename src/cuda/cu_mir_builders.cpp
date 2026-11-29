@@ -174,6 +174,11 @@ brass::Function* build_mir_kernel(brass::Module& mod, const MirKey& k) {
         case MirKind::Dequant:
             return kernels::build_dequant_mir(mod, k.op, k.flags != 0);
         case MirKind::Gemv:
+            if ((k.flags & 4u) != 0) {
+                return kernels::build_gemv_nn_mir(mod, k.dt0, k.dt1, k.dt2, k.op & 0x0fu,
+                                                  (k.op >> 8) & 0x0fu, (k.flags & 1u) != 0,
+                                                  (k.flags & 2u) != 0);
+            }
             return kernels::build_gemv_mir(
                 mod, k.dt0, k.dt1, k.dt2,
                 k.op & 0x0fu, (k.op >> 4) & 0x0fu, (k.op >> 8) & 0x0fu,
