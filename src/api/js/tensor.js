@@ -77,7 +77,7 @@
         __bro_native.tensor.sync(); chk();
     });
     fn(ns_tensor, "createTensor", function createTensor(rows, cols, dtype) {
-        if (!ns_tensor.available) throw new Error("bro.tensor: compiled without BRO_WITH_TENSOR");
+        if (!ns_tensor.available) throw new Error("bro.tensor: no GPU backend available");
         if (rows === undefined || rows < 0 || (cols !== undefined && cols < 0)) throw new RangeError("createTensor: invalid dims");
         const r = rows | 0;
         const c = cols !== undefined ? (cols | 0) : 1;
