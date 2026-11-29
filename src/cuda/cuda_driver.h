@@ -233,6 +233,8 @@ CUresult cuEventCreate(CUevent* phEvent, unsigned int Flags);
 CUresult cuEventDestroy(CUevent hEvent);
 CUresult cuEventRecord(CUevent hEvent, CUstream hStream);
 CUresult cuEventSynchronize(CUevent hEvent);
+CUresult cuMemHostAlloc(void** pp, std::size_t bytesize, unsigned int Flags);
+CUresult cuMemFreeHost(void* p);
 CUresult cuEventElapsedTime(float* pMilliseconds, CUevent hStart, CUevent hEnd);
 CUresult cuGraphInstantiate(CUgraphExec* phGraphExec, CUgraph hGraph,
                             unsigned long long flags);

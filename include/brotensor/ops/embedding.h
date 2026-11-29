@@ -31,9 +31,9 @@ void embedding_lookup_backward(const Tensor& dOut,
 // normal dispatcher and is usable on any backend. Used by SAM's prompt
 // encoder (point indices → positional embeddings), DETR object queries,
 // per-row attention reorderings, etc.
-//   X:   (R, C) FP32.
+//   X:   (R, C) FP32; FP16 / BF16 too on the GPU backends.
 //   Idx: (M, 1) INT32 with values in [0, R).
-//   Y:   (M, C) FP32, resized + dtype-set.
+//   Y:   (M, C) at X's dtype, resized + dtype-set.
 // An OOB Idx value triggers undefined behavior — caller owns the bounds.
 // (Validating each index on the CPU would dominate the run time and the
 // GPU port can't afford it; aligns with embedding_lookup's contract.)

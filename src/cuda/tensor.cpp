@@ -4,10 +4,14 @@
 #include "detail/cuda_check.h"
 
 #include <brotensor/detail/dispatch.h>
+#include <brotensor/detail/cpu/thread_pool.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <mutex>
 
 namespace brotensor {
 void* cuda_current_stream(int dev = -1);
@@ -132,16 +136,93 @@ void cuda_free(void* ptr) {
     cuda_free(ptr, -1);
 }
 
+namespace {
+
+// Large uploads (weights, mostly read from a memory-mapped file) go through a
+// per-device ring of pinned chunks: the pool's threads copy a chunk out of
+// the source in parallel (taking the page faults of a mapped file side by
+// side) while the GPU pulls the previous chunks over DMA. A pageable copy
+// faults the source in on one thread and stages it through the driver's own
+// buffer: ~3 GB/s, against the bus's ~20.
+constexpr std::size_t kStagedMin = 4u << 20;
+constexpr std::size_t kStageChunk = 16u << 20;
+constexpr int kStageSlots = 4;
+
+struct StagingRing {
+    std::mutex mu;
+    bool tried = false;
+    bool ok = false;
+    void* buf[kStageSlots] = {};
+    CUevent done[kStageSlots] = {};
+    bool pending[kStageSlots] = {};
+    int next = 0;
+};
+
+StagingRing g_staging[kMaxCudaDevices];
+
+bool staging_ready(StagingRing& r) {
+    if (r.tried) return r.ok;
+    r.tried = true;
+    for (int i = 0; i < kStageSlots; ++i) {
+        if (drv::cuMemHostAlloc(&r.buf[i], kStageChunk, 0) != CUDA_SUCCESS ||
+            drv::cuEventCreate(&r.done[i], CU_EVENT_DISABLE_TIMING) != CUDA_SUCCESS) {
+            return false;  // keeps the pageable path (what was allocated stays: a few chunks)
+        }
+    }
+    r.ok = true;
+    return true;
+}
+
+// Copies n bytes from src to the pinned chunk, split over the pool's threads.
+void copy_parallel(void* dst, const void* src, std::size_t n) {
+    auto& pool = ::brotensor::detail::cpu::ThreadPool::instance();
+    constexpr std::size_t kPart = 2u << 20;
+    const std::size_t parts = std::min<std::size_t>(static_cast<std::size_t>(pool.num_threads()),
+                                                    (n + kPart - 1) / kPart);
+    if (parts <= 1) {
+        std::memcpy(dst, src, n);
+        return;
+    }
+    const std::size_t step = (n + parts - 1) / parts;
+    pool.run(parts, [&](std::size_t i) {
+        const std::size_t off = i * step;
+        if (off < n) std::memcpy(static_cast<char*>(dst) + off, static_cast<const char*>(src) + off,
+                                 std::min(step, n - off));
+    });
+}
+
+}  // namespace
+
 void cuda_memcpy_h2d(void* dst, const void* src, std::size_t n, int dev) {
     if (n == 0) return;
     dev = resolve_device_index(dev);
     DeviceScopeGuard guard(dev);
     ensure_context(dev);
-    // Stream-ordered: from pageable memory (brotensor never pins) the driver
-    // stages src before returning, so the caller may reuse it at once, and
-    // no device sync is taken. cuMemcpyHtoD would wait for the GPU to drain,
-    // stalling the launches queued behind every upload.
+    // Stream-ordered either way, and src may be reused on return (pageable
+    // copies are staged by the driver before it returns, large ones copied
+    // into the ring here); no device sync is taken. cuMemcpyHtoD would wait
+    // for the GPU to drain, stalling the launches queued behind every upload.
     auto s = reinterpret_cast<CUstream>(::brotensor::cuda_current_stream(dev));
+    if (n >= kStagedMin) {
+        CUstreamCaptureStatus cs = CU_STREAM_CAPTURE_STATUS_NONE;
+        drv::cuStreamIsCapturing(s, &cs);
+        StagingRing& r = g_staging[dev];
+        std::lock_guard<std::mutex> lk(r.mu);
+        if (cs == CU_STREAM_CAPTURE_STATUS_NONE && staging_ready(r)) {
+            for (std::size_t off = 0; off < n; off += kStageChunk) {
+                const std::size_t len = std::min(kStageChunk, n - off);
+                const int slot = r.next;
+                r.next = (r.next + 1) % kStageSlots;
+                if (r.pending[slot]) BROTENSOR_CUDA_CHECK(drv::cuEventSynchronize(r.done[slot]));
+                copy_parallel(r.buf[slot], static_cast<const char*>(src) + off, len);
+                BROTENSOR_CUDA_CHECK(drv::cuMemcpyHtoDAsync(as_devptr(static_cast<char*>(dst) + off),
+                                                            r.buf[slot], len, s));
+                BROTENSOR_CUDA_CHECK(drv::cuEventRecord(r.done[slot], s));
+                r.pending[slot] = true;
+            }
+            return;
+        }
+    }
     BROTENSOR_CUDA_CHECK(drv::cuMemcpyHtoDAsync(as_devptr(dst), src, n, s));
 }
 

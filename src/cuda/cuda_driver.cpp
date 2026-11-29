@@ -69,6 +69,8 @@ using FnCuEventCreate             = CUresult(BROTENSOR_CUDAAPI*)(CUevent*, unsig
 using FnCuEventDestroy            = CUresult(BROTENSOR_CUDAAPI*)(CUevent);
 using FnCuEventRecord             = CUresult(BROTENSOR_CUDAAPI*)(CUevent, CUstream);
 using FnCuEventSynchronize        = CUresult(BROTENSOR_CUDAAPI*)(CUevent);
+using FnCuMemHostAlloc            = CUresult(BROTENSOR_CUDAAPI*)(void**, std::size_t, unsigned int);
+using FnCuMemFreeHost             = CUresult(BROTENSOR_CUDAAPI*)(void*);
 using FnCuEventElapsedTime        = CUresult(BROTENSOR_CUDAAPI*)(float*, CUevent, CUevent);
 using FnCuGraphInstantiate        = CUresult(BROTENSOR_CUDAAPI*)(CUgraphExec*, CUgraph, unsigned long long);
 using FnCuGraphLaunch             = CUresult(BROTENSOR_CUDAAPI*)(CUgraphExec, CUstream);
@@ -140,6 +142,8 @@ struct Table {
     FnCuEventDestroy            cuEventDestroy            = nullptr;
     FnCuEventRecord             cuEventRecord             = nullptr;
     FnCuEventSynchronize        cuEventSynchronize        = nullptr;
+    FnCuMemHostAlloc            cuMemHostAlloc            = nullptr;
+    FnCuMemFreeHost             cuMemFreeHost             = nullptr;
     FnCuEventElapsedTime        cuEventElapsedTime        = nullptr;
     FnCuGraphInstantiate        cuGraphInstantiate        = nullptr;
     FnCuGraphLaunch             cuGraphLaunch             = nullptr;
@@ -238,6 +242,8 @@ const Table& table() {
         resolve(lib, "cuEventDestroy_v2", t.cuEventDestroy);
         resolve(lib, "cuEventRecord", t.cuEventRecord);
         resolve(lib, "cuEventSynchronize", t.cuEventSynchronize);
+        resolve(lib, "cuMemHostAlloc", t.cuMemHostAlloc);
+        resolve(lib, "cuMemFreeHost", t.cuMemFreeHost);
         resolve(lib, "cuEventElapsedTime", t.cuEventElapsedTime);
         // Always resolve the 3-arg flags ABI (unversioned cuGraphInstantiate is the CUDA 10 5-arg ABI).
         resolve(lib, "cuGraphInstantiateWithFlags", t.cuGraphInstantiate);
@@ -409,6 +415,10 @@ CUresult cuEventRecord(CUevent hEvent, CUstream hStream) {
     return call_drv(table().cuEventRecord, hEvent, hStream);
 }
 CUresult cuEventSynchronize(CUevent hEvent) { return call_drv(table().cuEventSynchronize, hEvent); }
+CUresult cuMemHostAlloc(void** pp, std::size_t bytesize, unsigned int Flags) {
+    return call_drv(table().cuMemHostAlloc, pp, bytesize, Flags);
+}
+CUresult cuMemFreeHost(void* p) { return call_drv(table().cuMemFreeHost, p); }
 CUresult cuEventElapsedTime(float* pMilliseconds, CUevent hStart, CUevent hEnd) {
     return call_drv(table().cuEventElapsedTime, pMilliseconds, hStart, hEnd);
 }
