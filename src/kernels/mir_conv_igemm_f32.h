@@ -1,9 +1,11 @@
 #pragma once
 
 // FP32 implicit-GEMM 2D convolution MIR builder (groups == 1, arbitrary geometry).
-// Params: X(0) Wt(1) bias(2) Y(3)
-//         | Cin(4) H(5) W(6) Cout(7) kH(8) kW(9) sh(10) sw(11) ph(12) pw(13)
-//           dh(14) dw(15) Ho(16) Wo(17) M(18) K(19) KHW(20) HWo(21)
+// Params: X(0) Wt(1) bias(2) Y(3) part(4)
+//         | Cin(5) H(6) W(7) Cout(8) kH(9) kW(10) sh(11) sw(12) ph(13) pw(14)
+//           dh(15) dw(16) Ho(17) Wo(18) M(19) K(20) KHW(21) HWo(22) kz(23) n(24)
+// Grid z splits K into kz-long ranges: split 0 writes Y (+ bias), split
+// z > 0 writes part + (z-1) n, n = N Cout HWo; ConvAux op 7 folds part into Y.
 
 #include <brass/mir/module.hpp>
 

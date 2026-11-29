@@ -15,6 +15,15 @@ void  cuda_free(void* ptr);
 
 namespace {
 
+int sm_count() {
+    constexpr int kMaxDevices = 16;
+    static int n[kMaxDevices] = {};
+    const int dev = current_device();
+    if (dev < 0 || dev >= kMaxDevices) return 80;
+    if (!n[dev]) n[dev] = device_attribute(dev, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT);
+    return n[dev] ? n[dev] : 80;
+}
+
 std::uintptr_t addr(const void* p) noexcept {
     return reinterpret_cast<std::uintptr_t>(p);
 }
@@ -41,16 +50,40 @@ bool conv2d_igemm_f32(const float* X, const float* Wt, const float* bias, float*
     const long long gy = (Cout + 63) / 64;
     if (gx > 0x7fffffffLL || gy > 65535) return false;
 
+    // Split K when the grid leaves SMs idle (two blocks fit an SM), keeping
+    // at least 8 K tiles a split. Split 0 writes Y; the rest go to a
+    // workspace the fold adds into Y.
+    const long long n_out = static_cast<long long>(N) * Cout * HWo;
+    const long long slots = 2LL * sm_count();
+    long long splits = 1;
+    if (gx * gy < slots && n_out < 65535LL * 32 * 256) {  // the fold's grid is not strided
+        splits = std::min((slots + gx * gy - 1) / (gx * gy), K / 128);
+        splits = std::clamp(splits, 1LL, 16LL);
+    }
+    long long kz = ((K + splits - 1) / splits + 15) / 16 * 16;
+    splits = (K + kz - 1) / kz;
+    float* part = splits > 1
+        ? static_cast<float*>(cuda_alloc(static_cast<std::size_t>((splits - 1) * n_out) * sizeof(float)))
+        : nullptr;
+
     const std::uint8_t flags = static_cast<std::uint8_t>(
         (bias != nullptr ? 1u : 0u) | (vec_store ? 2u : 0u) | (idx32 ? 4u : 0u));
     CUfunction fn = mir_function(
         {MirKind::Conv2dIgemmF32, 0u, Dtype::FP32, Dtype::FP32, 1, Dtype::FP32, flags});
-    const std::uintptr_t ptrs[] = {addr(X), addr(Wt), addr(bias), addr(Y)};
+    const std::uintptr_t ptrs[] = {addr(X), addr(Wt), addr(bias), addr(Y), addr(part)};
     const std::int32_t ints[] = {
         Cin, H, W, Cout, kH, kW, sh, sw, ph, pw, dh, dw, Ho, Wo,
-        static_cast<int>(M), static_cast<int>(K), kH * kW, HWo};
-    mir_dispatch_args_3d(
-        fn, static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy), 1u, 256u, ptrs, ints, {});
+        static_cast<int>(M), static_cast<int>(K), kH * kW, HWo,
+        static_cast<int>(kz), static_cast<int>(splits > 1 ? n_out : 0)};
+    mir_dispatch_args_3d(fn, static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy),
+                         static_cast<std::uint32_t>(splits), 256u, ptrs, ints, {});
+    if (part) {
+        CUfunction ffn = mir_function({MirKind::ConvAux, 7u, Dtype::FP32});
+        const std::uintptr_t fptrs[] = {addr(part), addr(Y)};
+        const std::int32_t fints[] = {static_cast<int>(n_out), static_cast<int>(splits - 1)};
+        mir_dispatch_args_3d(ffn, grid1d_blocks(n_out, 256), 1u, 1u, 256u, fptrs, fints, {});
+        cuda_free(part);
+    }
     return true;
 }
 

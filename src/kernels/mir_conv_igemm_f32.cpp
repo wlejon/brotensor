@@ -31,35 +31,45 @@ Value* make_f32x4(Ctx& c, Value* v0, Value* v1, Value* v2, Value* v3) {
 }  // namespace
 
 Function* build_conv2d_igemm_f32_mir(Module& mod, bool has_bias, bool vec_store, bool idx32) {
-    std::vector<Type> params(4, Type::ptr());
-    params.insert(params.end(), 18, Type::i32());
+    std::vector<Type> params(5, Type::ptr());
+    params.insert(params.end(), 20, Type::i32());
     const std::string name = std::string("mir_conv2d_igemm_f32") + (idx32 ? "_i32" : "");
     Function* fn = mod.create_function(name, Type::void_type(), params);
     brass::codegen::KernelBuilder kb(mod, fn);
     Ctx c(kb);
     auto p = entry_params(c, fn);
-    // 0:X 1:Wt 2:bias 3:Y
-    // 4:Cin 5:H 6:W 7:Cout 8:kH 9:kW 10:sh 11:sw 12:ph 13:pw 14:dh 15:dw 16:Ho 17:Wo 18:M 19:K 20:KHW 21:HWo
+    // 0:X 1:Wt 2:bias 3:Y 4:part
+    // 5:Cin 6:H 7:W 8:Cout 9:kH 10:kW 11:sh 12:sw 13:ph 14:pw 15:dh 16:dw 17:Ho 18:Wo 19:M 20:K 21:KHW
+    // 22:HWo 23:kz (K a split, a multiple of 16) 24:n (N Cout HWo)
     Value* X = p[0];
     Value* Wt = p[1];
     Value* bias = p[2];
-    Value* Y = p[3];
-    Value* Cin = p[4];
-    Value* H = p[5];
-    Value* W = p[6];
-    Value* Cout = p[7];
-    Value* kW = p[9];
-    Value* sh = p[10];
-    Value* sw = p[11];
-    Value* ph = p[12];
-    Value* pw = p[13];
-    Value* dh = p[14];
-    Value* dw = p[15];
-    Value* Wo = p[17];
-    Value* M = p[18];
-    Value* K = p[19];
-    Value* KHW = p[20];
-    Value* HWo = p[21];
+    Value* Cin = p[5];
+    Value* H = p[6];
+    Value* W = p[7];
+    Value* Cout = p[8];
+    Value* kW = p[10];
+    Value* sh = p[11];
+    Value* sw = p[12];
+    Value* ph = p[13];
+    Value* pw = p[14];
+    Value* dh = p[15];
+    Value* dw = p[16];
+    Value* Wo = p[18];
+    Value* M = p[19];
+    Value* KHW = p[21];
+    Value* HWo = p[22];
+
+    // Split-K: block z sums K in [z kz, min(K, (z+1) kz)). Split 0 writes Y
+    // with the bias; split z > 0 writes part + (z-1) n, which a fold adds in.
+    Value* kz_id = kb.ctaid_z();
+    Value* split0 = c.b.build_eq(kz_id, c.i32(0));
+    Value* k_begin = c.b.build_mul(kz_id, p[23]);
+    Value* K = c.b.build_select(c.b.build_slt(c.b.build_add(k_begin, p[23]), p[20]),
+                                c.b.build_add(k_begin, p[23]), p[20]);  // this split's K end
+    Value* part_off = c.b.build_mul(c.b.build_zext_i64(c.b.build_select(split0, c.i32(0), c.b.build_sub(kz_id, c.i32(1)))),
+                                    c.b.build_zext_i64(p[24]));
+    Value* Y = c.b.build_select(split0, p[3], c.b.build_add(p[4], c.b.build_shl(part_off, kb.const_i64(2))));
 
     Value* As = kb.shared_alloc_f32(2u * kBk * kBm);                                   // [2][16][128]
     Value* Bs = kb.shared_alloc_f32(2u * kBk * kBnp);  // [2][16][68]
@@ -105,7 +115,7 @@ Function* build_conv2d_igemm_f32_mir(Module& mod, bool has_bias, bool vec_store,
     Value* n_ok = c.b.build_slt(bn_glob, Cout);
     Value* safe_bn = c.b.build_select(n_ok, bn_glob, c.i32(0));
     Value* wrow = c.b.build_add(
-        Wt, c.b.build_shl(c.b.build_mul(c.b.build_zext_i64(safe_bn), c.b.build_zext_i64(K)), kb.const_i64(2)));
+        Wt, c.b.build_shl(c.b.build_mul(c.b.build_zext_i64(safe_bn), c.b.build_zext_i64(p[20])), kb.const_i64(2)));
 
     auto load_tiles = [&](Value* k0) -> std::vector<Value*> {
         std::vector<Value*> regs(kAPix + 4);
@@ -159,7 +169,7 @@ Function* build_conv2d_igemm_f32_mir(Module& mod, bool has_bias, bool vec_store,
     };
 
     // Prefill stage 0.
-    store_tiles(c.i32(0), load_tiles(c.i32(0)));
+    store_tiles(c.i32(0), load_tiles(k_begin));
     kb.sync();
 
     // Compute: thread (tm, tn) holds pixels {tm*4 + 0..3, 64 + tm*4 + 0..3}
@@ -199,7 +209,7 @@ Function* build_conv2d_igemm_f32_mir(Module& mod, bool has_bias, bool vec_store,
 
     Value* k_limit = c.b.build_sub(K, c.i32(kBk));
     std::vector<Value*> state = kb.for_range_reduce_n(
-        c.i32(0), k_limit, c.i32(kBk), init,
+        k_begin, k_limit, c.i32(kBk), init,
         [&](Value* k0, const std::vector<Value*>& cur) -> std::vector<Value*> {
             std::vector<Value*> cur_accs(cur.begin(), cur.begin() + kAcc);
             Value* buf = cur[kAcc];
@@ -222,7 +232,8 @@ Function* build_conv2d_igemm_f32_mir(Module& mod, bool has_bias, bool vec_store,
         for (int j = 0; j < 4; ++j) {
             Value* oc = c.b.build_add(n0, c.b.build_add(c.b.build_shl(tn, c.i32(2)), c.i32(j)));
             kb.if_then(c.b.build_slt(oc, Cout), [&] {
-                Value* bv = has_bias ? kb.load_f32(ptr_at(c, bias, oc, 4)) : c.f32(0.0f);
+                Value* bv = has_bias ? c.b.build_select(split0, kb.load_f32(ptr_at(c, bias, oc, 4)), c.f32(0.0f))
+                                     : c.f32(0.0f);
                 Value* oc_off = c.b.build_mul(c.b.build_zext_i64(oc), hwo64);
                 for (int hm = 0; hm < 2; ++hm) {
                     Value* mb = c.b.build_add(m0, c.b.build_add(c.i32(hm * 64), c.b.build_shl(tm, c.i32(2))));
