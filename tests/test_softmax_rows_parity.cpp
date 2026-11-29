@@ -98,10 +98,12 @@ BT_PARITY_TEST(softmax_rows_fp32_4x257)      { run_fp32(4,   257,  0x9106ull); }
 BT_PARITY_TEST(softmax_rows_fp32_3x1024)     { run_fp32(3,   1024, 0x9107ull); }  // strided passes
 BT_PARITY_TEST(softmax_rows_fp32_128x33)     { run_fp32(128, 33,   0x9108ull); }  // many rows
 BT_PARITY_TEST(softmax_rows_fp32_wide_range) { run_fp32(6,   48,   0x9109ull, 20.0f); }  // big logits
+BT_PARITY_TEST(softmax_rows_fp32_vocab)      { run_fp32(5,   256206, 0x910Aull, 8.0f); }  // rows split in segments
 
 // ── in-place ──
 BT_PARITY_TEST(softmax_rows_inplace_8x64)    { run_in_place(8, 64,  0x9110ull); }
 BT_PARITY_TEST(softmax_rows_inplace_2x300)   { run_in_place(2, 300, 0x9111ull); }
+BT_PARITY_TEST(softmax_rows_inplace_3x50000) { run_in_place(3, 50000, 0x9112ull); }
 
 // ── FP16 ──
 BT_PARITY_TEST(softmax_rows_fp16_8x13)       { run_fp16(8,  13,   0x9120ull); }

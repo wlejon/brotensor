@@ -2,6 +2,7 @@
 // backed by Brass MIR -> PTX (MirKind::Topk).
 
 #include "cu_mir_cache.h"
+#include "../kernels/mir_topk.h"
 
 #include <brotensor/detail/dispatch.h>
 #include <brotensor/tensor.h>
@@ -77,7 +78,11 @@ void top_k_rows(const Tensor& X, int k, Tensor& Vals, Tensor& Idx) {
         }
         Tensor v1 = Tensor::empty_on(X.device, R * nseg, k, Dtype::FP32);
         Tensor i1 = Tensor::empty_on(X.device, R * nseg, k, Dtype::INT32);
-        mir_dispatch_topk(mir_function({MirKind::Topk, 3u, X.dtype}), kSeg / 256u,
+        // Small k: k block-argmax rounds per segment (one block each);
+        // otherwise rank every element of a segment (kSeg / 256 blocks).
+        static_assert(kSeg <= static_cast<int>(kernels::kTopkSelectSeg));
+        const bool select = k <= kernels::kTopkSelectMaxK;
+        mir_dispatch_topk(mir_function({MirKind::Topk, select ? 4u : 3u, X.dtype}), select ? 1u : kSeg / 256u,
                           static_cast<std::uint32_t>(R * nseg), X.data, v1.data, i1.data, nullptr,
                           static_cast<std::uint32_t>(kSeg), static_cast<std::uint32_t>(C),
                           static_cast<std::uint32_t>(k), static_cast<std::uint32_t>(nseg));

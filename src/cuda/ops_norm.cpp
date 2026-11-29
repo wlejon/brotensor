@@ -407,6 +407,20 @@ void softmax_rows_forward(const Tensor& X, Tensor& Y, int rows, int cols) {
     ensure(Y, X.rows, X.cols, X.dtype);
     if (rows <= 0 || cols <= 0) return;
     if (static_cast<long long>(rows) * cols > X.size()) fail(op, "rows * cols exceeds X");
+    // Few long rows (a vocabulary's logits): a block per row would leave
+    // the GPU idle, so each row is split in segments: their (max, sum of
+    // exp), then every segment normalized against its row's fold of them.
+    constexpr int kSeg = 1024;
+    const long long nseg = (cols + kSeg - 1) / kSeg;
+    if (cols >= 8 * kSeg && rows < 512 && rows * nseg <= 65535) {
+        const auto gy = static_cast<std::uint32_t>(rows * nseg);
+        Tensor part = Tensor::empty_on(X.device, static_cast<int>(gy), 2, Dtype::FP32);
+        mir_dispatch_topk(mir_function({MirKind::Topk, 5u, X.dtype}), 1u, gy, X.data, part.data, nullptr, nullptr,
+                          kSeg, static_cast<std::uint32_t>(cols), 0u, static_cast<std::uint32_t>(nseg));
+        mir_dispatch_topk(mir_function({MirKind::Topk, 6u, X.dtype}), 1u, gy, X.data, Y.data, part.data, nullptr,
+                          kSeg, static_cast<std::uint32_t>(cols), 0u, static_cast<std::uint32_t>(nseg));
+        return;
+    }
     NormLaunch nl{};
     nl.x = X.data;
     nl.y = Y.data;
