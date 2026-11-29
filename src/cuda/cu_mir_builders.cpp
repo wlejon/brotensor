@@ -289,7 +289,7 @@ brass::Function* build_mir_kernel(brass::Module& mod, const MirKey& k) {
         }
         case MirKind::Conv2dIgemmF32:
             return kernels::build_conv2d_igemm_f32_mir(
-                mod, (k.flags & 1u) != 0, (k.flags & 2u) != 0);
+                mod, (k.flags & 1u) != 0, (k.flags & 2u) != 0, (k.flags & 4u) != 0);
         case MirKind::ConvAux:
             return kernels::build_conv_aux_mir(mod, k.op, k.dt0, k.flags);
         case MirKind::DecodeGqa:

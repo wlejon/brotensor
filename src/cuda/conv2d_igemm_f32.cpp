@@ -36,12 +36,13 @@ bool conv2d_igemm_f32(const float* X, const float* Wt, const float* bias, float*
     if (static_cast<long long>(N) * Cin * H * W > 0x7fffffffLL * 4LL) return false;
     const int HWo = Ho * Wo;
     const bool vec_store = (HWo % 4 == 0) && (addr(Y) % 16u == 0u);
+    const bool idx32 = static_cast<long long>(N) * Cin * H * W < 0x7fffffffLL;
     const long long gx = (M + 127) / 128;
     const long long gy = (Cout + 63) / 64;
     if (gx > 0x7fffffffLL || gy > 65535) return false;
 
     const std::uint8_t flags = static_cast<std::uint8_t>(
-        (bias != nullptr ? 1u : 0u) | (vec_store ? 2u : 0u));
+        (bias != nullptr ? 1u : 0u) | (vec_store ? 2u : 0u) | (idx32 ? 4u : 0u));
     CUfunction fn = mir_function(
         {MirKind::Conv2dIgemmF32, 0u, Dtype::FP32, Dtype::FP32, 1, Dtype::FP32, flags});
     const std::uintptr_t ptrs[] = {addr(X), addr(Wt), addr(bias), addr(Y)};
