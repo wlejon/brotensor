@@ -137,7 +137,12 @@ void cuda_memcpy_h2d(void* dst, const void* src, std::size_t n, int dev) {
     dev = resolve_device_index(dev);
     DeviceScopeGuard guard(dev);
     ensure_context(dev);
-    BROTENSOR_CUDA_CHECK(drv::cuMemcpyHtoD(as_devptr(dst), src, n));
+    // Stream-ordered: from pageable memory (brotensor never pins) the driver
+    // stages src before returning, so the caller may reuse it at once, and
+    // no device sync is taken. cuMemcpyHtoD would wait for the GPU to drain,
+    // stalling the launches queued behind every upload.
+    auto s = reinterpret_cast<CUstream>(::brotensor::cuda_current_stream(dev));
+    BROTENSOR_CUDA_CHECK(drv::cuMemcpyHtoDAsync(as_devptr(dst), src, n, s));
 }
 
 void cuda_memcpy_d2h(void* dst, const void* src, std::size_t n, int dev) {

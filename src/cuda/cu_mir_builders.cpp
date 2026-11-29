@@ -133,6 +133,9 @@ brass::Function* build_mir_kernel(brass::Module& mod, const MirKey& k) {
             return kernels::build_resample_bwd_mir(mod, k.op, k.dt0, static_cast<std::uint32_t>(k.flags));
         case MirKind::Lstm:
             if (k.op == kernels::kLstmStepOp) return kernels::build_lstm_step_mir(mod, k.dt0);
+            if ((k.op & 0xffu) == kernels::kLstmPersistOp) {
+                return kernels::build_lstm_persist_mir(mod, k.dt0, k.op >> 8);
+            }
             return kernels::build_lstm_mir(mod, k.op, (k.flags & 1u) != 0, (k.flags & 2u) != 0);
         case MirKind::DeltaRule:
             return kernels::build_delta_rule_mir(mod, k.op, static_cast<std::uint32_t>(k.flags));
@@ -310,7 +313,8 @@ brass::Function* build_mir_kernel(brass::Module& mod, const MirKey& k) {
         case MirKind::Conv2dIgemmF32:
             if (k.op == 1u) {
                 return kernels::build_conv2d_igemm_mma_mir(
-                    mod, (k.flags & 1u) != 0, (k.flags & 2u) != 0, (k.flags & 8u) != 0 ? 1 : 0);
+                    mod, (k.flags & 1u) != 0, (k.flags & 2u) != 0, (k.flags & 8u) != 0 ? 1 : 0,
+                    (k.flags & 16u) != 0, (k.flags & 32u) != 0);
             }
             return kernels::build_conv2d_igemm_f32_mir(
                 mod, (k.flags & 1u) != 0, (k.flags & 2u) != 0, (k.flags & 4u) != 0);

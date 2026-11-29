@@ -175,4 +175,105 @@ brass::Function* build_lstm_step_mir(brass::Module& mod, Dtype dt) {
     return finalize_fn(fn);
 }
 
+brass::Function* build_lstm_persist_mir(brass::Module& mod, Dtype dt, std::uint32_t ni) {
+    const std::string name = "mir_lstm_persist_" + std::to_string(static_cast<int>(dt)) + "_" + std::to_string(ni);
+    auto* fn = mod.create_function(
+        name, Type::void_type(),
+        {Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(),
+         Type::i32(), Type::i32(), Type::i32()});
+    brass::codegen::KernelBuilder kb(mod, fn);
+    Ctx c(kb);
+    auto p = entry_params(c, fn);
+    // gates_f(0) whh_f(1) gates_r(2) whh_r(3) y(4) bar(5) T(6) H(7) ldy(8)
+    Value *y = p[4], *T = p[6], *H = p[7], *ldy = p[8];
+    constexpr int kWarps = static_cast<int>(kLstmStepBlock / 32u);
+
+    Value* tid = kb.tid_x();
+    Value* lane = c.b.build_and(tid, c.i32(31));
+    Value* unit = c.b.build_add(c.b.build_mul(kb.ctaid_x(), c.i32(kWarps)), c.b.build_lshr(tid, c.i32(5)));
+    Value* unit_ok = c.b.build_ult(unit, H);
+    Value* safe_unit = c.b.build_select(unit_ok, unit, c.i32(0));
+    Value* dir = kb.ctaid_y();
+    Value* rev = c.b.build_ne(dir, c.i32(0));
+    Value* gates = c.b.build_select(rev, p[2], p[0]);
+    Value* whh = c.b.build_select(rev, p[3], p[1]);
+    Value* col0 = c.b.build_select(rev, H, c.i32(0));
+    Value* G = c.b.build_mul(H, c.i32(4));
+    Value* bar = c.b.build_add(p[5], c.b.build_shl(c.b.build_zext_i64(dir), kb.const_i64(2)));
+    Value* blocks = kb.nctaid_x();
+
+    // This lane's slice of the unit's four W_hh rows: k = lane + 32 i.
+    std::vector<Value*> k_ok(ni), w(4 * ni);
+    for (std::uint32_t i = 0; i < ni; ++i) {
+        Value* k = c.b.build_add(lane, c.i32(static_cast<int>(32 * i)));
+        k_ok[i] = c.b.build_and(unit_ok, c.b.build_ult(k, H));
+        Value* sk = c.b.build_select(k_ok[i], k, c.i32(0));
+        for (int q = 0; q < 4; ++q) {
+            Value* row = c.b.build_add(c.b.build_mul(c.i32(q), H), safe_unit);
+            Value* v = load_elem_dt(c, dt, whh, c.b.build_add(c.b.build_mul(row, H), sk));
+            w[static_cast<std::size_t>(q) * ni + i] = c.b.build_select(k_ok[i], v, c.f32(0.0f));
+        }
+    }
+
+    auto step_body = [&](Value* step, const std::vector<Value*>& cur) -> std::vector<Value*> {
+        Value* c_prev = cur[0];
+        Value* t = c.b.build_select(rev, c.b.build_sub(c.b.build_sub(T, c.i32(1)), step), step);
+        Value* t_prev = c.b.build_select(rev, c.b.build_add(t, c.i32(1)), c.b.build_sub(t, c.i32(1)));
+        Value* has_prev = c.b.build_ugt(step, c.i32(0));
+        Value* hp_row = c.b.build_add(c.b.build_mul(c.b.build_select(has_prev, t_prev, c.i32(0)), ldy), col0);
+
+        std::vector<Value*> acc(4, c.f32(0.0f));
+        for (std::uint32_t i = 0; i < ni; ++i) {
+            Value* k = c.b.build_add(lane, c.i32(static_cast<int>(32 * i)));
+            Value* ok = c.b.build_and(has_prev, k_ok[i]);
+            Value* idx = c.b.build_select(ok, c.b.build_add(hp_row, k), c.i32(0));
+            Value* hk = c.b.build_select(ok, load_elem_dt(c, dt, y, idx), c.f32(0.0f));
+            for (int q = 0; q < 4; ++q) {
+                acc[static_cast<std::size_t>(q)] =
+                    c.b.build_fma_f32(w[static_cast<std::size_t>(q) * ni + i], hk, acc[static_cast<std::size_t>(q)]);
+            }
+        }
+        for (int q = 0; q < 4; ++q) {
+            for (std::uint32_t m = 16; m >= 1; m >>= 1) acc[q] = c.b.build_add(acc[q], kb.shfl_bfly_f32(acc[q], m));
+        }
+        Value* g_row = c.b.build_add(c.b.build_mul(t, G), safe_unit);
+        Value* z[4];
+        for (int q = 0; q < 4; ++q) {
+            Value* gi = c.b.build_add(g_row, c.b.build_mul(c.i32(q), H));
+            z[q] = c.b.build_add(acc[q], load_elem_dt(c, dt, gates, gi));
+        }
+        Value* cn = c.b.build_add(c.b.build_mul(emit_sigmoid(c, z[1]), c_prev),
+                                  c.b.build_mul(emit_sigmoid(c, z[0]), emit_tanh(c, z[2])));
+        Value* h = c.b.build_mul(emit_sigmoid(c, z[3]), emit_tanh(c, cn));
+        kb.if_then(c.b.build_and(unit_ok, c.b.build_eq(lane, c.i32(0))), [&] {
+            store_elem_dt(c, dt, y, c.b.build_add(c.b.build_add(c.b.build_mul(t, ldy), col0), unit), h);
+        });
+
+        // Grid barrier over this direction's blocks: release the h stores,
+        // arrive, spin until every block has arrived at this step, acquire.
+        kb.sync();
+        kb.if_then(c.b.build_eq(tid, c.i32(0)), [&] {
+            c.b.build_call("ptx_membar_gl", Type::void_type());
+            kb.atom_add_u32(bar, c.i32(1));
+            Value* target = c.b.build_mul(c.b.build_add(step, c.i32(1)), blocks);
+            BasicBlock* from = c.b.current_block();
+            BasicBlock* spin = c.b.append_block("bar_spin");  // append_block moves the builder
+            BasicBlock* done = c.b.append_block("bar_done");
+            c.b.position_at_end(from);
+            c.b.build_br(spin, {});
+            c.b.position_at_end(spin);
+            Value* arrived = c.b.build_call("ptx_atom_or_u32", Type::i32(), {bar, c.i32(0)});
+            c.b.build_br_if(c.b.build_ult(arrived, target), spin, done);
+            c.b.position_at_end(done);
+        });
+        kb.sync();
+        c.b.build_call("ptx_membar_gl", Type::void_type());
+        return {cn};
+    };
+    kb.for_range_reduce_n(c.i32(0), T, c.i32(1), {c.f32(0.0f)}, step_body);
+
+    c.b.build_ret_void();
+    return finalize_fn(fn);
+}
+
 }  // namespace brotensor::kernels

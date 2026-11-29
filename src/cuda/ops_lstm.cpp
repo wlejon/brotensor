@@ -3,6 +3,7 @@
 // by Brass MIR -> PTX (MirKind::Lstm + MirKind::Norm NORM_COL_SUM) and CUDA GEMMs.
 
 #include "cu_mir_cache.h"
+#include "cuda_driver.h"
 #include "../kernels/mir_lstm.h"
 #include "../vulkan/shaders/op_codes.h"
 
@@ -14,6 +15,10 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+
+namespace brotensor {
+void* cuda_current_stream();
+}
 
 namespace brotensor::detail::cuda {
 
@@ -183,16 +188,33 @@ void lstm_backward(const Tensor& X, const Tensor& W_ih, const Tensor& W_hh,
     if (db_hh) col_sum_accum(dZ, *db_hh);
 }
 
-// One LS_STEP launch a timestep, both directions in it (grid.y).
+// The whole recurrence in one launch when the grid fits one block an SM and
+// a lane's W_hh slice fits registers; else one LS_STEP launch a timestep,
+// both directions in it (grid.y).
 void lstm_recurrence(const Tensor& gates_f, const Tensor& W_hh_f, const Tensor* gates_r,
                      const Tensor* W_hh_r, Tensor& Y) {
     const int T = gates_f.rows, H = W_hh_f.cols;
     const std::uint32_t dirs = gates_r ? 2u : 1u;
-    Tensor cell = Tensor::empty_on(gates_f.device, static_cast<int>(dirs), H, Dtype::FP32);
-    CUfunction fn = mir_function({MirKind::Lstm, std::uint32_t(LS_STEP), gates_f.dtype, Dtype::FP32, 1, Dtype::FP32, 0});
     constexpr std::uint32_t kUnits = kernels::kLstmStepBlock / 32u;
     const std::uint32_t gx = (static_cast<std::uint32_t>(H) + kUnits - 1u) / kUnits;
     const auto a = [](const void* p) { return reinterpret_cast<std::uintptr_t>(p); };
+    const std::uint32_t ni = (static_cast<std::uint32_t>(H) + 31u) / 32u;
+    if (T > 1 && ni <= 8u && static_cast<long long>(gx) * dirs <= sm_count()) {
+        Tensor bar = Tensor::empty_on(gates_f.device, 1, static_cast<int>(dirs), Dtype::FP32);
+        memset_zero_async(bar.data, dirs * sizeof(std::uint32_t),
+                          reinterpret_cast<CUstream>(::brotensor::cuda_current_stream()));
+        CUfunction fn = mir_function({MirKind::Lstm, kernels::kLstmPersistOp | (ni << 8), gates_f.dtype,
+                                      Dtype::FP32, 1, Dtype::FP32, 0});
+        const std::uintptr_t ptrs[] = {
+            a(gates_f.data), a(W_hh_f.data), a(gates_r ? gates_r->data : gates_f.data),
+            a(W_hh_r ? W_hh_r->data : W_hh_f.data), a(Y.data), a(bar.data),
+        };
+        const std::int32_t ints[] = {T, H, Y.cols};
+        mir_dispatch_args_3d(fn, gx, dirs, 1u, kernels::kLstmStepBlock, ptrs, ints, {});
+        return;
+    }
+    Tensor cell = Tensor::empty_on(gates_f.device, static_cast<int>(dirs), H, Dtype::FP32);
+    CUfunction fn = mir_function({MirKind::Lstm, std::uint32_t(LS_STEP), gates_f.dtype, Dtype::FP32, 1, Dtype::FP32, 0});
     const std::uintptr_t ptrs[] = {
         a(gates_f.data), a(W_hh_f.data), a(gates_r ? gates_r->data : gates_f.data),
         a(W_hh_r ? W_hh_r->data : W_hh_f.data), a(Y.data), a(cell.data),
