@@ -25,6 +25,7 @@
 #include <cstring>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <tuple>
 #include <unordered_map>
@@ -185,10 +186,9 @@ struct Pending {
     bool set = false;
 };
 thread_local Pending t_work;
-thread_local int t_capture = 0;
 
-// One issuing call (kernel, graph, copy, memset).
-struct Rec {
+// A kernel as launched: what occupancy and its work need.
+struct KInfo {
     CUfunction fn = nullptr;
     std::uint32_t threads = 0;
     std::uint32_t smem = 0;
@@ -196,10 +196,48 @@ struct Rec {
     double bytes = 0.0;
     bool tc = false;
     bool has_work = false;
+};
+using KSeq = std::vector<KInfo>;
+
+// The kernels this thread's capture has launched, in order.
+thread_local std::shared_ptr<KSeq> t_seq;
+
+// Each captured graph's kernels, under the graph and each exec made from it.
+struct Graphs {
+    std::mutex mu;
+    std::unordered_map<const void*, std::shared_ptr<const KSeq>> seq;
+};
+Graphs& graphs() {
+    static Graphs* g = new Graphs;  // outlives static destruction, as state() does
+    return *g;
+}
+
+constexpr long long kCaptured = -2;  // begin(): the launch goes into a graph being captured
+
+// One issuing call (kernel, graph, copy, memset).
+struct Rec {
+    KInfo k;
+    std::shared_ptr<const KSeq> graph;  // a graph launch: the kernels it replays
     std::int64_t launch_ns = 0;
     std::int64_t total_ns = 0;
     Clock::time_point t_begin;
 };
+
+// The launch's KInfo, taking the work this thread reported for it.
+KInfo take_info(const Launch& l) {
+    KInfo k;
+    k.fn = l.fn;
+    k.threads = l.threads;
+    k.smem = l.smem;
+    if (l.fn && t_work.set) {
+        k.flops = t_work.flops;
+        k.bytes = t_work.bytes;
+        k.tc = t_work.tc;
+        k.has_work = true;
+        t_work = Pending{};
+    }
+    return k;
+}
 
 // One GPU activity record.
 struct Act {
@@ -340,10 +378,37 @@ void work(double flops, double bytes, bool tensor_cores) {
     t_work.set = true;
 }
 
-void capture_depth(int delta) { t_capture += delta; }
+thread_local int t_capture_depth = 0;
+
+void capture_begin() {
+    if (t_capture_depth++ == 0) t_seq = std::make_shared<KSeq>();
+}
+
+void capture_end(CUgraph graph, bool captured) {
+    if (t_capture_depth == 0 || --t_capture_depth > 0) return;
+    if (captured && graph && t_seq && !t_seq->empty()) {
+        Graphs& g = graphs();
+        std::lock_guard<std::mutex> lk(g.mu);
+        g.seq[graph] = std::move(t_seq);
+    }
+    t_seq.reset();
+}
+
+void graph_instantiated(CUgraph graph, CUgraphExec exec) {
+    Graphs& g = graphs();
+    std::lock_guard<std::mutex> lk(g.mu);
+    auto it = g.seq.find(graph);
+    if (it != g.seq.end()) g.seq[exec] = it->second;
+}
+
+void graph_destroyed(const void* graph_or_exec) {
+    Graphs& g = graphs();
+    std::lock_guard<std::mutex> lk(g.mu);
+    g.seq.erase(graph_or_exec);
+}
 
 long long begin() {
-    if (t_capture > 0) return -1;
+    if (t_capture_depth > 0) return kCaptured;
     Cupti& c = cupti();
     if (!c.ok()) return -1;
     State& s = state();
@@ -359,22 +424,25 @@ long long begin() {
 }
 
 void end(long long slot, const Launch& l, std::int64_t launch_ns) {
+    if (slot == kCaptured) {
+        if (l.fn && t_seq) t_seq->push_back(take_info(l));
+        return;
+    }
     if (slot < 0) return;
     std::uint64_t popped = 0;
     cupti().pop_external(kExternalCustom0, &popped);
+    std::shared_ptr<const KSeq> graph;
+    if (l.graph) {
+        Graphs& g = graphs();
+        std::lock_guard<std::mutex> lk(g.mu);
+        auto it = g.seq.find(l.graph);
+        if (it != g.seq.end()) graph = it->second;
+    }
     State& s = state();
     std::lock_guard<std::mutex> lk(s.mu);
     Rec& r = s.recs[static_cast<std::size_t>(slot)];
-    r.fn = l.fn;
-    r.threads = l.threads;
-    r.smem = l.smem;
-    if (l.fn && t_work.set) {
-        r.flops = t_work.flops;
-        r.bytes = t_work.bytes;
-        r.tc = t_work.tc;
-        r.has_work = true;
-        t_work = Pending{};
-    }
+    r.k = take_info(l);
+    r.graph = std::move(graph);
     r.launch_ns = launch_ns;
     r.total_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - r.t_begin).count();
 }
@@ -469,10 +537,24 @@ std::string session_end(int iterations) {
 
     std::unordered_map<std::string, Group> groups;
     std::map<std::tuple<CUfunction, std::uint32_t, std::uint32_t>, int> occ;
-    std::unordered_map<const Rec*, int> rec_kernels;  // kernel records a launch produced (graphs: many)
-    for (const Act& a : acts) {
-        if (a.kind == kKindConcurrentKernel) {
-            if (const Rec* r = rec_of(a)) ++rec_kernels[r];
+
+    // Each kernel record's KInfo: a kernel launch's own, or for a graph
+    // launch the captured kernel at the record's place in start order (when
+    // the replay ran as many kernels as were captured).
+    std::vector<const KInfo*> info(acts.size(), nullptr);
+    {
+        std::unordered_map<const Rec*, std::vector<std::size_t>> rec_acts;
+        for (std::size_t i = 0; i < acts.size(); ++i) {
+            if (acts[i].kind != kKindConcurrentKernel) continue;
+            if (const Rec* r = rec_of(acts[i])) rec_acts[r].push_back(i);
+        }
+        for (const auto& [r, idx] : rec_acts) {
+            if (r->graph) {
+                if (idx.size() != r->graph->size()) continue;
+                for (std::size_t j = 0; j < idx.size(); ++j) info[idx[j]] = &(*r->graph)[j];
+            } else if (idx.size() == 1) {
+                info[idx[0]] = &r->k;
+            }
         }
     }
 
@@ -480,7 +562,8 @@ std::string session_end(int iterations) {
     std::uint64_t cur_end = acts.front().start, last = acts.front().end;
     double idle_short = 0.0, idle_long = 0.0;
     std::uint64_t n_short = 0, n_long = 0;
-    for (const Act& a : acts) {
+    for (std::size_t ai = 0; ai < acts.size(); ++ai) {
+        const Act& a = acts[ai];
         const std::string name = a.kind == kKindConcurrentKernel ? a.name
                                  : a.kind == kKindMemset         ? std::string("memset")
                                                                  : std::string(copy_name(a.copy_kind));
@@ -498,21 +581,21 @@ std::string session_end(int iterations) {
         const double ms = a.end > a.start ? static_cast<double>(a.end - a.start) * ns_ms : 0.0;
         ++g.calls;
         g.ms += ms;
-        const Rec* r = rec_of(a);
         if (a.kind == kKindConcurrentKernel) {
-            if (r && r->has_work && rec_kernels[r] == 1) {
+            const KInfo* k = info[ai];
+            if (k && k->has_work) {
                 g.work_ms += ms;
-                g.flops += r->flops;
-                g.bytes += r->bytes;
-                g.tc = g.tc || r->tc;
+                g.flops += k->flops;
+                g.bytes += k->bytes;
+                g.tc = g.tc || k->tc;
             }
-            if (r && r->fn && sms > 0 && a.blocks > 0) {
-                auto key = std::make_tuple(r->fn, r->threads, r->smem);
+            if (k && k->fn && sms > 0 && a.blocks > 0) {
+                auto key = std::make_tuple(k->fn, k->threads, k->smem);
                 auto o = occ.find(key);
                 if (o == occ.end()) {
                     int n = 0;
-                    if (drv::cuOccupancyMaxActiveBlocksPerMultiprocessor(&n, r->fn, static_cast<int>(r->threads),
-                                                                        r->smem) != CUDA_SUCCESS) n = 0;
+                    if (drv::cuOccupancyMaxActiveBlocksPerMultiprocessor(&n, k->fn, static_cast<int>(k->threads),
+                                                                        k->smem) != CUDA_SUCCESS) n = 0;
                     o = occ.emplace(key, n).first;
                 }
                 if (o->second > 0) {
@@ -531,10 +614,11 @@ std::string session_end(int iterations) {
     const double idle = idle_short + idle_long;
     const double busy = span - idle;
 
-    std::uint64_t launches = 0;
+    std::uint64_t launches = 0, graph_launches = 0;
     double launch_ns = 0.0, prof_ns = 0.0;
     for (const Rec& r : s.recs) {
-        if (!r.fn) continue;
+        if (r.graph) ++graph_launches;
+        if (!r.k.fn) continue;
         ++launches;
         launch_ns += static_cast<double>(r.launch_ns);
         prof_ns += static_cast<double>(r.total_ns - r.launch_ns);
@@ -545,9 +629,9 @@ std::string session_end(int iterations) {
             span / it, busy / it, span > 0 ? 100.0 * busy / span : 0.0, idle / it, idle_short / it,
             static_cast<double>(n_short) / it, kShortGapMs * 1e3, idle_long / it, static_cast<double>(n_long) / it);
     appendf(out, "  host     submit span %.3f ms; %.0f kernel launches, %.1f us each in the driver "
-                 "(+%.1f us tagging them)\n",
+                 "(+%.1f us tagging them); %.0f graph launches\n",
             host_span_ms / it, static_cast<double>(launches) / it, launches ? launch_ns / launches * 1e-3 : 0.0,
-            launches ? prof_ns / launches * 1e-3 : 0.0);
+            launches ? prof_ns / launches * 1e-3 : 0.0, static_cast<double>(graph_launches) / it);
     out += "\n";
 
     std::vector<const Group*> sorted;

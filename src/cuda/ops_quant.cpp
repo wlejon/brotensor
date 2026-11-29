@@ -6,6 +6,7 @@
 
 #include "cu_mir_cache.h"
 #include "cuda_driver.h"
+#include "cuda_profile.h"
 #include "detail/cuda_check.h"
 
 #include "../jit/gpu_mir_emit_detail.h"
@@ -132,6 +133,12 @@ void dispatch_gemv_q_slice(const QuantDesc& q, std::uintptr_t x, Dtype dt, int m
     const std::uint32_t gy = static_cast<std::uint32_t>(cdiv(groups, gx));
     const std::uintptr_t ptrs[] = {x_use, q.w, y, bias, q.scale};
     const std::int32_t ints[] = {q.rows, q.k, ldx_use, ldy, static_cast<std::int32_t>(q.rowbytes)};
+    if (prof::active()) {
+        // The quantised rows (and a byte format's row scales) dominate; x is read once, y written.
+        const double rows = q.rows, k = q.k;
+        const double wbytes = rows * (q.rowbytes ? q.rowbytes : k) + (q.scale ? 4.0 * rows : 0.0);
+        prof::work(2.0 * mb * rows * k, wbytes + 2.0 * mb * (k + rows), false);
+    }
     mir_dispatch_args_3d(fn, gx, gy, 1u, jit::gpu_mir::kEwBlock, ptrs, ints, {});
 }
 

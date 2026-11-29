@@ -3,6 +3,7 @@
 
 #include "cu_mir_cache.h"
 #include "cuda_driver.h"
+#include "cuda_profile.h"
 #include "../kernels/mir_gemm_quant_mma.h"
 #include "../vulkan/shaders/op_codes.h"
 
@@ -49,6 +50,10 @@ bool launch_quant_gemm_mma(std::uint8_t fmt, Dtype dt,
         {MirKind::GemmQuantMma, op, dt, Dtype::FP32, 1, Dtype::FP32, flags});
     const std::uintptr_t ptrs[] = {addr(X), addr(W), addr(scales), addr(bias), addr(Y)};
     const std::int32_t ints[] = {B, M, K, row_bytes, gy};
+    if (prof::active()) {
+        const double b = B, m = M, k = K;
+        prof::work(2.0 * b * m * k, m * row_bytes + 2.0 * b * (k + m), true);
+    }
     mir_dispatch_args_3d(
         fn, static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy), 1u,
         kernels::kGemmQuantMmaCfgs[cfg].threads, ptrs, ints, {});

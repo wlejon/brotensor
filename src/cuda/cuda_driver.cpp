@@ -393,12 +393,13 @@ CUresult cuStreamIsCapturing(CUstream hStream, CUstreamCaptureStatus* captureSta
 }
 CUresult cuStreamBeginCapture(CUstream hStream, CUstreamCaptureMode mode) {
     const CUresult r = call_drv(table().cuStreamBeginCapture, hStream, mode);
-    if (r == CUDA_SUCCESS) prof::capture_depth(+1);
+    if (r == CUDA_SUCCESS) prof::capture_begin();
     return r;
 }
 CUresult cuStreamEndCapture(CUstream hStream, CUgraph* phGraph) {
-    prof::capture_depth(-1);
-    return call_drv(table().cuStreamEndCapture, hStream, phGraph);
+    const CUresult r = call_drv(table().cuStreamEndCapture, hStream, phGraph);
+    prof::capture_end(r == CUDA_SUCCESS && phGraph ? *phGraph : nullptr, r == CUDA_SUCCESS);
+    return r;
 }
 CUresult cuEventCreate(CUevent* phEvent, unsigned int Flags) {
     return call_drv(table().cuEventCreate, phEvent, Flags);
@@ -412,15 +413,23 @@ CUresult cuEventElapsedTime(float* pMilliseconds, CUevent hStart, CUevent hEnd) 
     return call_drv(table().cuEventElapsedTime, pMilliseconds, hStart, hEnd);
 }
 CUresult cuGraphInstantiate(CUgraphExec* phGraphExec, CUgraph hGraph, unsigned long long flags) {
-    return call_drv(table().cuGraphInstantiate, phGraphExec, hGraph, flags);
+    const CUresult r = call_drv(table().cuGraphInstantiate, phGraphExec, hGraph, flags);
+    if (r == CUDA_SUCCESS) prof::graph_instantiated(hGraph, *phGraphExec);
+    return r;
 }
 CUresult cuGraphLaunch(CUgraphExec hGraphExec, CUstream hStream) {
-    return issue({}, [&] {
+    prof::Launch l;
+    l.graph = hGraphExec;
+    return issue(l, [&] {
         return call_drv(table().cuGraphLaunch, hGraphExec, hStream);
     });
 }
-CUresult cuGraphDestroy(CUgraph hGraph) { return call_drv(table().cuGraphDestroy, hGraph); }
+CUresult cuGraphDestroy(CUgraph hGraph) {
+    prof::graph_destroyed(hGraph);
+    return call_drv(table().cuGraphDestroy, hGraph);
+}
 CUresult cuGraphExecDestroy(CUgraphExec hGraphExec) {
+    prof::graph_destroyed(hGraphExec);
     return call_drv(table().cuGraphExecDestroy, hGraphExec);
 }
 
