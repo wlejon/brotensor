@@ -2,6 +2,7 @@
 // single-source brass MIR kernel (src/kernels/mir_topk.cpp -> mtl_mir_cache.mm).
 
 #include "mtl_mir_cache.h"
+#include "../kernels/select_plan.h"
 
 #include <brotensor/runtime.h>
 
@@ -24,11 +25,16 @@ void require_fp(Dtype dt, const char* op) {
     }
 }
 
-const void* byte_offset(const void* p, std::size_t off) {
-    return static_cast<const char*>(p) + off;
-}
-
 }  // namespace
+
+kernels::TopkDispatch topk_dispatch() {
+    return [](std::uint32_t mode, Dtype dt, std::uint32_t gx, std::uint32_t gy, const void* x, void* vals,
+              void* idx, const void* off, std::uint32_t rows, std::uint32_t cols, std::uint32_t k,
+              std::uint32_t nseg) {
+        mir_dispatch_topk(mir_kernel({MirKind::Topk, mode, dt}), gx, gy, "top_k", x, vals, idx, off, rows, cols, k,
+                          nseg);
+    };
+}
 
 void top_k_rows(const Tensor& X, int k, Tensor& Vals, Tensor& Idx) {
     constexpr const char* op = "top_k_rows";
@@ -43,21 +49,7 @@ void top_k_rows(const Tensor& X, int k, Tensor& Vals, Tensor& Idx) {
         Idx.resize(R, k, Dtype::INT32);
     }
     if (R == 0) return;
-
-    const std::uint64_t groups = (static_cast<std::uint64_t>(C) + 255u) / 256u;
-    if (groups > 65535u) fail(op, "rows longer than 16M elements");
-    const MirKernel mk = mir_kernel({MirKind::Topk, 0u, X.dtype});
-    const std::size_t es = (X.dtype == Dtype::FP32) ? 4u : 2u;
-    for (int r0 = 0; r0 < R; r0 += 65535) {
-        const int n = std::min(65535, R - r0);
-        mir_dispatch_topk(
-            mk, static_cast<std::uint32_t>(groups), static_cast<std::uint32_t>(n), op,
-            byte_offset(X.data, static_cast<std::size_t>(r0) * C * es),
-            byte_offset(Vals.data, static_cast<std::size_t>(r0) * k * 4u),
-            byte_offset(Idx.data, static_cast<std::size_t>(r0) * k * 4u),
-            nullptr, static_cast<std::uint32_t>(n), static_cast<std::uint32_t>(C),
-            static_cast<std::uint32_t>(k), 0u);
-    }
+    kernels::plan_top_k_rows(X, k, Vals, Idx, topk_dispatch());
 }
 
 void segment_softmax_stats(const Tensor& logits, const Tensor& seg_offsets, Tensor& out) {

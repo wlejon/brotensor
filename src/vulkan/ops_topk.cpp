@@ -6,6 +6,7 @@
 
 #include "detail/kernels.h"
 #include "vk_mir_cache.h"
+#include "../kernels/select_plan.h"
 
 #include <brotensor/detail/dispatch.h>
 
@@ -26,6 +27,15 @@ namespace {
 
 }  // namespace
 
+kernels::TopkDispatch topk_dispatch(DeviceCtx& d) {
+    return [&d](std::uint32_t mode, Dtype dt, std::uint32_t gx, std::uint32_t gy, const void* x, void* vals,
+                void* idx, const void* off, std::uint32_t rows, std::uint32_t cols, std::uint32_t k,
+                std::uint32_t nseg) {
+        mir_dispatch_topk(d, mir_kernel(d, {MirKind::Topk, mode, dt}), gx, gy, addr(x), addr(vals), addr(idx),
+                          addr(off), rows, cols, k, nseg);
+    };
+}
+
 void top_k_rows(const Tensor& X, int k, Tensor& Vals, Tensor& Idx) {
     constexpr const char* op = "top_k_rows";
     dt_code(X.dtype, op);
@@ -35,20 +45,7 @@ void top_k_rows(const Tensor& X, int k, Tensor& Vals, Tensor& Idx) {
     if (Vals.rows != R || Vals.cols != k || Vals.dtype != Dtype::FP32) Vals.resize(R, k, Dtype::FP32);
     if (Idx.rows != R || Idx.cols != k || Idx.dtype != Dtype::INT32) Idx.resize(R, k, Dtype::INT32);
     if (R == 0) return;
-    const std::uint64_t groups = (static_cast<std::uint64_t>(C) + 255) / 256;
-    if (groups > 65535) fail(op, "rows longer than 16M elements");
-    DeviceCtx& d = device_of(X);
-    const MirKernel mk = mir_kernel(d, {MirKind::Topk, 0u, X.dtype});
-    const std::uint64_t es = X.dtype == Dtype::FP32 ? 4 : 2;
-    for (int r0 = 0; r0 < R; r0 += 65535) {
-        const int n = std::min(65535, R - r0);
-        mir_dispatch_topk(d, mk, static_cast<std::uint32_t>(groups), static_cast<std::uint32_t>(n),
-                          addr(X.data) + static_cast<std::uint64_t>(r0) * C * es,
-                          addr(Vals.data) + static_cast<std::uint64_t>(r0) * k * 4,
-                          addr(Idx.data) + static_cast<std::uint64_t>(r0) * k * 4, 0,
-                          static_cast<std::uint32_t>(n), static_cast<std::uint32_t>(C),
-                          static_cast<std::uint32_t>(k), 0);
-    }
+    kernels::plan_top_k_rows(X, k, Vals, Idx, topk_dispatch(device_of(X)));
 }
 
 void segment_softmax_stats(const Tensor& logits, const Tensor& seg_offsets, Tensor& out) {

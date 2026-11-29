@@ -7,6 +7,7 @@
 
 #include "mtl_mir_cache.h"
 
+#include "../kernels/select_plan.h"
 #include "../vulkan/shaders/op_codes.h"
 
 #include <brotensor/runtime.h>
@@ -20,6 +21,8 @@
 #include <vector>
 
 namespace brotensor::detail::metal {
+
+kernels::TopkDispatch topk_dispatch();  // top_k.mm
 
 namespace {
 
@@ -397,6 +400,7 @@ void softmax_rows_forward(const Tensor& X, Tensor& Y, int rows, int cols) {
     if (static_cast<long long>(rows) * cols > X.size()) {
         fail(op, "rows * cols exceeds X");
     }
+    if (kernels::plan_softmax_long_rows(X, Y, rows, cols, topk_dispatch())) return;
     NormArgs a{};
     a.x = X.data;
     a.y = Y.data;

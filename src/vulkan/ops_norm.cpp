@@ -9,6 +9,7 @@
 #include "detail/kernels.h"
 #include "vk_mir_cache.h"
 #include "../kernels/mir_norm.h"
+#include "../kernels/select_plan.h"
 
 #include <brotensor/detail/dispatch.h>
 
@@ -21,6 +22,8 @@ namespace brotensor::detail::vulkan {
 
 using ::brotensor::Dtype;
 using ::brotensor::Tensor;
+
+kernels::TopkDispatch topk_dispatch(DeviceCtx& d);  // ops_topk.cpp
 
 namespace {
 
@@ -353,6 +356,7 @@ void softmax_rows_forward(const Tensor& X, Tensor& Y, int rows, int cols) {
     ensure(Y, X.rows, X.cols, X.dtype);
     if (rows <= 0 || cols <= 0) return;
     if (static_cast<long long>(rows) * cols > X.size()) fail(op, "rows * cols exceeds X");
+    if (kernels::plan_softmax_long_rows(X, Y, rows, cols, topk_dispatch(device_of(X)))) return;
     NormPush pc{};
     pc.x = addr(X.data);
     pc.y = addr(Y.data);
