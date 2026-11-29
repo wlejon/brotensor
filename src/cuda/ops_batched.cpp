@@ -1,14 +1,22 @@
 // Batched linear forward & backward ops backed by Brass MIR kernels.
 
 #include "cu_mir_cache.h"
+#include "cuda_driver.h"
+#include "fp16_internal.h"
+#include "gemm_mma.h"
 #include "ops_gemm_mir.h"
 #include "../vulkan/shaders/op_codes.h"
 
+#include <brotensor/ops/elementwise.h>
 #include <brotensor/tensor.h>
 
 #include <algorithm>
 #include <cstdint>
 #include <stdexcept>
+
+namespace brotensor {
+void* cuda_current_stream();
+}
 
 namespace brotensor::detail::cuda {
 
@@ -37,6 +45,23 @@ void linear_forward_batched(const Tensor& W, const Tensor& bias,
         dispatch_mir_gemv(X_BD.data, Dtype::FP32, W.data, W.dtype, Y_BD.data, Dtype::FP32,
                           bias_p, B, out_dim, in_dim, in_dim, in_dim, out_dim, 0, 0);
         return;
+    }
+    // A 16-bit weight against more rows than a GEMV takes: round X to the
+    // weight's dtype once and run the tensor-core GEMM (FP32 accumulation,
+    // FP32 out) rather than the SIMT kernel widening W element by element.
+    if (w16 && in_dim > 0 && (in_dim & 7) == 0 && (out_dim & 7) == 0) {
+        Tensor xh;
+        ::brotensor::cast(X_BD, xh, W.dtype);
+        const auto s = reinterpret_cast<CUstream>(::brotensor::cuda_current_stream());
+        const bool ok = W.dtype == Dtype::FP16
+            ? mma_gemm::launch_f32out(static_cast<const Fp16*>(xh.data), static_cast<const Fp16*>(W.data),
+                                      static_cast<float*>(Y_BD.data), B, out_dim, in_dim, s)
+            : mma_gemm::launch_f32out(static_cast<const Bf16*>(xh.data), static_cast<const Bf16*>(W.data),
+                                      static_cast<float*>(Y_BD.data), B, out_dim, in_dim, s);
+        if (ok) {
+            if (bias_p) ::brotensor::add_row_bias_inplace(Y_BD, bias);
+            return;
+        }
     }
     dispatch_mir_gemm_simt(X_BD.data, Dtype::FP32, W.data, W.dtype, Y_BD.data, Dtype::FP32,
                            bias_p, Dtype::FP32, 1, B, out_dim, in_dim,

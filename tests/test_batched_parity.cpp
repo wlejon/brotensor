@@ -48,7 +48,10 @@ static void run_linear_batched(int B, int in_dim, int out_dim, uint64_t seed) {
     Tensor Y_batched = download_to_host(gY_BD);
     BT_CHECK(Y_batched.rows == B);
     BT_CHECK(Y_batched.cols == out_dim);
-    compare_tensors(Y_ref, Y_batched, "linear_forward_batched");
+    // M N K >= 2^24 runs on the tensor cores with BF16 hi + lo operands
+    // (~17 bits): its products round at about 1e-5 of their size.
+    const bool split = static_cast<long long>(B) * out_dim * in_dim >= (1LL << 24);
+    compare_tensors(Y_ref, Y_batched, "linear_forward_batched", split ? 2e-4f : 1e-5f, split ? 2e-3f : 1e-4f);
 }
 
 BT_PARITY_TEST(linear_batched_B1)   { run_linear_batched(1,  16, 32, 0xC1ull); }
@@ -65,9 +68,10 @@ BT_PARITY_TEST(linear_batched_tiled_wide)   { run_linear_batched(226, 256, 320, 
 
 // ─── linear_forward_batched, 16-bit weights ────────────────────────────────
 //
-// W stored FP16/BF16 with FP32 activations and accumulation. Both backends
-// widen the identical 16-bit weight values to FP32 before the dot product, so
-// CPU vs GPU differ only by reduction order — the standard tolerance holds.
+// W stored FP16/BF16 with FP32 activations and accumulation. Up to 8 rows
+// both backends widen the identical 16-bit weight values to FP32 before the
+// dot product, so CPU vs GPU differ only by reduction order. Past that the
+// GPU runs a tensor-core GEMM on X rounded to W's dtype.
 
 static void run_linear_batched_w16(int B, int in_dim, int out_dim,
                                    brotensor::Dtype wdt, uint64_t seed) {
@@ -100,8 +104,11 @@ static void run_linear_batched_w16(int B, int in_dim, int out_dim,
     Tensor Y_batched = download_to_host(gY_BD);
     BT_CHECK(Y_batched.rows == B);
     BT_CHECK(Y_batched.cols == out_dim);
-    compare_tensors(Y_ref, Y_batched, "linear_forward_batched_w16",
-                    1e-4f, 1e-4f);
+    // Past GEMV rows (B > 8) with 8-aligned dims, the GPU rounds X to the
+    // weight's dtype for the tensor cores: the tolerance is that rounding's.
+    const bool tc = B > 8 && in_dim % 8 == 0 && out_dim % 8 == 0;
+    const float tol = !tc ? 1e-4f : (wdt == Dtype::BF16 ? 3e-2f : 4e-3f);
+    compare_tensors(Y_ref, Y_batched, "linear_forward_batched_w16", tol, tol);
 }
 
 // B<=32 even in_dim -> GEMV; in_dim%4!=0 exercises the T2 tail; odd in_dim

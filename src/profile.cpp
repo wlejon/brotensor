@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <string>
 
 #if defined(BROTENSOR_HAS_CUDA)
@@ -41,9 +42,9 @@ void report_at_exit() {
         std::fputs(report.c_str(), stderr);
         return;
     }
-    if (std::FILE* f = std::fopen(target.c_str(), "wb")) {
-        std::fputs(report.c_str(), f);
-        std::fclose(f);
+    std::ofstream f(target, std::ios::binary);
+    if (f) {
+        f << report;
     } else {
         std::fputs(report.c_str(), stderr);
     }
