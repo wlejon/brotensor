@@ -302,6 +302,137 @@ void build_complex(Ctx& c, const std::vector<Value*>& p, std::uint32_t op) {
     });
 }
 
+// Bit reversal of the low `bits` bits of i.
+Value* bitrev(Ctx& c, Value* i, int bits) {
+    Value* v = i;
+    const std::uint32_t masks[5] = {0x55555555u, 0x33333333u, 0x0f0f0f0fu, 0x00ff00ffu, 0x0000ffffu};
+    for (int s = 0; s < 5; ++s) {
+        const int sh = 1 << s;
+        Value* m = c.i32(static_cast<std::int32_t>(masks[s]));
+        v = c.b.build_or(c.b.build_and(c.b.build_lshr(v, c.i32(sh)), m),
+                         c.b.build_shl(c.b.build_and(v, m), c.i32(sh)));
+    }
+    return bits == 0 ? c.i32(0) : c.b.build_lshr(v, c.i32(32 - bits));
+}
+
+// One block per frame: a 2^logn point radix-2 complex FFT in shared memory.
+//   STFT (!inverse): frame (batch, f) of the padded signal, windowed over
+//     [pad_lo, pad_lo + win), forward transformed; bins written interleaved.
+//     p: base(0) win(1) spec(2) | hop(3) win_len(4) pad_lo(5) bins(6) frames(7) padded_len(8) | norm(9)
+//   iSTFT (inverse): spec row's Hermitian-mirrored spectrum inverse
+//     transformed; F[row][j] = Re x[pad_lo + j] * scale * win[j].
+//     p: spec(0) win(1) F(2) | win_len(3) pad_lo(4) bins(5) | scale(6)
+// The twiddles (cos, sin)(2 pi j / n), j < n/2, are a shared table; stage
+// len reads index j n/len.
+void build_frame_fft(Ctx& c, const std::vector<Value*>& p, int logn, bool inverse) {
+    const int n = 1 << logn;
+    const int half_n = n / 2;
+    auto& kb = c.kb;
+    Value* s = kb.shared_alloc_f32(static_cast<std::uint32_t>(2 * n));
+    Value* tw = kb.shared_alloc_f32(static_cast<std::uint32_t>(std::max(2, n)));
+    Value* tid = kb.tid_x();
+    Value* row = kb.ctaid_x();
+    Value* blk = c.i32(static_cast<int>(kSpectralBlock));
+    Value* nn = c.i32(n);
+    Value* win = p[1];
+
+    kb.for_range(tid, c.i32(half_n), blk, [&](Value* j) {
+        auto [cv, sv] = emit_twiddle(c, j, nn);
+        Value* j2 = c.b.build_shl(j, c.i32(1));
+        kb.shared_store_f32_indexed(tw, j2, cv);
+        kb.shared_store_f32_indexed(tw, c.b.build_add(j2, c.i32(1)), sv);
+    });
+
+    auto store_br = [&](Value* i, Value* re, Value* im) {
+        Value* d = c.b.build_shl(bitrev(c, i, logn), c.i32(1));
+        kb.shared_store_f32_indexed(s, d, re);
+        kb.shared_store_f32_indexed(s, c.b.build_add(d, c.i32(1)), im);
+    };
+
+    if (!inverse) {
+        Value* hop = p[3];
+        Value* win_len = p[4];
+        Value* pad_lo = p[5];
+        Value* frames = p[7];
+        Value* batch = c.b.build_udiv(row, frames);
+        Value* f = c.b.build_sub(row, c.b.build_mul(batch, frames));
+        Value* src = ptr_at(c, p[0],
+                            c.b.build_add(c.b.build_mul(c.b.build_zext_i64(batch), c.b.build_zext_i64(p[8])),
+                                          c.b.build_zext_i64(c.b.build_mul(f, hop))),
+                            4);
+        kb.for_range(tid, nn, blk, [&](Value* i) {
+            Value* j = c.b.build_sub(i, pad_lo);
+            Value* ok = c.b.build_ult(j, win_len);
+            Value* sj = c.b.build_select(ok, j, c.i32(0));
+            Value* si = c.b.build_select(ok, i, c.i32(0));
+            Value* v = c.b.build_mul(kb.load_f32(ptr_at(c, src, si, 4)), kb.load_f32(ptr_at(c, win, sj, 4)));
+            store_br(i, c.b.build_select(ok, v, c.f32(0.0f)), c.f32(0.0f));
+        });
+    } else {
+        Value* bins = p[5];
+        Value* srow = ptr_at(c, p[0], c.b.build_mul(c.b.build_zext_i64(row),
+                                                    c.b.build_zext_i64(c.b.build_shl(bins, c.i32(1)))), 4);
+        kb.for_range(tid, nn, blk, [&](Value* k) {
+            Value* lo = c.b.build_slt(k, bins);
+            Value* kk = c.b.build_select(lo, k, c.b.build_sub(nn, k));
+            Value* k2 = c.b.build_shl(kk, c.i32(1));
+            Value* re = kb.load_f32(ptr_at(c, srow, k2, 4));
+            Value* im = kb.load_f32(ptr_at(c, srow, c.b.build_add(k2, c.i32(1)), 4));
+            Value* real_bin = c.b.build_or(c.b.build_eq(k, c.i32(0)), c.b.build_eq(k, c.i32(half_n)));
+            im = c.b.build_select(real_bin, c.f32(0.0f), c.b.build_select(lo, im, c.b.build_neg(im)));
+            store_br(k, re, im);
+        });
+    }
+    kb.sync();
+
+    const float sign = inverse ? 1.0f : -1.0f;
+    for (int st = 1; st <= logn; ++st) {
+        const int half = 1 << (st - 1);  // len / 2
+        const int tw_shift = logn - st;  // log2(n / len)
+        kb.for_range(tid, c.i32(half_n), blk, [&](Value* t) {
+            Value* j = c.b.build_and(t, c.i32(half - 1));
+            Value* i0 = c.b.build_add(c.b.build_shl(c.b.build_sub(t, j), c.i32(1)), j);
+            Value* i1 = c.b.build_add(i0, c.i32(half));
+            Value* ti = c.b.build_shl(c.b.build_shl(j, c.i32(tw_shift)), c.i32(1));
+            Value* cs = kb.shared_load_f32_indexed(tw, ti);
+            Value* sn = c.b.build_mul(kb.shared_load_f32_indexed(tw, c.b.build_add(ti, c.i32(1))), c.f32(sign));
+            Value* a0 = c.b.build_shl(i0, c.i32(1));
+            Value* a1 = c.b.build_shl(i1, c.i32(1));
+            Value* ar = kb.shared_load_f32_indexed(s, a0);
+            Value* ai = kb.shared_load_f32_indexed(s, c.b.build_add(a0, c.i32(1)));
+            Value* br = kb.shared_load_f32_indexed(s, a1);
+            Value* bi = kb.shared_load_f32_indexed(s, c.b.build_add(a1, c.i32(1)));
+            Value* wr = c.b.build_sub(c.b.build_mul(br, cs), c.b.build_mul(bi, sn));
+            Value* wi = c.b.build_add(c.b.build_mul(br, sn), c.b.build_mul(bi, cs));
+            kb.shared_store_f32_indexed(s, a0, c.b.build_add(ar, wr));
+            kb.shared_store_f32_indexed(s, c.b.build_add(a0, c.i32(1)), c.b.build_add(ai, wi));
+            kb.shared_store_f32_indexed(s, a1, c.b.build_sub(ar, wr));
+            kb.shared_store_f32_indexed(s, c.b.build_add(a1, c.i32(1)), c.b.build_sub(ai, wi));
+        });
+        kb.sync();
+    }
+
+    if (!inverse) {
+        Value* bins = p[6];
+        Value* norm = p[9];
+        Value* dst = ptr_at(c, p[2], c.b.build_mul(c.b.build_zext_i64(row),
+                                                   c.b.build_zext_i64(c.b.build_shl(bins, c.i32(1)))), 4);
+        kb.for_range(tid, c.b.build_shl(bins, c.i32(1)), blk, [&](Value* e) {
+            kb.store_f32(ptr_at(c, dst, e, 4), c.b.build_mul(kb.shared_load_f32_indexed(s, e), norm));
+        });
+    } else {
+        Value* win_len = p[3];
+        Value* pad_lo = p[4];
+        Value* scale = p[6];
+        Value* dst = ptr_at(c, p[2], c.b.build_mul(c.b.build_zext_i64(row), c.b.build_zext_i64(win_len)), 4);
+        kb.for_range(tid, win_len, blk, [&](Value* j) {
+            Value* re = kb.shared_load_f32_indexed(s, c.b.build_shl(c.b.build_add(pad_lo, j), c.i32(1)));
+            kb.store_f32(ptr_at(c, dst, j, 4),
+                         c.b.build_mul(c.b.build_mul(re, scale), kb.load_f32(ptr_at(c, win, j, 4))));
+        });
+    }
+}
+
 }  // namespace
 
 brass::Function* build_spectral_mir(brass::Module& mod, std::uint32_t op, std::uint32_t aux0, bool aux1, bool aux2) {
@@ -328,9 +459,17 @@ brass::Function* build_spectral_mir(brass::Module& mod, std::uint32_t op, std::u
         case SP_CX_POLAR:
             params = {Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(), Type::i32()};
             break;
+        case SP_STFT_FFT:
+            params = {Type::ptr(), Type::ptr(), Type::ptr(),
+                      Type::i32(), Type::i32(), Type::i32(), Type::i32(), Type::i32(), Type::i32(), Type::f32()};
+            break;
+        case SP_ISTFT_FFT:
+            params = {Type::ptr(), Type::ptr(), Type::ptr(), Type::i32(), Type::i32(), Type::i32(), Type::f32()};
+            break;
         default:
             return nullptr;
     }
+    if ((op == SP_STFT_FFT || op == SP_ISTFT_FFT) && (aux0 < 1u || aux0 > kFrameFftMaxLog)) return nullptr;
 
     std::string name = "mir_spectral_" + std::to_string(op) + "_" + std::to_string(aux0) + "_" +
                        std::to_string(aux1 ? 1 : 0) + "_" + std::to_string(aux2 ? 1 : 0);
@@ -344,6 +483,8 @@ brass::Function* build_spectral_mir(brass::Module& mod, std::uint32_t op, std::u
         case SP_OLA:
         case SP_ISTFT_ADJ: build_ola_or_istft_adj(c, p, op == SP_OLA); break;
         case SP_STFT_ADJ: build_stft_adj(c, p, aux0 != 0u); break;
+        case SP_STFT_FFT:
+        case SP_ISTFT_FFT: build_frame_fft(c, p, static_cast<int>(aux0), op == SP_ISTFT_FFT); break;
         default: build_complex(c, p, op); break;
     }
 

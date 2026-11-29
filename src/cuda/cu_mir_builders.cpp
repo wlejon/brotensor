@@ -1,6 +1,7 @@
 #include "cu_mir_builders.h"
 
 #include "../kernels/mir_attn_small.h"
+#include "../vulkan/shaders/op_codes.h"
 #include "../kernels/mir_audio.h"
 #include "../kernels/mir_conv_aux.h"
 #include "../kernels/mir_conv_direct.h"
@@ -150,6 +151,9 @@ brass::Function* build_mir_kernel(brass::Module& mod, const MirKey& k) {
         case MirKind::Audio:
             return kernels::build_audio_mir(mod, k.op, k.dt0, k.flags & 0x0fu, (k.flags & 0x10u) != 0);
         case MirKind::Spectral:
+            if (k.op == SP_STFT_FFT || k.op == SP_ISTFT_FFT) {  // flags = log2 n_fft
+                return kernels::build_spectral_mir(mod, k.op, k.flags, false, false);
+            }
             return kernels::build_spectral_mir(
                 mod, k.op, k.flags & 0x03u, (k.flags & 0x04u) != 0, (k.flags & 0x08u) != 0);
         case MirKind::AttnAux:

@@ -215,6 +215,8 @@
 #define SP_CX_ABS_BWD       7
 #define SP_CX_ANGLE         8
 #define SP_CX_POLAR         9
+#define SP_STFT_FFT         10   // stft: one block a frame, radix-2 FFT (aux0 = log2 n_fft)
+#define SP_ISTFT_FFT        11   // istft: one block a frame, inverse FFT + window
 #define BASIS_R2C           0
 #define BASIS_C2R           1
 #define BASIS_C2C           2
