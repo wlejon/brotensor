@@ -1,39 +1,30 @@
-// native_tensor_extra.cpp — the brotensor ops that never had a JS binding:
-// the elementwise / reduction / index half, the INT32 upload + download pair
-// the index-taking ops need, and the group's registration entry point (which
-// chains native_tensor_extra_nn.cpp and native_tensor_extra_conv.cpp).
-//
-// Everything here is a free function on `bro.tensor`; js/tensor_extra.js is
-// the wrapper half that validates arguments and reads the error slot back.
-// Every body checks each operand against the dims it is handed before the op
-// runs (the ops trust their caller's dims; from JS that trust is an
-// out-of-bounds read or write) — see native_tensor_extra_util.h.
+// native_tensor_extra.cpp — elementwise, reduction, index, masked-diffusion
+// and verified fused-backward trace JIT bindings for bro.tensor, plus
+// GpuTensor.prototype.{uploadInt32, downloadInt32}.
 
-#include "native_tensor_extra_decl.h"
 #include "native_tensor_extra_util.h"
 #include "api_internal.h"
-#include "native_register.h"
 #include <brotensor/trace_autodiff.h>
 #include "../jit/trace_dag.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstring>
-#include <mutex>
+#include <memory>
 #include <string>
-#include <unordered_map>
 #include <vector>
-
-using namespace brotensor::api;
-using namespace brotensor::api::extra;
 
 namespace brotensor::api::extra {
 
 bool hostInt32(const char* label, const char* name, const brotensor::Tensor* t, int64_t n,
                std::vector<int32_t>& out) {
-    if (!needElems(label, name, t, n)) return false;
+    needElems(label, name, t, n);
     out.clear();
     if (t->empty()) return true;
-    const brotensor::Tensor host = t->to(brotensor::Device::CPU);
+    brotensor::Tensor host;
+    BROTENSOR_API_TRY
+        host = t->to(brotensor::Device::CPU);
+    BROTENSOR_API_CATCH(label)
     const auto count = static_cast<size_t>(host.size());
     out.resize(count);
     if (host.dtype == brotensor::Dtype::INT32) {
@@ -47,14 +38,13 @@ bool hostInt32(const char* label, const char* name, const brotensor::Tensor* t, 
             if (!(v == std::floor(v)) || v < -2147483648.0f || v >= 2147483648.0f) {
                 setError(std::string(label) + ": " + name + "[" + std::to_string(i) +
                          "] is not a whole number that fits INT32");
-                return false;
             }
             out[i] = static_cast<int32_t>(v);
         }
         return true;
     }
-    setError(std::string(label) + ": " + name + " is " + dtypeToString(host.dtype) + ", expected int32 (or whole-number fp32)");
-    return false;
+    setError(std::string(label) + ": " + name + " is " + dtypeToString(host.dtype) +
+             ", expected int32 (or whole-number fp32)");
 }
 
 const brotensor::Tensor& int32Operand(const brotensor::Tensor& t, const std::vector<int32_t>& vals,
@@ -72,7 +62,6 @@ bool needIndicesIn(const char* label, const char* name, const std::vector<int32_
         if (v < lo || v >= hi) {
             setError(std::string(label) + ": " + name + "[" + std::to_string(i) + "] = " + std::to_string(v) +
                      " is outside [" + std::to_string(lo) + ", " + std::to_string(hi) + ")");
-            return false;
         }
     }
     return true;
@@ -80,535 +69,711 @@ bool needIndicesIn(const char* label, const char* name, const std::vector<int32_
 
 } // namespace brotensor::api::extra
 
-namespace {
-
-thread_local std::vector<int32_t> tl_download_i32;
-
-void emptyBuffer(bronze_native_buffer* out) {
-    out->data = nullptr;
-    out->length = 0;
-    out->release = nullptr;
-    out->ctx = nullptr;
-}
-
-// The FP32-only elementwise pair shape: x FP32, dY the same size.
-bool fp32Pair(const char* label, void* x, const char* xn, void* dY) {
-    if (!need(label, {x, dY})) return false;
-    return needDtype(label, xn, toTensor(x), brotensor::Dtype::FP32) &&
-           needDtype(label, "dY", toTensor(dY), brotensor::Dtype::FP32) &&
-           needSameSize(label, "dY", toTensor(dY), toTensor(x));
-}
-
-} // namespace
-
-extern "C" {
-
-// ---- INT32 upload / download -----------------------------------------------
-
-void bro_tensor_uploadInt32(void* self, const int32_t* data, uint32_t data_len) {
-    auto* t = toTensor(self);
-    if (!t || !data) {
-        setError("uploadInt32: not a GpuTensor / Int32Array");
-        return;
-    }
-    if (data_len > static_cast<uint32_t>(INT_MAX)) {
-        setError("uploadInt32: too many elements");
-        return;
-    }
-    int r = t->rows, c = t->cols;
-    if (static_cast<int64_t>(r) * c != static_cast<int64_t>(data_len)) {
-        r = static_cast<int>(data_len);
-        c = 1;
-    }
-    BROTENSOR_API_TRY
-        // The typed-array view is only valid for this call: copy it into the
-        // tensor before anything else runs.
-        *t = brotensor::Tensor::from_raw_bytes_on(brotensor::default_device(), data, r, c,
-                                                  brotensor::Dtype::INT32,
-                                                  static_cast<size_t>(data_len) * sizeof(int32_t));
-    BROTENSOR_API_CATCH("uploadInt32")
-}
-
-void bro_tensor_downloadInt32(void* self, bronze_native_buffer* out) {
-    if (!out) return;
-    emptyBuffer(out);
-    auto* t = toTensor(self);
-    if (!t) {
-        setError("downloadInt32: not a GpuTensor");
-        return;
-    }
-    if (t->empty()) return;
-    if (t->dtype != brotensor::Dtype::INT32) {
-        setError(std::string("downloadInt32: tensor is ") + dtypeToString(t->dtype) + ", expected int32");
-        return;
-    }
-    BROTENSOR_API_TRY
-        const brotensor::Tensor host = t->to(brotensor::Device::CPU);
-        tl_download_i32.resize(static_cast<size_t>(host.size()));
-        std::memcpy(tl_download_i32.data(), host.host_raw(), tl_download_i32.size() * sizeof(int32_t));
-        out->data = tl_download_i32.data();
-        out->length = static_cast<uint32_t>(tl_download_i32.size());
-    BROTENSOR_API_CATCH("downloadInt32")
-}
-
-// ---- bias adds + axpby -----------------------------------------------------
-
-void bro_tensor_addChannelBiasInplace(void* y, void* bias, int32_t C, int32_t L) {
-    constexpr const char* lb = "addChannelBiasInplace";
-    if (!need(lb, {y, bias})) return;
-    auto* Y = toTensor(y);
-    auto* B = toTensor(bias);
-    if (!needFloat(lb, "y", Y) || !needSameDtype(lb, "bias", B, Y)) return;
-    const int64_t n = prod({C, L});
-    if (n < 0) { setError(std::string(lb) + ": negative C or L"); return; }
-    if (n != Y->size()) {
-        setError(std::string(lb) + ": y holds " + std::to_string(Y->size()) + " elements, C*L is " + std::to_string(n));
-        return;
-    }
-    if (!needElems(lb, "bias", B, C)) return;
-    BROTENSOR_API_TRY
-        brotensor::add_channel_bias_inplace(*Y, *B, C, L);
-    BROTENSOR_API_CATCH(lb)
-}
-
-void bro_tensor_addRowBiasInplace(void* y, void* bias) {
-    constexpr const char* lb = "addRowBiasInplace";
-    if (!need(lb, {y, bias})) return;
-    auto* Y = toTensor(y);
-    auto* B = toTensor(bias);
-    if (!needFloat(lb, "Y", Y) || !needSameDtype(lb, "bias", B, Y)) return;
-    if (B->size() != Y->cols) {
-        setError(std::string(lb) + ": bias holds " + std::to_string(B->size()) + " elements, Y has " +
-                 std::to_string(Y->cols) + " columns");
-        return;
-    }
-    BROTENSOR_API_TRY
-        brotensor::add_row_bias_inplace(*Y, *B);
-    BROTENSOR_API_CATCH(lb)
-}
-
-void bro_tensor_axpbyInplace(void* y, void* x, double a, double b) {
-    constexpr const char* lb = "axpbyInplace";
-    if (!need(lb, {y, x})) return;
-    auto* Y = toTensor(y);
-    auto* X = toTensor(x);
-    if (!needFloat(lb, "y", Y) || !needSameDtype(lb, "x", X, Y) || !needSameSize(lb, "x", X, Y)) return;
-    BROTENSOR_API_TRY
-        brotensor::axpby_inplace(*Y, *X, static_cast<float>(a), static_cast<float>(b));
-    BROTENSOR_API_CATCH(lb)
-}
-
-// ---- sin / cos / rsqrt (FP32 elementwise) ----------------------------------
-
-void bro_tensor_sinForward(void* x, void* y) {
-    if (!need("sinForward", {x, y}) || !needDtype("sinForward", "x", toTensor(x), brotensor::Dtype::FP32)) return;
-    BROTENSOR_API_TRY
-        brotensor::sin_forward(*toTensor(x), *toTensor(y));
-    BROTENSOR_API_CATCH("sinForward")
-}
-
-void bro_tensor_sinBackward(void* x, void* dY, void* dX) {
-    if (!need("sinBackward", {dX}) || !fp32Pair("sinBackward", x, "x", dY)) return;
-    BROTENSOR_API_TRY
-        brotensor::sin_backward(*toTensor(x), *toTensor(dY), *toTensor(dX));
-    BROTENSOR_API_CATCH("sinBackward")
-}
-
-void bro_tensor_cosForward(void* x, void* y) {
-    if (!need("cosForward", {x, y}) || !needDtype("cosForward", "x", toTensor(x), brotensor::Dtype::FP32)) return;
-    BROTENSOR_API_TRY
-        brotensor::cos_forward(*toTensor(x), *toTensor(y));
-    BROTENSOR_API_CATCH("cosForward")
-}
-
-void bro_tensor_cosBackward(void* x, void* dY, void* dX) {
-    if (!need("cosBackward", {dX}) || !fp32Pair("cosBackward", x, "x", dY)) return;
-    BROTENSOR_API_TRY
-        brotensor::cos_backward(*toTensor(x), *toTensor(dY), *toTensor(dX));
-    BROTENSOR_API_CATCH("cosBackward")
-}
-
-void bro_tensor_rsqrtForward(void* x, void* y) {
-    if (!need("rsqrtForward", {x, y}) || !needDtype("rsqrtForward", "x", toTensor(x), brotensor::Dtype::FP32)) return;
-    BROTENSOR_API_TRY
-        brotensor::rsqrt_forward(*toTensor(x), *toTensor(y));
-    BROTENSOR_API_CATCH("rsqrtForward")
-}
-
-void bro_tensor_rsqrtBackward(void* y, void* dY, void* dX) {
-    if (!need("rsqrtBackward", {dX}) || !fp32Pair("rsqrtBackward", y, "y", dY)) return;
-    BROTENSOR_API_TRY
-        brotensor::rsqrt_backward(*toTensor(y), *toTensor(dY), *toTensor(dX));
-    BROTENSOR_API_CATCH("rsqrtBackward")
-}
-
-// ---- pixel norm --------------------------------------------------------------
-
-void bro_tensor_pixelNormForward(void* X, double eps, void* Y) {
-    if (!need("pixelNormForward", {X, Y}) ||
-        !needDtype("pixelNormForward", "X", toTensor(X), brotensor::Dtype::FP32)) return;
-    BROTENSOR_API_TRY
-        brotensor::pixel_norm_forward(*toTensor(X), static_cast<float>(eps), *toTensor(Y));
-    BROTENSOR_API_CATCH("pixelNormForward")
-}
-
-void bro_tensor_pixelNormBackward(void* X, void* dY, double eps, void* dX) {
-    if (!need("pixelNormBackward", {dX}) || !fp32Pair("pixelNormBackward", X, "X", dY)) return;
-    BROTENSOR_API_TRY
-        brotensor::pixel_norm_backward(*toTensor(X), *toTensor(dY), static_cast<float>(eps), *toTensor(dX));
-    BROTENSOR_API_CATCH("pixelNormBackward")
-}
-
-// ---- thresholds + row counts -------------------------------------------------
-
-void bro_tensor_thresholdU8(void* X, double t, void* Y) {
-    if (!need("thresholdU8", {X, Y}) || !needFloat("thresholdU8", "X", toTensor(X))) return;
-    BROTENSOR_API_TRY
-        brotensor::threshold_u8(*toTensor(X), static_cast<float>(t), *toTensor(Y));
-    BROTENSOR_API_CATCH("thresholdU8")
-}
-
-void bro_tensor_rowsCountAbove(void* X, double tLo, double tHi, void* counts) {
-    if (!need("rowsCountAbove", {X, counts}) || !needFloat("rowsCountAbove", "X", toTensor(X))) return;
-    BROTENSOR_API_TRY
-        brotensor::rows_count_above(*toTensor(X), static_cast<float>(tLo), static_cast<float>(tHi),
-                                    *toTensor(counts));
-    BROTENSOR_API_CATCH("rowsCountAbove")
-}
-
-// ---- softmax ---------------------------------------------------------------
-
-void bro_tensor_softmaxRowsForward(void* X, void* Y, int32_t rows, int32_t cols) {
-    constexpr const char* lb = "softmaxRowsForward";
-    if (!need(lb, {X, Y})) return;
-    auto* x = toTensor(X);
-    if (!needFloat(lb, "X", x) || !needElems(lb, "X", x, prod({rows, cols}))) return;
-    BROTENSOR_API_TRY
-        brotensor::softmax_rows_forward(*x, *toTensor(Y), rows, cols);
-    BROTENSOR_API_CATCH(lb)
-}
-
-double bro_tensor_softmaxXent(void* logits, void* target, void* probs, void* dLogits, uint64_t mask_bits) {
-    constexpr const char* lb = "softmaxXent";
-    if (!need(lb, {logits, target, probs, dLogits})) return 0.0;
-    auto* L = toTensor(logits);
-    auto* T = toTensor(target);
-    if (!needDtype(lb, "logits", L, brotensor::Dtype::FP32) || !needDtype(lb, "target", T, brotensor::Dtype::FP32) ||
-        !needSameSize(lb, "target", T, L)) return 0.0;
-    auto* M = tensorFromValue(mask_bits);
-    if (!optF32Elems(lb, "mask", M, L->size())) return 0.0;
-    BROTENSOR_API_TRY
-        return brotensor::softmax_xent(*L, *T, *toTensor(probs), *toTensor(dLogits),
-                                       M ? static_cast<const float*>(M->data) : nullptr);
-    BROTENSOR_API_CATCH(lb)
-    return 0.0;
-}
-
-// ---- strided copy + row scatter ----------------------------------------------
-
-void bro_tensor_copyD2DStrided(void* src, int32_t srcOff, int32_t srcPitch, void* dst, int32_t dstOff,
-                               int32_t dstPitch, int32_t width, int32_t height) {
-    constexpr const char* lb = "copyD2DStrided";
-    if (!need(lb, {src, dst})) return;
-    auto* S = toTensor(src);
-    auto* D = toTensor(dst);
-    if (!needSameDtype(lb, "dst", D, S)) return;
-    if (width < 0 || height < 0 || srcOff < 0 || dstOff < 0) {
-        setError(std::string(lb) + ": offsets, width and height must be non-negative");
-        return;
-    }
-    if (srcPitch < width || dstPitch < width) {
-        setError(std::string(lb) + ": pitch must be >= width");
-        return;
-    }
-    if (width == 0 || height == 0) return;
-    const int64_t srcNeed = static_cast<int64_t>(srcOff) + static_cast<int64_t>(height - 1) * srcPitch + width;
-    const int64_t dstNeed = static_cast<int64_t>(dstOff) + static_cast<int64_t>(height - 1) * dstPitch + width;
-    if (!needElems(lb, "src", S, srcNeed) || !needElems(lb, "dst", D, dstNeed)) return;
-    BROTENSOR_API_TRY
-        brotensor::copy_d2d_strided(*S, srcOff, srcPitch, *D, dstOff, dstPitch, width, height);
-    BROTENSOR_API_CATCH(lb)
-}
-
-void bro_tensor_scatterRows(void* Y, void* Idx, void* X) {
-    constexpr const char* lb = "scatterRows";
-    if (!need(lb, {Y, Idx, X})) return;
-    auto* y = toTensor(Y);
-    auto* x = toTensor(X);
-    if (!needFloat(lb, "Y", y) || !needSameDtype(lb, "X", x, y)) return;
-    if (x->empty()) { setError(std::string(lb) + ": X must be allocated (it is updated in place)"); return; }
-    if (x->cols != y->cols) {
-        setError(std::string(lb) + ": X has " + std::to_string(x->cols) + " columns, Y has " + std::to_string(y->cols));
-        return;
-    }
-    auto* I = toTensor(Idx);
-    if (I->rows != y->rows || I->cols != 1) {
-        setError(std::string(lb) + ": Idx must be (" + std::to_string(y->rows) + ", 1), one row index per Y row");
-        return;
-    }
-    BROTENSOR_API_TRY
-        std::vector<int32_t> idx;
-        if (!hostInt32(lb, "Idx", I, y->rows, idx)) return;
-        if (!needIndicesIn(lb, "Idx", idx, y->rows, 0, x->rows)) return;
-        brotensor::Tensor scratch;
-        brotensor::scatter_rows(*y, int32Operand(*I, idx, scratch), *x);
-    BROTENSOR_API_CATCH(lb)
-}
-
-// ---- segment softmax statistics ------------------------------------------------
-
-void bro_tensor_segmentSoftmaxStats(void* logits, void* segOffsets, void* out) {
-    constexpr const char* lb = "segmentSoftmaxStats";
-    if (!need(lb, {logits, segOffsets, out})) return;
-    auto* L = toTensor(logits);
-    auto* O = toTensor(segOffsets);
-    if (!needFloat(lb, "logits", L)) return;
-    if (O->cols != 1 || O->rows < 1) { setError(std::string(lb) + ": segOffsets must be (S+1, 1)"); return; }
-    BROTENSOR_API_TRY
-        std::vector<int32_t> off;
-        if (!hostInt32(lb, "segOffsets", O, O->rows, off)) return;
-        const int64_t K = L->size();
-        for (size_t s = 0; s < off.size(); ++s) {
-            const bool bad = off[s] < 0 || off[s] > K || (s > 0 && off[s] < off[s - 1]);
-            if (bad) {
-                setError(std::string(lb) + ": segOffsets must be non-decreasing within [0, " + std::to_string(K) +
-                         "]; entry " + std::to_string(s) + " is " + std::to_string(off[s]));
-                return;
-            }
-        }
-        brotensor::Tensor scratch;
-        brotensor::segment_softmax_stats(*L, int32Operand(*O, off, scratch), *toTensor(out));
-    BROTENSOR_API_CATCH(lb)
-}
-
-// ---- masked-diffusion token selection ------------------------------------------
-
-void bro_tensor_maskedDiffusionScores(void* logits, void* tokens, int32_t T, int32_t C, int32_t V,
-                                      int32_t maskId, double guidanceScale, double layerPenalty,
-                                      double positionTemperature, double classTemperature,
-                                      double classTopFrac, uint64_t seed_bits,
-                                      void* pred, void* scores, void* confidence) {
-    constexpr const char* lb = "maskedDiffusionScores";
-    if (!need(lb, {logits, tokens, pred, scores, confidence})) return;
-    if (T < 1 || C < 1 || V < 1) { setError(std::string(lb) + ": T, C and V must be >= 1"); return; }
-    if (!needRange(lb, "maskId", maskId, 0, static_cast<int64_t>(V) - 1)) return;
-    auto* L = toTensor(logits);
-    const int64_t R = guidanceScale != 0.0 ? 2 * static_cast<int64_t>(T) : T;
-    if (!needDtype(lb, "logits", L, brotensor::Dtype::FP32) || !needElems(lb, "logits", L, prod({R, C, V}))) return;
-    if (!needExtent(lb, "C*T", prod({C, T}))) return;
-    const uint64_t seed = bronze::embed::toUint64(bronze::Value{seed_bits});
-    BROTENSOR_API_TRY
-        std::vector<int32_t> tok;
-        auto* tk = toTensor(tokens);
-        if (!hostInt32(lb, "tokens", tk, prod({C, T}), tok)) return;
-        brotensor::Tensor scratch;
-        const brotensor::Tensor& tokI = int32Operand(*tk, tok, scratch);
-        brotensor::masked_diffusion_scores(*L, tokI, T, C, V, maskId, static_cast<float>(guidanceScale),
-                                           static_cast<float>(layerPenalty),
-                                           static_cast<float>(positionTemperature),
-                                           static_cast<float>(classTemperature),
-                                           static_cast<float>(classTopFrac), seed,
-                                           *toTensor(pred), *toTensor(scores), *toTensor(confidence));
-    BROTENSOR_API_CATCH(lb)
-}
-
-void bro_tensor_maskedDiffusionCommit(void* pred, void* idx, int32_t k, int32_t step, void* tokens,
-                                      void* unmaskStep) {
-    constexpr const char* lb = "maskedDiffusionCommit";
-    if (!need(lb, {pred, idx, tokens, unmaskStep})) return;
-    auto* P = toTensor(pred);
-    auto* Tk = toTensor(tokens);
-    auto* U = toTensor(unmaskStep);
-    if (!needDtype(lb, "pred", P, brotensor::Dtype::INT32) || !needDtype(lb, "tokens", Tk, brotensor::Dtype::INT32) ||
-        !needDtype(lb, "unmaskStep", U, brotensor::Dtype::INT32)) return;
-    if (!needSameSize(lb, "tokens", Tk, P) || !needSameSize(lb, "unmaskStep", U, P)) return;
-    if (k < 0) { setError(std::string(lb) + ": k must be >= 0"); return; }
-    if (k == 0) return;
-    BROTENSOR_API_TRY
-        auto* I = toTensor(idx);
-        brotensor::Tensor scratch;
-        const brotensor::Tensor* use = I;
-        if (I->dtype == brotensor::Dtype::INT32) {
-            if (!needElems(lb, "idx", I, k)) return;
-        } else {
-            std::vector<int32_t> vals;
-            if (!hostInt32(lb, "idx", I, k, vals)) return;
-            use = &int32Operand(*I, vals, scratch);
-        }
-        brotensor::masked_diffusion_commit(*P, *use, k, step, *Tk, *U);
-    BROTENSOR_API_CATCH(lb)
-}
-
-// ---- verified fused backward trace JIT --------------------------------------
-
-namespace {
-std::mutex g_jit_bwd_mu;
-int32_t g_next_jit_bwd_id = 1;
-std::unordered_map<int32_t, brotensor::jit::VerifiedBackwardTrace> g_jit_bwd_table;
-} // namespace
-
-int32_t bro_tensor_compileJitBackward(const int32_t* ops, uint32_t ops_len,
-                                      const float* scalars, uint32_t scalars_len,
-                                      int32_t num_inputs, int32_t rows, int32_t cols) {
-    constexpr const char* lb = "compileJitBackward";
-    if (!ops || ops_len == 0 || (ops_len % 5) != 0) {
-        setError(std::string(lb) + ": invalid ops table");
-        return -1;
-    }
-    const uint32_t n_nodes = ops_len / 5;
-    if (!scalars || scalars_len < n_nodes * 2) {
-        setError(std::string(lb) + ": invalid scalars table");
-        return -1;
-    }
-    if (num_inputs < 1 || rows < 1 || cols < 1) {
-        setError(std::string(lb) + ": num_inputs, rows, and cols must be >= 1");
-        return -1;
-    }
-    BROTENSOR_API_TRY
-        static float dummy_buf[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-        brotensor::jit::TraceDAG fwd;
-        for (uint32_t i = 0; i < n_nodes; ++i) {
-            const int32_t op_code = ops[i * 5 + 0];
-            const int32_t arity = ops[i * 5 + 1];
-            std::vector<int> ins;
-            for (int32_t k = 0; k < arity && k < 3; ++k) {
-                ins.push_back(ops[i * 5 + 2 + k]);
-            }
-            const float sc1 = scalars[i * 2 + 0];
-            const float sc2 = scalars[i * 2 + 1];
-            const auto kind = static_cast<brotensor::jit::TraceOpKind>(op_code);
-            void* buf = (kind == brotensor::jit::TraceOpKind::Input) ? dummy_buf : nullptr;
-            fwd.add_node(kind, ins, sc1, buf, brotensor::default_device(),
-                         brotensor::Dtype::FP32, rows, cols, sc2);
-        }
-        fwd.nodes().back().is_live_at_end = true;
-
-        brotensor::jit::VerifiedBackwardTrace compiled =
-            brotensor::jit::build_verified_backward_trace(fwd);
-        std::lock_guard<std::mutex> lock(g_jit_bwd_mu);
-        const int32_t id = g_next_jit_bwd_id++;
-        g_jit_bwd_table[id] = std::move(compiled);
-        return id;
-    BROTENSOR_API_CATCH(lb)
-    return -1;
-}
-
-void bro_tensor_getJitBackwardReport(int32_t handle_id, bronze_native_buffer* out) {
-    if (!out) return;
-    emptyBuffer(out);
-    std::lock_guard<std::mutex> lock(g_jit_bwd_mu);
-    auto it = g_jit_bwd_table.find(handle_id);
-    if (it == g_jit_bwd_table.end()) {
-        setError("getJitBackwardReport: invalid handle_id");
-        return;
-    }
-    const auto& v = it->second.verification;
-    tl_download_i32.assign({
-        v.mirEquivProven ? 1 : 0,
-        v.spirvPtxEquivProven ? 1 : 0,
-        v.nanSafeProven ? 1 : 0,
-        static_cast<int32_t>(v.forwardNodeCount),
-        static_cast<int32_t>(v.rawBackwardNodeCount),
-        static_cast<int32_t>(v.loweredBackwardNodeCount),
-        static_cast<int32_t>(v.unoptimizedMirInsts),
-        static_cast<int32_t>(v.optimizedMirInsts),
-        static_cast<int32_t>(v.spirvWordCount),
-        static_cast<int32_t>(v.ptxByteCount),
-    });
-    out->data = tl_download_i32.data();
-    out->length = static_cast<uint32_t>(tl_download_i32.size());
-}
-
-void bro_tensor_runJitBackwardInput(int32_t handle_id, int32_t input_idx,
-                                    void* x0, uint64_t x1_bits, uint64_t x2_bits, uint64_t x3_bits,
-                                    void* grad_out, void* dx_out) {
-    constexpr const char* lb = "runJitBackwardInput";
-    if (!need(lb, {x0, grad_out, dx_out})) return;
-    brotensor::jit::VerifiedBackwardTrace trace_copy;
-    {
-        std::lock_guard<std::mutex> lock(g_jit_bwd_mu);
-        auto it = g_jit_bwd_table.find(handle_id);
-        if (it == g_jit_bwd_table.end()) {
-            setError(std::string(lb) + ": invalid handle_id");
-            return;
-        }
-        trace_copy = it->second;
-    }
-    std::vector<brotensor::Tensor> primals;
-    primals.push_back(brotensor::Tensor::view(
-        toTensor(x0)->device, toTensor(x0)->data, toTensor(x0)->rows, toTensor(x0)->cols, toTensor(x0)->dtype));
-    const uint64_t opt_bits[3] = {x1_bits, x2_bits, x3_bits};
-    for (size_t i = 0; i < 3 && primals.size() < trace_copy.num_inputs; ++i) {
-        auto* ti = tensorFromValue(opt_bits[i]);
-        if (!ti) {
-            setError(std::string(lb) + ": missing primal input tensor");
-            return;
-        }
-        primals.push_back(brotensor::Tensor::view(ti->device, ti->data, ti->rows, ti->cols, ti->dtype));
-    }
-    BROTENSOR_API_TRY
-        brotensor::Tensor g = trace_copy.execute_for_input(input_idx, primals, *toTensor(grad_out));
-        brotensor::copy_d2d(g, 0, *toTensor(dx_out), 0, g.size());
-    BROTENSOR_API_CATCH(lb)
-}
-
-} // extern "C"
-
 namespace brotensor::api {
 
-bool registerTensorNatives_extra(std::string* error) {
-    using namespace brotensor::api::reg;
-    return
-        fn("__bro_native.tensor.uploadInt32", p(&bro_tensor_uploadInt32), "void",
-           {kTensorCls, "i32[]"}, error) &&
-        fn("__bro_native.tensor.downloadInt32", p(&bro_tensor_downloadInt32), "i32[]",
-           {kTensorCls}, error) &&
-        fn("__bro_native.tensor.addChannelBiasInplace", p(&bro_tensor_addChannelBiasInplace), "void",
-           {kTensorCls, kTensorCls, "i32", "i32"}, error) &&
-        fn("__bro_native.tensor.addRowBiasInplace", p(&bro_tensor_addRowBiasInplace), "void",
-           {kTensorCls, kTensorCls}, error) &&
-        fn("__bro_native.tensor.axpbyInplace", p(&bro_tensor_axpbyInplace), "void",
-           {kTensorCls, kTensorCls, "f64", "f64"}, error) &&
-        fn("__bro_native.tensor.sinForward", p(&bro_tensor_sinForward), "void", {kTensorCls, kTensorCls}, error) &&
-        fn("__bro_native.tensor.sinBackward", p(&bro_tensor_sinBackward), "void",
-           {kTensorCls, kTensorCls, kTensorCls}, error) &&
-        fn("__bro_native.tensor.cosForward", p(&bro_tensor_cosForward), "void", {kTensorCls, kTensorCls}, error) &&
-        fn("__bro_native.tensor.cosBackward", p(&bro_tensor_cosBackward), "void",
-           {kTensorCls, kTensorCls, kTensorCls}, error) &&
-        fn("__bro_native.tensor.rsqrtForward", p(&bro_tensor_rsqrtForward), "void", {kTensorCls, kTensorCls}, error) &&
-        fn("__bro_native.tensor.rsqrtBackward", p(&bro_tensor_rsqrtBackward), "void",
-           {kTensorCls, kTensorCls, kTensorCls}, error) &&
-        fn("__bro_native.tensor.pixelNormForward", p(&bro_tensor_pixelNormForward), "void",
-           {kTensorCls, "f64", kTensorCls}, error) &&
-        fn("__bro_native.tensor.pixelNormBackward", p(&bro_tensor_pixelNormBackward), "void",
-           {kTensorCls, kTensorCls, "f64", kTensorCls}, error) &&
-        fn("__bro_native.tensor.thresholdU8", p(&bro_tensor_thresholdU8), "void",
-           {kTensorCls, "f64", kTensorCls}, error) &&
-        fn("__bro_native.tensor.rowsCountAbove", p(&bro_tensor_rowsCountAbove), "void",
-           {kTensorCls, "f64", "f64", kTensorCls}, error) &&
-        fn("__bro_native.tensor.softmaxRowsForward", p(&bro_tensor_softmaxRowsForward), "void",
-           {kTensorCls, kTensorCls, "i32", "i32"}, error) &&
-        fn("__bro_native.tensor.softmaxXent", p(&bro_tensor_softmaxXent), "f64",
-           {kTensorCls, kTensorCls, kTensorCls, kTensorCls, kDyn}, error) &&
-        fn("__bro_native.tensor.copyD2DStrided", p(&bro_tensor_copyD2DStrided), "void",
-           {kTensorCls, "i32", "i32", kTensorCls, "i32", "i32", "i32", "i32"}, error) &&
-        fn("__bro_native.tensor.scatterRows", p(&bro_tensor_scatterRows), "void",
-           {kTensorCls, kTensorCls, kTensorCls}, error) &&
-        fn("__bro_native.tensor.segmentSoftmaxStats", p(&bro_tensor_segmentSoftmaxStats), "void",
-           {kTensorCls, kTensorCls, kTensorCls}, error) &&
-        fn("__bro_native.tensor.maskedDiffusionScores", p(&bro_tensor_maskedDiffusionScores), "void",
-           {kTensorCls, kTensorCls, "i32", "i32", "i32", "i32", "f64", "f64", "f64", "f64", "f64", kDyn,
-            kTensorCls, kTensorCls, kTensorCls}, error) &&
-        fn("__bro_native.tensor.maskedDiffusionCommit", p(&bro_tensor_maskedDiffusionCommit), "void",
-           {kTensorCls, kTensorCls, "i32", "i32", kTensorCls, kTensorCls}, error) &&
-        fn("__bro_native.tensor.compileJitBackward", p(&bro_tensor_compileJitBackward), "i32",
-           {"i32[]", "f32[]", "i32", "i32", "i32"}, error) &&
-        fn("__bro_native.tensor.getJitBackwardReport", p(&bro_tensor_getJitBackwardReport), "i32[]",
-           {"i32"}, error) &&
-        fn("__bro_native.tensor.runJitBackwardInput", p(&bro_tensor_runJitBackwardInput), "void",
-           {"i32", "i32", kTensorCls, kDyn, kDyn, kDyn, kTensorCls, kTensorCls}, error) &&
-        registerTensorNatives_extra_nn(error) &&
-        registerTensorNatives_extra_conv(error);
+using namespace brotensor::api::extra;
+
+namespace {
+
+namespace ev = bronze::embed;
+using brotensor::Tensor;
+
+inline void fp32Pair(const char* label, const Tensor* x, const char* xn, const Tensor* dY) {
+    needDtype(label, xn, x, brotensor::Dtype::FP32);
+    needDtype(label, "dY", dY, brotensor::Dtype::FP32);
+    needSameSize(label, "dY", dY, x);
+}
+
+template <void (*Op)(const Tensor&, Tensor&)>
+void defFp32UnaryFwd(ev::ObjectBuilder& b, const char* name, const char* xn, const char* yn) {
+    b.def(name, 2, [name, xn, yn](bronze::Value, std::span<const bronze::Value> a) -> bronze::Value {
+        Tensor* x = requireTensor(argAt(a, 0), name, xn);
+        Tensor* y = requireTensor(argAt(a, 1), name, yn);
+        needDtype(name, xn, x, brotensor::Dtype::FP32);
+        BROTENSOR_API_TRY
+            Op(*x, *y);
+        BROTENSOR_API_CATCH(name)
+        return ev::undefined();
+    });
+}
+
+template <void (*Op)(const Tensor&, const Tensor&, Tensor&)>
+void defFp32UnaryBwd(ev::ObjectBuilder& b, const char* name, const char* xn) {
+    b.def(name, 3, [name, xn](bronze::Value, std::span<const bronze::Value> a) -> bronze::Value {
+        Tensor* x = requireTensor(argAt(a, 0), name, xn);
+        Tensor* dY = requireTensor(argAt(a, 1), name, "dY");
+        Tensor* dX = requireTensor(argAt(a, 2), name, "dX");
+        fp32Pair(name, x, xn, dY);
+        BROTENSOR_API_TRY
+            Op(*x, *dY, *dX);
+        BROTENSOR_API_CATCH(name)
+        return ev::undefined();
+    });
+}
+
+// ---- jitBackward state & builder helpers -----------------------------------
+
+struct JitTraceState {
+    std::vector<int32_t> ops;
+    std::vector<float> scalars;
+    std::vector<int32_t> symInputs;
+
+    int32_t addNode(int32_t opKind, int32_t arity, int32_t i0, int32_t i1, int32_t i2,
+                    double sc1, double sc2) {
+        const int32_t id = static_cast<int32_t>(ops.size() / 5);
+        ops.push_back(opKind);
+        ops.push_back(arity);
+        ops.push_back(i0);
+        ops.push_back(i1);
+        ops.push_back(i2);
+        scalars.push_back(static_cast<float>(sc1));
+        scalars.push_back(static_cast<float>(sc2));
+        return id;
+    }
+};
+
+std::atomic<int32_t> g_next_jit_bwd_id{1};
+
+bronze::Value makeJitBuilder(const std::shared_ptr<JitTraceState>& st) {
+    ev::ObjectBuilder b;
+    b.def("input", 0, [st](bronze::Value, std::span<const bronze::Value>) -> bronze::Value {
+        const int32_t id = st->addNode(0, 0, -1, -1, -1, 0.0, 0.0);
+        st->symInputs.push_back(id);
+        return ev::fromDouble(id);
+    });
+    auto unary = [&b, st](const char* name, int32_t kind) {
+        b.def(name, 1, [st, kind](bronze::Value, std::span<const bronze::Value> a) -> bronze::Value {
+            return ev::fromDouble(st->addNode(kind, 1, intArg(argAt(a, 0), -1), -1, -1, 0.0, 0.0));
+        });
+    };
+    auto scalarOp = [&b, st](const char* name, int32_t kind, bool scalarFirst) {
+        b.def(name, 2, [st, kind, scalarFirst](bronze::Value, std::span<const bronze::Value> a) -> bronze::Value {
+            const int32_t node = intArg(argAt(a, scalarFirst ? 1 : 0), -1);
+            const double sc = numArg(argAt(a, scalarFirst ? 0 : 1), 0.0);
+            return ev::fromDouble(st->addNode(kind, 1, node, -1, -1, sc, 0.0));
+        });
+    };
+    auto binOrScalar = [&b, st](const char* name, int32_t binKind, int32_t rhsScKind, int32_t lhsScKind) {
+        b.def(name, 2, [st, binKind, rhsScKind, lhsScKind](bronze::Value, std::span<const bronze::Value> a) -> bronze::Value {
+            bronze::Value av = argAt(a, 0);
+            bronze::Value bv = argAt(a, 1);
+            if (ev::isNumber(bv)) {
+                return ev::fromDouble(st->addNode(rhsScKind, 1, intArg(av, -1), -1, -1, ev::toDouble(bv), 0.0));
+            }
+            if (lhsScKind >= 0 && ev::isNumber(av)) {
+                return ev::fromDouble(st->addNode(lhsScKind, 1, intArg(bv, -1), -1, -1, ev::toDouble(av), 0.0));
+            }
+            return ev::fromDouble(st->addNode(binKind, 2, intArg(av, -1), intArg(bv, -1), -1, 0.0, 0.0));
+        });
+    };
+    auto ternary = [&b, st](const char* name, int32_t kind) {
+        b.def(name, 3, [st, kind](bronze::Value, std::span<const bronze::Value> a) -> bronze::Value {
+            return ev::fromDouble(st->addNode(kind, 3, intArg(argAt(a, 0), -1),
+                                              intArg(argAt(a, 1), -1), intArg(argAt(a, 2), -1), 0.0, 0.0));
+        });
+    };
+
+    binOrScalar("add", 1, 5, -1);
+    binOrScalar("sub", 2, 6, 9);
+    binOrScalar("mul", 3, 7, -1);
+    binOrScalar("div", 4, 8, 10);
+    scalarOp("addScalar", 5, false);
+    scalarOp("subScalar", 6, false);
+    scalarOp("mulScalar", 7, false);
+    scalarOp("divScalar", 8, false);
+    scalarOp("scalarSub", 9, true);
+    scalarOp("scalarDiv", 10, true);
+    ternary("fma", 11);
+    unary("silu", 12);
+    unary("gelu", 13);
+    unary("relu", 14);
+    ternary("modulate", 17);
+    unary("tanh", 18);
+    unary("sigmoid", 19);
+    ternary("where", 21);
+    b.def("clamp", 3, [st](bronze::Value, std::span<const bronze::Value> a) -> bronze::Value {
+        return ev::fromDouble(st->addNode(22, 1, intArg(argAt(a, 0), -1), -1, -1,
+                                          numArg(argAt(a, 1), 0.0), numArg(argAt(a, 2), 0.0)));
+    });
+    b.def("constVal", 1, [st](bronze::Value, std::span<const bronze::Value> a) -> bronze::Value {
+        return ev::fromDouble(st->addNode(24, 0, -1, -1, -1, numArg(argAt(a, 0), 0.0), 0.0));
+    });
+    unary("neg", 25);
+    unary("exp", 26);
+    unary("log", 27);
+    unary("sqrt", 28);
+    unary("rsqrt", 29);
+    unary("abs", 30);
+    return b.build();
+}
+
+bronze::Value runJitBackward(bronze::Value, std::span<const bronze::Value> a) {
+    constexpr const char* lb = "jitBackward";
+    bronze::Value traceFn = argAt(a, 0);
+    if (!ev::isFunction(traceFn)) {
+        ev::throwTypeError("jitBackward(traceFn, opts): traceFn must be a function");
+    }
+    bronze::Value optsVal = argAt(a, 1);
+    int32_t fnLen = 0;
+    bronze::Value fnLenVal = ev::getProperty(traceFn, "length");
+    if (ev::isNumber(fnLenVal)) fnLen = toInt32Js(ev::toDouble(fnLenVal));
+    int32_t numInputs = fnLen > 0 ? fnLen : 1;
+    int32_t rows = 16;
+    int32_t cols = 64;
+    if (ev::isObject(optsVal) && !ev::isFunction(optsVal)) {
+        ev::Persistent opts(optsVal);
+        bronze::Value ni = ev::getProperty(opts.get(), "numInputs");
+        if (!ev::isUndefined(ni)) numInputs = intArg(ni, 1);
+        rows = intArg(ev::getProperty(opts.get(), "rows"), 16);
+        cols = intArg(ev::getProperty(opts.get(), "cols"), 64);
+    }
+
+    auto st = std::make_shared<JitTraceState>();
+    for (int32_t i = 0; i < numInputs; ++i) {
+        st->symInputs.push_back(st->addNode(0, 0, -1, -1, -1, 0.0, 0.0));
+    }
+
+    ev::Persistent fnP(traceFn);
+    ev::Persistent builderP(makeJitBuilder(st));
+    std::vector<bronze::Value> callArgs;
+    callArgs.reserve(st->symInputs.size() + 1);
+    for (int32_t id : st->symInputs) callArgs.push_back(ev::fromDouble(id));
+    callArgs.push_back(builderP.get());
+
+    ev::CallResult cr = ev::call(fnP.get(), builderP.get(), callArgs);
+    if (cr.thrown) ev::throwValue(cr.value);
+
+    const int32_t finalInputs = static_cast<int32_t>(st->symInputs.size());
+    if (finalInputs < 1 || rows < 1 || cols < 1) {
+        setError(std::string(lb) + ": numInputs, rows, and cols must be >= 1");
+    }
+    if (st->ops.empty() || (st->ops.size() % 5) != 0) {
+        setError(std::string(lb) + ": invalid ops table");
+    }
+
+    auto compiled = std::make_shared<brotensor::jit::VerifiedBackwardTrace>();
+    BROTENSOR_API_TRY
+        static float dummy_buf[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        const size_t nNodes = st->ops.size() / 5;
+        brotensor::jit::TraceDAG fwd;
+        for (size_t i = 0; i < nNodes; ++i) {
+            const int32_t opCode = st->ops[i * 5 + 0];
+            const int32_t arity = st->ops[i * 5 + 1];
+            std::vector<int> ins;
+            for (int32_t k = 0; k < arity && k < 3; ++k) {
+                ins.push_back(st->ops[i * 5 + 2 + k]);
+            }
+            const auto kind = static_cast<brotensor::jit::TraceOpKind>(opCode);
+            void* buf = (kind == brotensor::jit::TraceOpKind::Input) ? dummy_buf : nullptr;
+            fwd.add_node(kind, ins, st->scalars[i * 2 + 0], buf, brotensor::default_device(),
+                         brotensor::Dtype::FP32, rows, cols, st->scalars[i * 2 + 1]);
+        }
+        fwd.nodes().back().is_live_at_end = true;
+        *compiled = brotensor::jit::build_verified_backward_trace(fwd);
+    BROTENSOR_API_CATCH(lb)
+
+    const int32_t handleId = g_next_jit_bwd_id.fetch_add(1, std::memory_order_relaxed);
+    const auto& v = compiled->verification;
+    ev::ObjectBuilder ver;
+    ver.set("mirEquivProven", v.mirEquivProven);
+    ver.set("spirvPtxEquivProven", v.spirvPtxEquivProven);
+    ver.set("nanSafeProven", v.nanSafeProven);
+    ver.set("allProven", v.all_proven());
+    ver.set("forwardNodeCount", static_cast<int32_t>(v.forwardNodeCount));
+    ver.set("rawBackwardNodeCount", static_cast<int32_t>(v.rawBackwardNodeCount));
+    ver.set("loweredBackwardNodeCount", static_cast<int32_t>(v.loweredBackwardNodeCount));
+    ver.set("unoptimizedMirInsts", static_cast<int32_t>(v.unoptimizedMirInsts));
+    ver.set("optimizedMirInsts", static_cast<int32_t>(v.optimizedMirInsts));
+    ver.set("spirvWordCount", static_cast<int32_t>(v.spirvWordCount));
+    ver.set("ptxByteCount", static_cast<int32_t>(v.ptxByteCount));
+    ev::Persistent verFrozen(ev::freeze(ver.build()));
+
+    ev::Persistent fnObj(ev::makeFunction(
+        [compiled](bronze::Value, std::span<const bronze::Value> args) -> bronze::Value {
+            constexpr const char* rlb = "jitBackward.execute(primals, gradOut)";
+            ev::Persistent primalsPin(argAt(args, 0));
+            ev::Persistent gradOutPin(argAt(args, 1));
+            ev::Persistent gradInsPin(argAt(args, 2));
+
+            bool isArr = false;
+            uint32_t arrLen = 0;
+            if (toHandle(primalsPin.get()) == nullptr && ev::isObject(primalsPin.get())) {
+                bronze::Value lenVal = ev::getProperty(primalsPin.get(), "length");
+                if (ev::isNumber(lenVal)) {
+                    isArr = true;
+                    arrLen = static_cast<uint32_t>(std::max(0.0, ev::toDouble(lenVal)));
+                }
+            }
+            const size_t nGiven = isArr ? arrLen : 1;
+            if (nGiven < compiled->num_inputs) {
+                ev::throwRangeError(std::string(rlb) + ": expected " +
+                                    std::to_string(compiled->num_inputs) + " primal input(s)");
+            }
+            std::vector<Tensor> primals;
+            primals.reserve(compiled->num_inputs);
+            for (size_t i = 0; i < compiled->num_inputs; ++i) {
+                const std::string argName = "primals[" + std::to_string(i) + "]";
+                bronze::Value pv = isArr ? ev::getElement(primalsPin.get(), static_cast<uint32_t>(i))
+                                         : primalsPin.get();
+                Tensor* t = requireTensor(pv, rlb, argName.c_str());
+                primals.push_back(Tensor::view(t->device, t->data, t->rows, t->cols, t->dtype));
+            }
+            Tensor* dY = requireTensor(gradOutPin.get(), rlb, "gradOut");
+            const bool hasOutArr = ev::isObject(gradInsPin.get()) &&
+                                   ev::isNumber(ev::getProperty(gradInsPin.get(), "length"));
+            const uint32_t outArrLen = hasOutArr
+                ? static_cast<uint32_t>(std::max(0.0, ev::toDouble(ev::getProperty(gradInsPin.get(), "length"))))
+                : 0;
+
+            ev::ArrayBuilder outs(compiled->num_inputs);
+            for (size_t i = 0; i < compiled->num_inputs; ++i) {
+                bronze::Value dxVal = ev::undefined();
+                Tensor* dxPtr = nullptr;
+                if (hasOutArr && i < outArrLen) {
+                    bronze::Value cand = ev::getElement(gradInsPin.get(), static_cast<uint32_t>(i));
+                    if (auto* h = toHandle(cand)) {
+                        dxVal = cand;
+                        dxPtr = &h->tensor;
+                    }
+                }
+                if (!dxPtr) {
+                    Tensor zero;
+                    BROTENSOR_API_TRY
+                        zero = Tensor::zeros_on(brotensor::default_device(), dY->rows, dY->cols,
+                                                brotensor::Dtype::FP32);
+                    BROTENSOR_API_CATCH("runJitBackwardInput")
+                    auto handle = std::make_unique<GpuTensorHandle>(std::move(zero));
+                    dxPtr = &handle->tensor;
+                    dxVal = g_gpuTensorClass.createInstance(std::move(handle));
+                }
+                ev::Persistent dxPin(dxVal);
+                BROTENSOR_API_TRY
+                    Tensor g = compiled->execute_for_input(static_cast<int>(i), primals, *dY);
+                    brotensor::copy_d2d(g, 0, *dxPtr, 0, g.size());
+                BROTENSOR_API_CATCH("runJitBackwardInput")
+                outs.set(static_cast<uint32_t>(i), dxPin.get());
+            }
+            return outs.build();
+        },
+        3, "runBackward"));
+
+    ev::ObjectBuilder fb(fnObj.get());
+    fb.set("verification", verFrozen.get());
+    fb.set("handleId", handleId);
+    return fb.build();
+}
+
+} // namespace
+
+void installTensorExtra(bronze::Value ns) {
+    // ---- GpuTensor.prototype INT32 storage methods -------------------------
+    if (bronze::Value protoVal = g_gpuTensorClass.prototype(); ev::isObject(protoVal)) {
+        ev::ObjectBuilder proto(protoVal);
+
+        proto.def("uploadInt32", 1, [](bronze::Value self, std::span<const bronze::Value> a) -> bronze::Value {
+            Tensor* t = requireTensor(self, "uploadInt32", "this");
+            bronze::Value dataVal = argAt(a, 0);
+            if (ev::isUndefined(dataVal) || ev::isNull(dataVal)) {
+                ev::throwTypeError("uploadInt32: data is required");
+            }
+
+            std::vector<int32_t> tmp;
+            const int32_t* ptr = nullptr;
+            size_t len = 0;
+
+            ev::TypedArrayInfo ta = ev::typedArrayInfo(dataVal);
+            if (ta && ta.elementKind == ev::elements::Int32) {
+                ptr = reinterpret_cast<const int32_t*>(ta.data);
+                len = ta.elementCount;
+            } else if (ev::isObject(dataVal)) {
+                bronze::Value lenVal = ev::getProperty(dataVal, "length");
+                if (!ev::isNumber(lenVal)) {
+                    ev::throwTypeError("uploadInt32: data must be an Int32Array or array");
+                }
+                const double lenD = ev::toDouble(lenVal);
+                if (!std::isfinite(lenD) || lenD < 0.0 || lenD > static_cast<double>(INT_MAX)) {
+                    setError("uploadInt32: invalid array length");
+                }
+                len = static_cast<size_t>(lenD);
+                tmp.resize(len);
+                for (size_t i = 0; i < len; ++i) {
+                    tmp[i] = toInt32Js(ev::toDouble(ev::getElement(dataVal, static_cast<uint32_t>(i))));
+                }
+                ptr = tmp.data();
+            } else {
+                ev::throwTypeError("uploadInt32: data must be an Int32Array or array");
+            }
+
+            if (len > static_cast<size_t>(INT_MAX)) {
+                setError("uploadInt32: too many elements");
+            }
+            int r = t->rows, c = t->cols;
+            if (static_cast<int64_t>(r) * c != static_cast<int64_t>(len)) {
+                r = static_cast<int>(len);
+                c = 1;
+            }
+            BROTENSOR_API_TRY
+                *t = Tensor::from_raw_bytes_on(brotensor::default_device(), ptr, r, c,
+                                                brotensor::Dtype::INT32, len * sizeof(int32_t));
+            BROTENSOR_API_CATCH("uploadInt32")
+            return ev::undefined();
+        });
+
+        proto.def("downloadInt32", 0, [](bronze::Value self, std::span<const bronze::Value>) -> bronze::Value {
+            Tensor* t = requireTensor(self, "downloadInt32", "this");
+            if (t->empty()) {
+                return ev::createTypedArray(ev::elements::Int32, 0);
+            }
+            if (t->dtype != brotensor::Dtype::INT32) {
+                setError(std::string("downloadInt32: tensor is ") + dtypeToString(t->dtype) + ", expected int32");
+            }
+            std::vector<int32_t> buf;
+            BROTENSOR_API_TRY
+                const Tensor host = t->to(brotensor::Device::CPU);
+                buf.resize(static_cast<size_t>(host.size()));
+                std::memcpy(buf.data(), host.host_raw(), buf.size() * sizeof(int32_t));
+            BROTENSOR_API_CATCH("downloadInt32")
+            ev::Persistent arr(ev::createTypedArray(ev::elements::Int32, static_cast<uint32_t>(buf.size())));
+            ev::fillTypedArray(arr.get(),
+                               std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(buf.data()),
+                                                        buf.size() * sizeof(int32_t)));
+            return arr.get();
+        });
+    }
+
+    ev::ObjectBuilder b(ns);
+
+    // ---- LinearActivation / LinearEpilogue constants ----------------------
+    {
+        ev::ObjectBuilder act;
+        act.set("none", 0);
+        act.set("relu", 1);
+        act.set("geluTanh", 2);
+        act.set("geluExact", 3);
+        act.set("silu", 4);
+        act.set("quickGelu", 5);
+        b.set("LinearActivation", ev::freeze(act.build()));
+    }
+    {
+        ev::ObjectBuilder epi;
+        epi.set("store", 0);
+        epi.set("accumulate", 1);
+        epi.set("geglu", 2);
+        epi.set("fastAccum", 16);
+        b.set("LinearEpilogue", ev::freeze(epi.build()));
+    }
+
+    // ---- bias adds + axpby -------------------------------------------------
+    b.def("addChannelBiasInplace", 4, [](bronze::Value, std::span<const bronze::Value> a) -> bronze::Value {
+        constexpr const char* lb = "addChannelBiasInplace";
+        Tensor* Y = requireTensor(argAt(a, 0), lb, "y");
+        Tensor* B = requireTensor(argAt(a, 1), lb, "bias");
+        const int32_t C = intArg(argAt(a, 2), 0);
+        const int32_t L = intArg(argAt(a, 3), 0);
+        needFloat(lb, "y", Y);
+        needSameDtype(lb, "bias", B, Y);
+        const int64_t n = prod({C, L});
+        if (n < 0) setError(std::string(lb) + ": negative C or L");
+        if (n != Y->size()) {
+            setError(std::string(lb) + ": y holds " + std::to_string(Y->size()) + " elements, C*L is " +
+                     std::to_string(n));
+        }
+        needElems(lb, "bias", B, C);
+        BROTENSOR_API_TRY
+            brotensor::add_channel_bias_inplace(*Y, *B, C, L);
+        BROTENSOR_API_CATCH(lb)
+        return ev::undefined();
+    });
+
+    b.def("addRowBiasInplace", 2, [](bronze::Value, std::span<const bronze::Value> a) -> bronze::Value {
+        constexpr const char* lb = "addRowBiasInplace";
+        Tensor* Y = requireTensor(argAt(a, 0), lb, "Y");
+        Tensor* B = requireTensor(argAt(a, 1), lb, "bias");
+        needFloat(lb, "Y", Y);
+        needSameDtype(lb, "bias", B, Y);
+        if (B->size() != Y->cols) {
+            setError(std::string(lb) + ": bias holds " + std::to_string(B->size()) + " elements, Y has " +
+                     std::to_string(Y->cols) + " columns");
+        }
+        BROTENSOR_API_TRY
+            brotensor::add_row_bias_inplace(*Y, *B);
+        BROTENSOR_API_CATCH(lb)
+        return ev::undefined();
+    });
+
+    b.def("axpbyInplace", 4, [](bronze::Value, std::span<const bronze::Value> a) -> bronze::Value {
+        constexpr const char* lb = "axpbyInplace";
+        Tensor* Y = requireTensor(argAt(a, 0), lb, "y");
+        Tensor* X = requireTensor(argAt(a, 1), lb, "x");
+        const double alpha = numArg(argAt(a, 2), 1.0);
+        const double beta = numArg(argAt(a, 3), 1.0);
+        needFloat(lb, "y", Y);
+        needSameDtype(lb, "x", X, Y);
+        needSameSize(lb, "x", X, Y);
+        BROTENSOR_API_TRY
+            brotensor::axpby_inplace(*Y, *X, static_cast<float>(alpha), static_cast<float>(beta));
+        BROTENSOR_API_CATCH(lb)
+        return ev::undefined();
+    });
+
+    // ---- sin / cos / rsqrt -------------------------------------------------
+    defFp32UnaryFwd<brotensor::sin_forward>(b, "sinForward", "x", "y");
+    defFp32UnaryBwd<brotensor::sin_backward>(b, "sinBackward", "x");
+    defFp32UnaryFwd<brotensor::cos_forward>(b, "cosForward", "x", "y");
+    defFp32UnaryBwd<brotensor::cos_backward>(b, "cosBackward", "x");
+    defFp32UnaryFwd<brotensor::rsqrt_forward>(b, "rsqrtForward", "x", "y");
+    defFp32UnaryBwd<brotensor::rsqrt_backward>(b, "rsqrtBackward", "y");
+
+    // ---- pixel norm --------------------------------------------------------
+    b.def("pixelNormForward", 3, [](bronze::Value, std::span<const bronze::Value> a) -> bronze::Value {
+        constexpr const char* lb = "pixelNormForward";
+        Tensor* X = requireTensor(argAt(a, 0), lb, "X");
+        const double eps = numArg(argAt(a, 1), 1e-8);
+        Tensor* Y = requireTensor(argAt(a, 2), lb, "Y");
+        needDtype(lb, "X", X, brotensor::Dtype::FP32);
+        BROTENSOR_API_TRY
+            brotensor::pixel_norm_forward(*X, static_cast<float>(eps), *Y);
+        BROTENSOR_API_CATCH(lb)
+        return ev::undefined();
+    });
+
+    b.def("pixelNormBackward", 4, [](bronze::Value, std::span<const bronze::Value> a) -> bronze::Value {
+        constexpr const char* lb = "pixelNormBackward";
+        Tensor* X = requireTensor(argAt(a, 0), lb, "X");
+        Tensor* dY = requireTensor(argAt(a, 1), lb, "dY");
+        const double eps = numArg(argAt(a, 2), 1e-8);
+        Tensor* dX = requireTensor(argAt(a, 3), lb, "dX");
+        fp32Pair(lb, X, "X", dY);
+        BROTENSOR_API_TRY
+            brotensor::pixel_norm_backward(*X, *dY, static_cast<float>(eps), *dX);
+        BROTENSOR_API_CATCH(lb)
+        return ev::undefined();
+    });
+
+    // ---- thresholds + row counts -------------------------------------------
+    b.def("thresholdU8", 3, [](bronze::Value, std::span<const bronze::Value> a) -> bronze::Value {
+        constexpr const char* lb = "thresholdU8";
+        Tensor* X = requireTensor(argAt(a, 0), lb, "X");
+        const double t = numArg(argAt(a, 1), 0.0);
+        Tensor* Y = requireTensor(argAt(a, 2), lb, "Y");
+        needFloat(lb, "X", X);
+        BROTENSOR_API_TRY
+            brotensor::threshold_u8(*X, static_cast<float>(t), *Y);
+        BROTENSOR_API_CATCH(lb)
+        return ev::undefined();
+    });
+
+    b.def("rowsCountAbove", 4, [](bronze::Value, std::span<const bronze::Value> a) -> bronze::Value {
+        constexpr const char* lb = "rowsCountAbove";
+        Tensor* X = requireTensor(argAt(a, 0), lb, "X");
+        const double tLo = numArg(argAt(a, 1), 0.0);
+        const double tHi = numArg(argAt(a, 2), 0.0);
+        Tensor* counts = requireTensor(argAt(a, 3), lb, "counts");
+        needFloat(lb, "X", X);
+        BROTENSOR_API_TRY
+            brotensor::rows_count_above(*X, static_cast<float>(tLo), static_cast<float>(tHi), *counts);
+        BROTENSOR_API_CATCH(lb)
+        return ev::undefined();
+    });
+
+    // ---- softmax -----------------------------------------------------------
+    b.def("softmaxRowsForward", 4, [](bronze::Value, std::span<const bronze::Value> a) -> bronze::Value {
+        constexpr const char* lb = "softmaxRowsForward";
+        Tensor* x = requireTensor(argAt(a, 0), lb, "X");
+        Tensor* y = requireTensor(argAt(a, 1), lb, "Y");
+        const int32_t rows = intArg(argAt(a, 2), x->rows);
+        const int32_t cols = intArg(argAt(a, 3), x->cols);
+        needFloat(lb, "X", x);
+        needElems(lb, "X", x, prod({rows, cols}));
+        BROTENSOR_API_TRY
+            brotensor::softmax_rows_forward(*x, *y, rows, cols);
+        BROTENSOR_API_CATCH(lb)
+        return ev::undefined();
+    });
+
+    b.def("softmaxXent", 5, [](bronze::Value, std::span<const bronze::Value> a) -> bronze::Value {
+        constexpr const char* lb = "softmaxXent";
+        Tensor* L = requireTensor(argAt(a, 0), lb, "logits");
+        Tensor* T = requireTensor(argAt(a, 1), lb, "target");
+        Tensor* probs = requireTensor(argAt(a, 2), lb, "probs");
+        Tensor* dLogits = requireTensor(argAt(a, 3), lb, "dLogits");
+        Tensor* M = optionalTensor(argAt(a, 4), lb, "mask");
+        needDtype(lb, "logits", L, brotensor::Dtype::FP32);
+        needDtype(lb, "target", T, brotensor::Dtype::FP32);
+        needSameSize(lb, "target", T, L);
+        optF32Elems(lb, "mask", M, L->size());
+        double loss = 0.0;
+        BROTENSOR_API_TRY
+            loss = brotensor::softmax_xent(*L, *T, *probs, *dLogits,
+                                           M ? static_cast<const float*>(M->data) : nullptr);
+        BROTENSOR_API_CATCH(lb)
+        return ev::fromDouble(loss);
+    });
+
+    // ---- strided copy, row scatter, segment stats --------------------------
+    b.def("copyD2DStrided", 8, [](bronze::Value, std::span<const bronze::Value> a) -> bronze::Value {
+        constexpr const char* lb = "copyD2DStrided";
+        Tensor* S = requireTensor(argAt(a, 0), lb, "src");
+        const int32_t srcOff = intArg(argAt(a, 1), 0);
+        const int32_t srcPitch = intArg(argAt(a, 2), 0);
+        Tensor* D = requireTensor(argAt(a, 3), lb, "dst");
+        const int32_t dstOff = intArg(argAt(a, 4), 0);
+        const int32_t dstPitch = intArg(argAt(a, 5), 0);
+        const int32_t width = intArg(argAt(a, 6), 0);
+        const int32_t height = intArg(argAt(a, 7), 0);
+        needSameDtype(lb, "dst", D, S);
+        if (width < 0 || height < 0 || srcOff < 0 || dstOff < 0) {
+            setError(std::string(lb) + ": offsets, width and height must be non-negative");
+        }
+        if (srcPitch < width || dstPitch < width) {
+            setError(std::string(lb) + ": pitch must be >= width");
+        }
+        if (width == 0 || height == 0) return ev::undefined();
+        const int64_t srcNeed = static_cast<int64_t>(srcOff) + static_cast<int64_t>(height - 1) * srcPitch + width;
+        const int64_t dstNeed = static_cast<int64_t>(dstOff) + static_cast<int64_t>(height - 1) * dstPitch + width;
+        needElems(lb, "src", S, srcNeed);
+        needElems(lb, "dst", D, dstNeed);
+        BROTENSOR_API_TRY
+            brotensor::copy_d2d_strided(*S, srcOff, srcPitch, *D, dstOff, dstPitch, width, height);
+        BROTENSOR_API_CATCH(lb)
+        return ev::undefined();
+    });
+
+    b.def("scatterRows", 3, [](bronze::Value, std::span<const bronze::Value> a) -> bronze::Value {
+        constexpr const char* lb = "scatterRows";
+        Tensor* y = requireTensor(argAt(a, 0), lb, "Y");
+        Tensor* I = requireTensor(argAt(a, 1), lb, "Idx");
+        Tensor* x = requireTensor(argAt(a, 2), lb, "X");
+        needFloat(lb, "Y", y);
+        needSameDtype(lb, "X", x, y);
+        if (x->empty()) setError(std::string(lb) + ": X must be allocated (it is updated in place)");
+        if (x->cols != y->cols) {
+            setError(std::string(lb) + ": X has " + std::to_string(x->cols) + " columns, Y has " +
+                     std::to_string(y->cols));
+        }
+        if (I->rows != y->rows || I->cols != 1) {
+            setError(std::string(lb) + ": Idx must be (" + std::to_string(y->rows) +
+                     ", 1), one row index per Y row");
+        }
+        std::vector<int32_t> idx;
+        hostInt32(lb, "Idx", I, y->rows, idx);
+        needIndicesIn(lb, "Idx", idx, y->rows, 0, x->rows);
+        BROTENSOR_API_TRY
+            Tensor scratch;
+            brotensor::scatter_rows(*y, int32Operand(*I, idx, scratch), *x);
+        BROTENSOR_API_CATCH(lb)
+        return ev::undefined();
+    });
+
+    b.def("segmentSoftmaxStats", 3, [](bronze::Value, std::span<const bronze::Value> a) -> bronze::Value {
+        constexpr const char* lb = "segmentSoftmaxStats";
+        Tensor* L = requireTensor(argAt(a, 0), lb, "logits");
+        Tensor* O = requireTensor(argAt(a, 1), lb, "segOffsets");
+        Tensor* out = requireTensor(argAt(a, 2), lb, "out");
+        needFloat(lb, "logits", L);
+        if (O->cols != 1 || O->rows < 1) setError(std::string(lb) + ": segOffsets must be (S+1, 1)");
+        std::vector<int32_t> off;
+        hostInt32(lb, "segOffsets", O, O->rows, off);
+        const int64_t K = L->size();
+        for (size_t s = 0; s < off.size(); ++s) {
+            if (off[s] < 0 || off[s] > K || (s > 0 && off[s] < off[s - 1])) {
+                setError(std::string(lb) + ": segOffsets must be non-decreasing within [0, " +
+                         std::to_string(K) + "]; entry " + std::to_string(s) + " is " +
+                         std::to_string(off[s]));
+            }
+        }
+        BROTENSOR_API_TRY
+            Tensor scratch;
+            brotensor::segment_softmax_stats(*L, int32Operand(*O, off, scratch), *out);
+        BROTENSOR_API_CATCH(lb)
+        return ev::undefined();
+    });
+
+    // ---- masked-diffusion token selection ----------------------------------
+    b.def("maskedDiffusionScores", 10, [](bronze::Value, std::span<const bronze::Value> a) -> bronze::Value {
+        constexpr const char* lb = "maskedDiffusionScores";
+        Tensor* L = requireTensor(argAt(a, 0), lb, "logits");
+        Tensor* tk = requireTensor(argAt(a, 1), lb, "tokens");
+        const int32_t T = intArg(argAt(a, 2), 0);
+        const int32_t C = intArg(argAt(a, 3), 0);
+        const int32_t V = intArg(argAt(a, 4), 0);
+        const int32_t maskId = intArg(argAt(a, 5), 0);
+        bronze::Value optsVal = argAt(a, 6);
+        double guidanceScale = 0.0, layerPenalty = 0.0, posTemp = 0.0, clsTemp = 0.0, clsTopFrac = 1.0;
+        uint64_t seed = 0;
+        if (!ev::isUndefined(optsVal) && !ev::isNull(optsVal)) {
+            if (!ev::isObject(optsVal) || ev::isFunction(optsVal)) {
+                ev::throwTypeError("maskedDiffusionScores: opts must be an object or null");
+            }
+            ev::Persistent o(optsVal);
+            guidanceScale = numArg(ev::getProperty(o.get(), "guidanceScale"), 0.0);
+            layerPenalty = numArg(ev::getProperty(o.get(), "layerPenalty"), 0.0);
+            posTemp = numArg(ev::getProperty(o.get(), "positionTemperature"), 0.0);
+            clsTemp = numArg(ev::getProperty(o.get(), "classTemperature"), 0.0);
+            clsTopFrac = numArg(ev::getProperty(o.get(), "classTopFrac"), 1.0);
+            seed = readSeedValue(ev::getProperty(o.get(), "seed"), 0, lb);
+        }
+        Tensor* pred = requireTensor(argAt(a, 7), lb, "pred");
+        Tensor* scores = requireTensor(argAt(a, 8), lb, "scores");
+        Tensor* confidence = requireTensor(argAt(a, 9), lb, "confidence");
+
+        if (T < 1 || C < 1 || V < 1) setError(std::string(lb) + ": T, C and V must be >= 1");
+        needRange(lb, "maskId", maskId, 0, static_cast<int64_t>(V) - 1);
+        const int64_t R = guidanceScale != 0.0 ? 2 * static_cast<int64_t>(T) : T;
+        needDtype(lb, "logits", L, brotensor::Dtype::FP32);
+        needElems(lb, "logits", L, prod({R, C, V}));
+        needExtent(lb, "C*T", prod({C, T}));
+        std::vector<int32_t> tok;
+        hostInt32(lb, "tokens", tk, prod({C, T}), tok);
+        BROTENSOR_API_TRY
+            Tensor scratch;
+            const Tensor& tokI = int32Operand(*tk, tok, scratch);
+            brotensor::masked_diffusion_scores(*L, tokI, T, C, V, maskId,
+                                               static_cast<float>(guidanceScale),
+                                               static_cast<float>(layerPenalty),
+                                               static_cast<float>(posTemp),
+                                               static_cast<float>(clsTemp),
+                                               static_cast<float>(clsTopFrac),
+                                               seed, *pred, *scores, *confidence);
+        BROTENSOR_API_CATCH(lb)
+        return ev::undefined();
+    });
+
+    b.def("maskedDiffusionCommit", 6, [](bronze::Value, std::span<const bronze::Value> a) -> bronze::Value {
+        constexpr const char* lb = "maskedDiffusionCommit";
+        Tensor* P = requireTensor(argAt(a, 0), lb, "pred");
+        Tensor* I = requireTensor(argAt(a, 1), lb, "idx");
+        const int32_t k = intArg(argAt(a, 2), 0);
+        const int32_t step = intArg(argAt(a, 3), 0);
+        Tensor* Tk = requireTensor(argAt(a, 4), lb, "tokens");
+        Tensor* U = requireTensor(argAt(a, 5), lb, "unmaskStep");
+
+        needDtype(lb, "pred", P, brotensor::Dtype::INT32);
+        needDtype(lb, "tokens", Tk, brotensor::Dtype::INT32);
+        needDtype(lb, "unmaskStep", U, brotensor::Dtype::INT32);
+        needSameSize(lb, "tokens", Tk, P);
+        needSameSize(lb, "unmaskStep", U, P);
+        if (k < 0) setError(std::string(lb) + ": k must be >= 0");
+        if (k == 0) return ev::undefined();
+
+        std::vector<int32_t> idxVals;
+        if (I->dtype == brotensor::Dtype::INT32) {
+            needElems(lb, "idx", I, k);
+        } else {
+            hostInt32(lb, "idx", I, k, idxVals);
+        }
+        BROTENSOR_API_TRY
+            Tensor scratch;
+            const Tensor* use = (I->dtype == brotensor::Dtype::INT32)
+                ? I
+                : &int32Operand(*I, idxVals, scratch);
+            brotensor::masked_diffusion_commit(*P, *use, k, step, *Tk, *U);
+        BROTENSOR_API_CATCH(lb)
+        return ev::undefined();
+    });
+
+    // ---- verified fused backward trace JIT ---------------------------------
+    b.def("jitBackward", 2, runJitBackward);
 }
 
 } // namespace brotensor::api

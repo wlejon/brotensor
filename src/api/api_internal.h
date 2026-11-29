@@ -3,77 +3,176 @@
 #include "brotensor/tensor.h"
 #include "brotensor/ops.h"
 #include "brotensor/runtime.h"
+#include "brotensor/safetensors.h"
 #include "embed/embed.h"
+#include "embed/embed_access.h"
+#include "embed/embed_bind.h"
 
+#include <climits>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <exception>
 #include <initializer_list>
+#include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
 namespace brotensor::api {
 
-enum class HandleBrand : uint8_t {
-    GpuTensor = 1,
-    SafetensorsFile = 2,
-};
-
-void registerBrand(const void* ptr, HandleBrand brand);
-void unregisterBrand(const void* ptr);
-bool hasBrand(const void* ptr, HandleBrand brand);
+inline bronze::embed::HostClass g_gpuTensorClass;
+inline bronze::embed::HostClass g_safetensorsClass;
 
 struct GpuTensorHandle {
     brotensor::Tensor tensor;
     std::vector<int64_t> shape;
 
-    GpuTensorHandle() {
-        registerBrand(this, HandleBrand::GpuTensor);
-        if (static_cast<const void*>(&tensor) != static_cast<const void*>(this)) {
-            registerBrand(&tensor, HandleBrand::GpuTensor);
-        }
-    }
-    ~GpuTensorHandle() {
-        if (static_cast<const void*>(&tensor) != static_cast<const void*>(this)) {
-            unregisterBrand(&tensor);
-        }
-        unregisterBrand(this);
-    }
+    GpuTensorHandle() = default;
+    GpuTensorHandle(brotensor::Tensor&& t, std::vector<int64_t> s = {})
+        : tensor(std::move(t)), shape(std::move(s)) {}
     GpuTensorHandle(const GpuTensorHandle&) = delete;
     GpuTensorHandle& operator=(const GpuTensorHandle&) = delete;
 };
 
-inline GpuTensorHandle* toHandle(void* ptr) {
-    if (!ptr || !hasBrand(ptr, HandleBrand::GpuTensor)) return nullptr;
-    return static_cast<GpuTensorHandle*>(ptr);
+struct SafetensorsHandle {
+    std::unique_ptr<brotensor::safetensors::File> file;
+};
+
+} // namespace brotensor::api
+
+BRONZE_DECLARE_CLASS_TRAITS(brotensor::api::GpuTensorHandle,
+                            brotensor::api::g_gpuTensorClass,
+                            "GpuTensor");
+BRONZE_DECLARE_CLASS_TRAITS(brotensor::api::SafetensorsHandle,
+                            brotensor::api::g_safetensorsClass,
+                            "SafetensorsFile");
+
+namespace brotensor::api {
+
+inline bronze::Value arg(std::span<const bronze::Value> args, size_t idx) {
+    return idx < args.size() ? args[idx] : bronze::embed::undefined();
 }
 
-inline const GpuTensorHandle* constHandle(const void* ptr) {
-    if (!ptr || !hasBrand(ptr, HandleBrand::GpuTensor)) return nullptr;
-    return static_cast<const GpuTensorHandle*>(ptr);
+// ---- handle unwrapping -----------------------------------------------------
+
+inline GpuTensorHandle* toHandle(bronze::Value v) {
+    return static_cast<GpuTensorHandle*>(g_gpuTensorClass.unwrap(v));
 }
 
-inline brotensor::Tensor* toTensor(void* ptr) {
-    auto* h = toHandle(ptr);
+inline brotensor::Tensor* toTensor(bronze::Value v) {
+    auto* h = toHandle(v);
     return h ? &h->tensor : nullptr;
 }
 
-inline const brotensor::Tensor* constTensor(const void* ptr) {
-    auto* h = constHandle(ptr);
-    return h ? &h->tensor : nullptr;
+inline GpuTensorHandle* requireHandle(bronze::Value v, const char* label,
+                                      const char* argName = "tensor") {
+    auto* h = toHandle(v);
+    if (!h) {
+        bronze::embed::throwTypeError(std::string(label) + ": " + argName +
+                                      " must be a GpuTensor");
+    }
+    return h;
 }
 
-// Accepts "fp32"/"f32", "fp16"/"f16", "bf16", "int8"/"i8" (js/tensor.js maps
-// the numeric Dtype enum to the string before the call).
+inline brotensor::Tensor* requireTensor(bronze::Value v, const char* label,
+                                        const char* argName = "tensor") {
+    return &requireHandle(v, label, argName)->tensor;
+}
+
+// Nullable tensor slots (mask|null, bias|null, ...): null/undefined -> nullptr;
+// any non-nullish non-GpuTensor throws TypeError.
+inline brotensor::Tensor* optionalTensor(bronze::Value v, const char* label,
+                                         const char* argName = "tensor") {
+    if (bronze::embed::isNull(v) || bronze::embed::isUndefined(v)) return nullptr;
+    return requireTensor(v, label, argName);
+}
+
+inline const float* maskPtr(const brotensor::Tensor* t) {
+    return t ? static_cast<const float*>(t->data) : nullptr;
+}
+
+inline const float* maskPtrVal(bronze::Value v, const char* label = "op",
+                               const char* argName = "mask") {
+    return maskPtr(optionalTensor(v, label, argName));
+}
+
+// ---- error helpers ---------------------------------------------------------
+
+[[noreturn]] inline void setError(const std::string& msg) {
+    bronze::embed::throwError(msg);
+}
+
+// IMPORTANT: Run argument validation BEFORE BROTENSOR_API_TRY so embed throws
+// are never caught and re-wrapped by `catch (const std::exception&)`, and never
+// call `throwError` inside a C++ `catch` block (MSVC ABI rule).
+#define BROTENSOR_API_TRY \
+    { \
+        std::string _bro_api_err_; \
+        try {
+#define BROTENSOR_API_CATCH(label) \
+        } catch (const std::exception& _e_) { \
+            _bro_api_err_ = std::string(label) + ": " + _e_.what(); \
+        } \
+        if (!_bro_api_err_.empty()) { \
+            ::bronze::embed::throwError(_bro_api_err_); \
+        } \
+    }
+
+// ---- dtype / scalar parsing ------------------------------------------------
+
 inline brotensor::Dtype parseDtype(const char* dt) {
     if (!dt) return brotensor::Dtype::FP32;
+    if (std::strcmp(dt, "fp32") == 0 || std::strcmp(dt, "f32") == 0) return brotensor::Dtype::FP32;
     if (std::strcmp(dt, "fp16") == 0 || std::strcmp(dt, "f16") == 0) return brotensor::Dtype::FP16;
     if (std::strcmp(dt, "bf16") == 0) return brotensor::Dtype::BF16;
     if (std::strcmp(dt, "int8") == 0 || std::strcmp(dt, "i8") == 0) return brotensor::Dtype::INT8;
     if (std::strcmp(dt, "int32") == 0 || std::strcmp(dt, "i32") == 0) return brotensor::Dtype::INT32;
-    if (std::strcmp(dt, "f64") == 0) return brotensor::Dtype::F64;
+    if (std::strcmp(dt, "f64") == 0 || std::strcmp(dt, "fp64") == 0) return brotensor::Dtype::F64;
+    if (std::strcmp(dt, "fp8_e4m3") == 0 || std::strcmp(dt, "fp8") == 0) return brotensor::Dtype::FP8_E4M3;
     return brotensor::Dtype::FP32;
+}
+
+inline brotensor::Dtype parseDtypeValue(bronze::Value v,
+                                        brotensor::Dtype def = brotensor::Dtype::FP32,
+                                        const char* label = "tensor") {
+    if (bronze::embed::isUndefined(v) || bronze::embed::isNull(v)) return def;
+    if (bronze::embed::isNumber(v)) {
+        double d = bronze::embed::toDouble(v);
+        if (!std::isfinite(d)) {
+            bronze::embed::throwRangeError(std::string(label) + ": invalid dtype");
+        }
+        int code = static_cast<int>(d);
+        if (static_cast<double>(code) != d) {
+            bronze::embed::throwRangeError(std::string(label) + ": invalid dtype");
+        }
+        switch (static_cast<brotensor::Dtype>(code)) {
+            case brotensor::Dtype::FP32:
+            case brotensor::Dtype::FP16:
+            case brotensor::Dtype::INT8:
+            case brotensor::Dtype::INT32:
+            case brotensor::Dtype::BF16:
+            case brotensor::Dtype::F64:
+            case brotensor::Dtype::FP8_E4M3:
+                return static_cast<brotensor::Dtype>(code);
+            default:
+                bronze::embed::throwRangeError(std::string(label) + ": unsupported dtype code " +
+                                               std::to_string(code));
+        }
+    }
+    if (bronze::embed::isString(v)) {
+        std::string s = bronze::embed::toUtf8(v);
+        if (s == "fp32" || s == "f32") return brotensor::Dtype::FP32;
+        if (s == "fp16" || s == "f16") return brotensor::Dtype::FP16;
+        if (s == "bf16") return brotensor::Dtype::BF16;
+        if (s == "int8" || s == "i8") return brotensor::Dtype::INT8;
+        if (s == "int32" || s == "i32") return brotensor::Dtype::INT32;
+        if (s == "f64" || s == "fp64") return brotensor::Dtype::F64;
+        if (s == "fp8_e4m3" || s == "fp8") return brotensor::Dtype::FP8_E4M3;
+        bronze::embed::throwTypeError(std::string(label) + ": unknown dtype '" + s + "'");
+    }
+    bronze::embed::throwTypeError(std::string(label) + ": dtype must be a string or dtype enum");
 }
 
 inline const char* dtypeToString(brotensor::Dtype dt) {
@@ -89,112 +188,91 @@ inline const char* dtypeToString(brotensor::Dtype dt) {
     }
 }
 
-// ---- error channel ---------------------------------------------------------
-//
-// A native is called directly from generated code, so a C++ exception must
-// not escape it (bronze's fatal.h: those frames carry no unwind metadata).
-// A native that fails records the message here instead; the JS wrapper reads
-// it back through `__bro_native.tensor.takeError()` right after the call and
-// throws. Per thread, like the realm the natives serve.
-std::string& lastErrorSlot();
-inline void setError(const std::string& msg) { lastErrorSlot() = msg; }
-
-// ---- `dynamic` arguments ---------------------------------------------------
-//
-// Nullable tensor slots (mask|null, bias|null, ...) cross as `dynamic`: the
-// raw Value bits. null / undefined give nullptr. js/tensor*.js checks
-// `instanceof GpuTensor` before the call, so the handle data is ours.
-inline brotensor::Tensor* tensorFromValue(uint64_t bits) {
-    void* d = bronze::embed::handleData(bronze::Value{bits});
-    return d ? toTensor(d) : nullptr;
+inline uint64_t readSeedValue(bronze::Value v, uint64_t def, const char* label = "rand") {
+    if (bronze::embed::isUndefined(v) || bronze::embed::isNull(v)) return def;
+    if (bronze::embed::isBigInt(v)) return bronze::embed::toUint64(v);
+    if (bronze::embed::isNumber(v)) {
+        double d = bronze::embed::toDouble(v);
+        if (!std::isfinite(d)) {
+            bronze::embed::throwRangeError(std::string(label) + ": seed must be finite");
+        }
+        return d >= 0.0 ? static_cast<uint64_t>(d)
+                        : static_cast<uint64_t>(static_cast<int64_t>(d));
+    }
+    bronze::embed::throwTypeError(std::string(label) + ": seed must be a number or BigInt");
 }
 
-// The `const float* d_mask` convention of the ops: the device pointer of an
-// optional FP32 GpuTensor, or nullptr.
-inline const float* maskPtr(uint64_t bits) {
-    auto* t = tensorFromValue(bits);
-    return t ? static_cast<const float*>(t->data) : nullptr;
+inline void readTensorArrayVal(bronze::Value v, std::vector<brotensor::Tensor*>& out,
+                               const char* label = "op") {
+    out.clear();
+    if (!bronze::embed::isObject(v)) {
+        bronze::embed::throwTypeError(std::string(label) + ": expected array of GpuTensor");
+    }
+    bronze::Value lenVal = bronze::embed::getProperty(v, "length");
+    if (!bronze::embed::isNumber(lenVal)) {
+        bronze::embed::throwTypeError(std::string(label) + ": expected array of GpuTensor");
+    }
+    double lenD = bronze::embed::toDouble(lenVal);
+    if (!std::isfinite(lenD) || lenD < 0.0 || lenD > 4294967295.0) {
+        bronze::embed::throwRangeError(std::string(label) + ": invalid array length");
+    }
+    uint32_t n = static_cast<uint32_t>(lenD);
+    out.reserve(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        out.push_back(requireTensor(bronze::embed::getElement(v, i), label, "array element"));
+    }
 }
 
-// A JS array of GpuTensors (concatRows parts, ...) as tensor pointers. False
-// with the error set when an element is not a GpuTensor.
-bool readTensorArray(uint64_t bits, std::vector<brotensor::Tensor*>& out, const char* label);
+// ---- input-size & contract validation --------------------------------------
 
-// True when every pointer is non-null; otherwise records "<label>: GpuTensor
-// argument missing" and answers false, so a body can `if (!need(...)) return;`.
 inline bool need(const char* label, std::initializer_list<const void*> ptrs) {
     for (const void* p : ptrs) {
-        if (!p || !hasBrand(p, HandleBrand::GpuTensor)) {
-            setError(std::string(label) + ": GpuTensor argument missing");
-            return false;
+        if (!p) {
+            bronze::embed::throwTypeError(std::string(label) + ": GpuTensor argument missing");
         }
     }
     return true;
 }
 
-// ---- input-size contract ---------------------------------------------------
-//
-// brotensor ops trust their caller's explicit dims: conv2d_forward reads
-// N*C_in*H*W elements of X because the caller said so, whatever X holds, and
-// an elementwise backward reads dY.size() == x.size() elements without
-// checking. From C++ that is the library's contract; from JS it is an
-// out-of-bounds read (or write) on the host or the device. So every native
-// that hands brotensor a dim or a second operand checks the operand first.
-//
-// Outputs are exempt: the ops resize them.
-
-// `t` holds at least `n` elements. `n` is computed in 64 bits by the caller
-// (dims multiply past INT_MAX easily); a negative `n` means a negative dim.
 inline bool needElems(const char* label, const char* name,
                       const brotensor::Tensor* t, int64_t n) {
     if (!t) {
-        setError(std::string(label) + ": " + name + " must be a GpuTensor");
-        return false;
+        bronze::embed::throwTypeError(std::string(label) + ": " + name + " must be a GpuTensor");
     }
     if (n < 0) {
         setError(std::string(label) + ": negative dimension for " + name);
-        return false;
     }
     if (static_cast<int64_t>(t->size()) < n || (n > 0 && t->data == nullptr)) {
         setError(std::string(label) + ": " + name + " holds " + std::to_string(t->size()) +
                  " elements, the dims need " + std::to_string(n));
-        return false;
     }
     return true;
 }
 
-// `t` has exactly `ref`'s element count (the elementwise-pair case).
 inline bool needSameSize(const char* label, const char* name,
                          const brotensor::Tensor* t, const brotensor::Tensor* ref) {
     if (!t || !ref) {
-        setError(std::string(label) + ": " + name + " must be a GpuTensor");
-        return false;
+        bronze::embed::throwTypeError(std::string(label) + ": " + name + " must be a GpuTensor");
     }
     if (t->size() != ref->size()) {
         setError(std::string(label) + ": " + name + " has " + std::to_string(t->size()) +
                  " elements, expected " + std::to_string(ref->size()));
-        return false;
     }
     return true;
 }
 
-// `t` carries `ref`'s dtype (a kernel dispatches on one operand's dtype and
-// reads the others with that element size).
 inline bool needSameDtype(const char* label, const char* name,
                           const brotensor::Tensor* t, const brotensor::Tensor* ref) {
     if (!t || !ref) {
-        setError(std::string(label) + ": " + name + " must be a GpuTensor");
-        return false;
+        bronze::embed::throwTypeError(std::string(label) + ": " + name + " must be a GpuTensor");
     }
     if (t->dtype != ref->dtype) {
         setError(std::string(label) + ": " + name + " is " + dtypeToString(t->dtype) +
                  ", expected " + dtypeToString(ref->dtype));
-        return false;
     }
     return true;
 }
 
-// Product of dims in 64 bits; negative when any dim is negative.
 inline int64_t elems(std::initializer_list<int64_t> dims) {
     int64_t n = 1;
     for (int64_t d : dims) {
@@ -204,38 +282,29 @@ inline int64_t elems(std::initializer_list<int64_t> dims) {
     return n;
 }
 
-// An elementwise partner: same element count and dtype as `ref`.
 inline bool needPair(const char* label, const char* name,
                      const brotensor::Tensor* t, const brotensor::Tensor* ref) {
     return needSameSize(label, name, t, ref) && needSameDtype(label, name, t, ref);
 }
 
-// Each value is > 0 (kernel sizes, strides, dilations, groups, heads: a zero
-// is a division by zero inside the op, which on the CPU backend is a crash).
 inline bool needPositive(const char* label, std::initializer_list<int64_t> vals) {
     for (int64_t v : vals) {
         if (v <= 0) {
             setError(std::string(label) + ": kernel/stride/dilation/group/head counts must be positive");
-            return false;
         }
     }
     return true;
 }
 
-// Each value is >= 0 (dims, paddings, offsets).
 inline bool needNonNegative(const char* label, std::initializer_list<int64_t> vals) {
     for (int64_t v : vals) {
         if (v < 0) {
             setError(std::string(label) + ": dims, paddings and offsets must be non-negative");
-            return false;
         }
     }
     return true;
 }
 
-// 2-D convolution geometry: positive kernel/stride/dilation/groups, groups
-// dividing both channel counts, non-negative dims and paddings. Answers the
-// output extent the op will produce (0 when the window does not fit).
 inline bool convGeom2d(const char* label, int64_t C_in, int64_t C_out, int64_t H, int64_t W,
                        int64_t kH, int64_t kW, int64_t sH, int64_t sW,
                        int64_t pH, int64_t pW, int64_t dH, int64_t dW, int64_t groups,
@@ -244,7 +313,6 @@ inline bool convGeom2d(const char* label, int64_t C_in, int64_t C_out, int64_t H
     if (!needNonNegative(label, {C_in, C_out, H, W, pH, pW})) return false;
     if (C_in % groups != 0 || C_out % groups != 0) {
         setError(std::string(label) + ": groups must divide C_in and C_out");
-        return false;
     }
     const int64_t spanH = H + 2 * pH - dH * (kH - 1) - 1;
     const int64_t spanW = W + 2 * pW - dW * (kW - 1) - 1;
@@ -253,17 +321,12 @@ inline bool convGeom2d(const char* label, int64_t C_in, int64_t C_out, int64_t H
     return true;
 }
 
-// One operand of a multi-tensor op: `t` must hold `n` elements. A null `t`
-// is an absent optional operand and passes (need() has already rejected a
-// missing required one).
 struct Operand {
     const char* name;
     const brotensor::Tensor* t;
     int64_t n;
 };
 
-// Every operand holds its element count and, when `ref` is given, carries
-// ref's dtype.
 inline bool needOperands(const char* label, const brotensor::Tensor* ref,
                          std::initializer_list<Operand> ops) {
     for (const Operand& o : ops) {
@@ -274,46 +337,49 @@ inline bool needOperands(const char* label, const brotensor::Tensor* ref,
     return true;
 }
 
-// The ops' `const float* d_mask` operands (and the FP32 bias tables): an
-// optional FP32 tensor of at least `n` elements.
-inline bool needMask(const char* label, const brotensor::Tensor* mt, int64_t n, const char* name = "mask") {
+inline bool needMask(const char* label, const brotensor::Tensor* mt, int64_t n,
+                     const char* name = "mask") {
     if (!mt) return true;
     if (!needElems(label, name, mt, n)) return false;
     if (mt->dtype != brotensor::Dtype::FP32) {
         setError(std::string(label) + ": " + name + " must be FP32");
-        return false;
     }
     return true;
 }
 
-// numHeads is positive and divides D.
 inline bool needHeads(const char* label, int64_t D, int64_t numHeads) {
     if (!needPositive(label, {numHeads})) return false;
     if (D % numHeads != 0) {
-        setError(std::string(label) + ": numHeads (" + std::to_string(numHeads) + ") must divide D (" +
-                 std::to_string(D) + ")");
-        return false;
+        setError(std::string(label) + ": numHeads (" + std::to_string(numHeads) +
+                 ") must divide D (" + std::to_string(D) + ")");
     }
     return true;
 }
 
-// Path resolution for the file loaders (api.h setPathResolver).
+// ---- file path resolution & access gate ------------------------------------
+
 std::string resolvePath(const std::string& path);
 
-// `path` resolved (resolvePath) into `resolved`, then asked of the host's
-// access gate (embed/embed_access.h; api.h, "Access") with it absolute and
-// lexically normal: Read, or Write when `write`. False when refused: the
-// refusal is kept for bro_tensor_takeAccessError, which js/tensor.js throws,
-// and the native touches nothing.
-bool gatedPath(const char* path, bool write, std::string& resolved);
+// Resolves `path` into `resolved` and checks the host's access gate; throws
+// an EACCES Error via bronze::embed::throwAccessError when refused.
+std::string gatedPath(const char* path, bool write);
+
+// ---- modular installers ----------------------------------------------------
+
+void installTensorCore(bronze::Value ns);
+void installTensorOps(bronze::Value ns);
+void installTensorNn(bronze::Value ns);
+void installTensorAttention(bronze::Value ns);
+void installTensorSafetensors(bronze::Value ns);
+void installTensorBatched(bronze::Value ns);
+void installTensorAttn2(bronze::Value ns);
+void installTensorAudio(bronze::Value ns);
+void installTensorAudioB(bronze::Value ns);
+void installTensorConv(bronze::Value ns);
+void installTensorInt8(bronze::Value ns);
+void installTensorMisc(bronze::Value ns);
+void installTensorExtra(bronze::Value ns);
+void installTensorExtraNn(bronze::Value ns);
+void installTensorExtraConv(bronze::Value ns);
 
 } // namespace brotensor::api
-
-// Guard a native body that calls into brotensor: the ops throw
-// std::runtime_error on a shape or dtype contract violation, and that has to
-// become a recorded error, never an unwind through generated code.
-#define BROTENSOR_API_TRY try {
-#define BROTENSOR_API_CATCH(label) \
-    } catch (const std::exception& e) { \
-        ::brotensor::api::setError(std::string(label) + ": " + e.what()); \
-    }

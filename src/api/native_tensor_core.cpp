@@ -1,331 +1,465 @@
-#include "native_tensor_decl.h"
 #include "api_internal.h"
+
+#include <algorithm>
+#include <climits>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
 #include <vector>
 
-using namespace brotensor::api;
+namespace brotensor::api {
 
 namespace {
+
+namespace ev = bronze::embed;
+using Value = bronze::Value;
+
 thread_local std::vector<float> tl_download_f32;
 thread_local std::vector<uint16_t> tl_download_u16;
 thread_local std::vector<int8_t> tl_download_i8;
-} // namespace
 
-extern "C" {
-
-void* bro_tensor_GpuTensor_ctor(void) {
-    return new GpuTensorHandle();
+int32_t toI32Trunc(Value v) {
+    double d = ev::toDouble(v);
+    if (!std::isfinite(d)) return 0;
+    return static_cast<int32_t>(static_cast<int64_t>(d));
 }
 
-void bro_tensor_GpuTensor_dtor(void* self) {
-    delete toHandle(self);
-}
-
-void* bro_tensor_createTensor(int32_t rows, int32_t cols, const char* dtype) {
-    auto* h = new GpuTensorHandle();
-    auto dt = parseDtype(dtype);
-    if (rows > 0 && cols > 0) {
-        if (static_cast<int64_t>(rows) * cols > INT32_MAX) {
-            setError("createTensor: rows*cols exceeds 2^31-1 elements");
-            return h;
-        }
-        BROTENSOR_API_TRY
-            h->tensor = brotensor::Tensor::zeros_on(brotensor::default_device(), rows, cols, dt);
-        BROTENSOR_API_CATCH("createTensor")
+GpuTensorHandle* unwrapGpuTensor(Value self, const char* label) {
+    auto* h = toHandle(self);
+    if (!h) {
+        ev::throwTypeError(std::string(label) + ": not a GpuTensor");
     }
-    return h;
-}
-
-int32_t bro_tensor_GpuTensor_rows_get(void* self) {
-    auto* t = toTensor(self);
-    return t ? t->rows : 0;
-}
-
-int32_t bro_tensor_GpuTensor_cols_get(void* self) {
-    auto* t = toTensor(self);
-    return t ? t->cols : 0;
-}
-
-int32_t bro_tensor_GpuTensor_size_get(void* self) {
-    auto* t = toTensor(self);
-    return t ? t->size() : 0;
-}
-
-int32_t bro_tensor_GpuTensor_bytes_get(void* self) {
-    auto* t = toTensor(self);
-    return t ? static_cast<int32_t>(t->bytes()) : 0;
-}
-
-void bro_tensor_GpuTensor_zero(void* self) {
-    auto* t = toTensor(self);
-    if (!t) {
-        setError("zero: not a GpuTensor");
-        return;
-    }
-    if (!t->empty()) {
-        BROTENSOR_API_TRY
-            t->zero();
-        BROTENSOR_API_CATCH("zero")
-    }
-}
-
-void bro_tensor_GpuTensor_resize(void* self, int32_t rows, int32_t cols, const char* dtype) {
-    auto* t = toTensor(self);
-    if (!t) {
-        setError("resize: not a GpuTensor");
-        return;
-    }
-    auto dt = parseDtype(dtype);
-    if (rows < 0 || cols < 0) {
-        setError("resize: negative dimension");
-        return;
-    }
-    if (static_cast<int64_t>(rows) * cols > INT32_MAX) {
-        setError("resize: rows*cols exceeds 2^31-1 elements");
-        return;
-    }
-    BROTENSOR_API_TRY
-        t->resize(rows, cols, dt);
-    BROTENSOR_API_CATCH("resize")
-}
-
-const char* bro_tensor_GpuTensor_dtype(void* self) {
-    auto* t = toTensor(self);
-    if (!t) {
-        setError("dtype: not a GpuTensor");
-        return "fp32";
-    }
-    return dtypeToString(t->dtype);
-}
-
-void* bro_tensor_GpuTensor_clone(void* self) {
-    auto* h = new GpuTensorHandle();
-    auto* src = toHandle(self);
-    if (!src) {
-        setError("clone: not a GpuTensor");
-        return h;
-    }
-    BROTENSOR_API_TRY
-        h->tensor = src->tensor.clone();
-        h->shape = src->shape;
-    BROTENSOR_API_CATCH("clone")
     return h;
 }
 
 // upload keeps the tensor's (rows, cols) when the data fills it exactly and
 // otherwise becomes a (data_len, 1) column.
-static bool uploadShape(const char* label, const brotensor::Tensor* t, uint32_t data_len, int& r, int& c) {
-    if (data_len > static_cast<uint32_t>(INT32_MAX)) {
-        setError(std::string(label) + ": more than 2^31-1 elements");
-        return false;
+void computeUploadShape(const char* label, const brotensor::Tensor& t, size_t dataLen, int& r, int& c) {
+    if (dataLen > static_cast<size_t>(INT32_MAX)) {
+        ev::throwRangeError(std::string(label) + ": more than 2^31-1 elements");
     }
-    r = t->rows;
-    c = t->cols;
-    if (static_cast<int64_t>(r) * c != static_cast<int64_t>(data_len)) {
-        r = static_cast<int>(data_len);
+    r = t.rows;
+    c = t.cols;
+    if (static_cast<int64_t>(r) * c != static_cast<int64_t>(dataLen)) {
+        r = static_cast<int>(dataLen);
         c = 1;
     }
-    return true;
 }
 
-void bro_tensor_GpuTensor_upload(void* self, const float* data, uint32_t data_len) {
-    auto* t = toTensor(self);
-    if (!t || !data) {
-        if (!t) setError("upload: not a GpuTensor");
+uint32_t readArrayLength(Value obj, const char* label) {
+    Value lenVal = ev::getProperty(obj, "length");
+    if (!ev::isNumber(lenVal)) {
+        ev::throwTypeError(std::string(label) + ": src must be a TypedArray or Array");
+    }
+    double d = ev::toDouble(lenVal);
+    if (!std::isfinite(d) || d < 0.0 || d > static_cast<double>(INT32_MAX)) {
+        ev::throwRangeError(std::string(label) + ": invalid array length");
+    }
+    return static_cast<uint32_t>(d);
+}
+
+template <typename Elem, typename ConvertFn>
+void readHostElements(Value src, bronze::ElementKind fastKind, const char* label,
+                      std::vector<Elem>& out, ConvertFn convert) {
+    ev::TypedArrayInfo ta = ev::typedArrayInfo(src);
+    if (ta.data && ta.elementKind == fastKind) {
+        out.resize(ta.elementCount);
+        if (ta.elementCount > 0) {
+            std::memcpy(out.data(), ta.data, static_cast<size_t>(ta.elementCount) * sizeof(Elem));
+        }
         return;
     }
-    int r = 0, c = 0;
-    if (!uploadShape("upload", t, data_len, r, c)) return;
+    if (!ev::isObject(src)) {
+        ev::throwTypeError(std::string(label) + ": src must be a TypedArray or Array");
+    }
+    ev::Persistent arr(src);
+    uint32_t n = readArrayLength(arr.get(), label);
+    out.resize(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        out[i] = convert(ev::toDouble(ev::getElement(arr.get(), i)));
+    }
+}
+
+// ---- GpuTensor methods / accessors -----------------------------------------
+
+Value gpuTensorRowsGet(Value self, std::span<const Value>) {
+    auto* h = unwrapGpuTensor(self, "rows");
+    return ev::fromDouble(h->tensor.rows);
+}
+
+Value gpuTensorColsGet(Value self, std::span<const Value>) {
+    auto* h = unwrapGpuTensor(self, "cols");
+    return ev::fromDouble(h->tensor.cols);
+}
+
+Value gpuTensorSizeGet(Value self, std::span<const Value>) {
+    auto* h = unwrapGpuTensor(self, "size");
+    return ev::fromDouble(h->tensor.size());
+}
+
+Value gpuTensorBytesGet(Value self, std::span<const Value>) {
+    auto* h = unwrapGpuTensor(self, "bytes");
+    return ev::fromDouble(static_cast<double>(h->tensor.bytes()));
+}
+
+Value gpuTensorShapeGet(Value self, std::span<const Value>) {
+    auto* h = unwrapGpuTensor(self, "shape");
+    ev::ArrayBuilder arr;
+    if (!h->shape.empty()) {
+        for (int64_t d : h->shape) arr.push(static_cast<double>(d));
+    } else {
+        arr.push(static_cast<double>(h->tensor.rows));
+        arr.push(static_cast<double>(h->tensor.cols));
+    }
+    return arr.build();
+}
+
+Value gpuTensorShapeSet(Value self, std::span<const Value> args) {
+    auto* h = unwrapGpuTensor(self, "shape");
+    if (args.empty() || !ev::isObject(arg(args, 0)) || ev::isTypedArray(arg(args, 0)) || ev::isFunction(arg(args, 0))) {
+        return ev::undefined();
+    }
+    ev::Persistent arr(arg(args, 0));
+    Value lenVal = ev::getProperty(arr.get(), "length");
+    if (!ev::isNumber(lenVal)) return ev::undefined();
+    double lenD = ev::toDouble(lenVal);
+    if (!std::isfinite(lenD) || lenD < 0.0 || lenD > 64.0) return ev::undefined();
+    uint32_t n = static_cast<uint32_t>(lenD);
+    std::vector<int64_t> next;
+    next.reserve(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        double d = ev::toDouble(ev::getElement(arr.get(), i));
+        next.push_back(std::isfinite(d) ? static_cast<int64_t>(d) : 0);
+    }
+    h->shape = std::move(next);
+    return ev::undefined();
+}
+
+Value gpuTensorZero(Value self, std::span<const Value>) {
+    auto* h = unwrapGpuTensor(self, "zero");
+    if (!h->tensor.empty()) {
+        BROTENSOR_API_TRY
+            h->tensor.zero();
+        BROTENSOR_API_CATCH("zero")
+    }
+    return ev::undefined();
+}
+
+Value gpuTensorResize(Value self, std::span<const Value> args) {
+    auto* h = unwrapGpuTensor(self, "resize");
+    if (args.size() < 2 || ev::isUndefined(arg(args, 0)) || ev::isUndefined(arg(args, 1))) {
+        ev::throwTypeError("resize(rows, cols, dtype?)");
+    }
+    int32_t rows = toI32Trunc(arg(args, 0));
+    int32_t cols = toI32Trunc(arg(args, 1));
+    brotensor::Dtype dt = (args.size() >= 3)
+        ? parseDtypeValue(arg(args, 2), brotensor::Dtype::FP32, "resize")
+        : brotensor::Dtype::FP32;
+    if (rows < 0 || cols < 0) {
+        ev::throwRangeError("resize: negative dimension");
+    }
+    if (static_cast<int64_t>(rows) * cols > INT32_MAX) {
+        ev::throwRangeError("resize: rows*cols exceeds 2^31-1 elements");
+    }
     BROTENSOR_API_TRY
-        *t = brotensor::Tensor::from_host_on(brotensor::default_device(), data, r, c);
+        h->tensor.resize(rows, cols, dt);
+    BROTENSOR_API_CATCH("resize")
+    return ev::undefined();
+}
+
+Value gpuTensorDtype(Value self, std::span<const Value>) {
+    auto* h = unwrapGpuTensor(self, "dtype");
+    return ev::fromUtf8(dtypeToString(h->tensor.dtype));
+}
+
+Value gpuTensorClone(Value self, std::span<const Value>) {
+    auto* src = unwrapGpuTensor(self, "clone");
+    auto dst = std::make_unique<GpuTensorHandle>();
+    BROTENSOR_API_TRY
+        dst->tensor = src->tensor.clone();
+        dst->shape = src->shape;
+    BROTENSOR_API_CATCH("clone")
+    return g_gpuTensorClass.createInstance(std::move(dst));
+}
+
+Value gpuTensorUpload(Value self, std::span<const Value> args) {
+    if (args.empty() || ev::isUndefined(arg(args, 0)) || ev::isNull(arg(args, 0))) {
+        ev::throwTypeError("bro.tensor.GpuTensor.prototype.upload: src is required");
+    }
+    ev::Persistent selfP(self);
+    auto* h = unwrapGpuTensor(selfP.get(), "upload");
+    ev::TypedArrayInfo ta = ev::typedArrayInfo(arg(args, 0));
+    int r = 0, c = 0;
+    if (ta.data && ta.elementKind == ev::elements::Float32) {
+        computeUploadShape("upload", h->tensor, ta.elementCount, r, c);
+        const float* ptr = reinterpret_cast<const float*>(ta.data);
+        BROTENSOR_API_TRY
+            h->tensor = brotensor::Tensor::from_host_on(brotensor::default_device(), ptr, r, c);
+        BROTENSOR_API_CATCH("upload")
+        return ev::undefined();
+    }
+    std::vector<float> buf;
+    readHostElements<float>(arg(args, 0), ev::elements::Float32, "upload", buf,
+                            [](double d) { return static_cast<float>(d); });
+    h = unwrapGpuTensor(selfP.get(), "upload");
+    computeUploadShape("upload", h->tensor, buf.size(), r, c);
+    BROTENSOR_API_TRY
+        h->tensor = brotensor::Tensor::from_host_on(brotensor::default_device(), buf.data(), r, c);
     BROTENSOR_API_CATCH("upload")
+    return ev::undefined();
 }
 
-void bro_tensor_GpuTensor_download(void* self, bronze_native_buffer* out) {
-    if (!out) return;
-    auto* t = toTensor(self);
-    if (!t || t->empty()) {
-        if (!t) setError("download: not a GpuTensor");
-        out->data = nullptr;
-        out->length = 0;
-        out->release = nullptr;
-        out->ctx = nullptr;
-        return;
-    }
-    if (t->dtype == brotensor::Dtype::FP32) {
-        tl_download_f32.resize(static_cast<size_t>(t->size()));
-        t->copy_to_host(tl_download_f32.data());
-        out->data = tl_download_f32.data();
-        out->length = static_cast<uint32_t>(tl_download_f32.size());
-    } else {
-        // Convert on the host: the scratch tensor must live on the CPU too,
-        // or cast() sees a mixed-device pair (Tensor::empty follows the
-        // default device, CUDA once the backend is up).
-        try {
-            auto host_t = t->to(brotensor::Device::CPU);
-            brotensor::Tensor fp32_t = brotensor::Tensor::empty_on(brotensor::Device::CPU, t->rows, t->cols, brotensor::Dtype::FP32);
-            brotensor::cast(host_t, fp32_t, brotensor::Dtype::FP32);
-            tl_download_f32.resize(static_cast<size_t>(fp32_t.size()));
-            fp32_t.copy_to_host(tl_download_f32.data());
-        } catch (const std::exception& e) {
-            tl_download_f32.clear();
-            setError(std::string("download: ") + e.what());
-        }
-        out->data = tl_download_f32.data();
-        out->length = static_cast<uint32_t>(tl_download_f32.size());
-    }
-    out->release = nullptr;
-    out->ctx = nullptr;
-}
-
-void bro_tensor_GpuTensor_uploadFp16(void* self, const uint16_t* data, uint32_t data_len) {
-    auto* t = toTensor(self);
-    if (!t || !data) {
-        if (!t) setError("uploadFp16: not a GpuTensor");
-        return;
-    }
-    int r = 0, c = 0;
-    if (!uploadShape("uploadFp16", t, data_len, r, c)) return;
+void copyTensorToF32(const brotensor::Tensor& t, float* dst, const char* label) {
     BROTENSOR_API_TRY
-        *t = brotensor::Tensor::from_host_fp16_on(brotensor::default_device(), data, r, c);
-    BROTENSOR_API_CATCH("uploadFp16")
-}
-
-void bro_tensor_GpuTensor_downloadFp16(void* self, bronze_native_buffer* out) {
-    if (!out) return;
-    auto* t = toTensor(self);
-    if (!t || t->empty()) {
-        if (!t) setError("downloadFp16: not a GpuTensor");
-        out->data = nullptr;
-        out->length = 0;
-        out->release = nullptr;
-        out->ctx = nullptr;
-        return;
-    }
-    if (t->dtype == brotensor::Dtype::FP16) {
-        tl_download_u16.resize(static_cast<size_t>(t->size()));
-        t->copy_to_host_fp16(tl_download_u16.data());
-        out->data = tl_download_u16.data();
-        out->length = static_cast<uint32_t>(tl_download_u16.size());
-    } else {
-        try {
-            auto host_t = t->to(brotensor::Device::CPU);
-            brotensor::Tensor fp16_t = brotensor::Tensor::empty_on(brotensor::Device::CPU, t->rows, t->cols, brotensor::Dtype::FP16);
-            brotensor::cast(host_t, fp16_t, brotensor::Dtype::FP16);
-            tl_download_u16.resize(static_cast<size_t>(fp16_t.size()));
-            fp16_t.copy_to_host_fp16(tl_download_u16.data());
-        } catch (const std::exception& e) {
-            tl_download_u16.clear();
-            setError(std::string("downloadFp16: ") + e.what());
-        }
-        out->data = tl_download_u16.data();
-        out->length = static_cast<uint32_t>(tl_download_u16.size());
-    }
-    out->release = nullptr;
-    out->ctx = nullptr;
-}
-
-void bro_tensor_GpuTensor_uploadInt8(void* self, const int8_t* data, uint32_t data_len) {
-    auto* t = toTensor(self);
-    if (!t || !data) {
-        if (!t) setError("uploadInt8: not a GpuTensor");
-        return;
-    }
-    int r = 0, c = 0;
-    if (!uploadShape("uploadInt8", t, data_len, r, c)) return;
-    BROTENSOR_API_TRY
-        *t = brotensor::Tensor::from_host_int8_on(brotensor::default_device(), data, r, c);
-    BROTENSOR_API_CATCH("uploadInt8")
-}
-
-void bro_tensor_GpuTensor_downloadInt8(void* self, bronze_native_buffer* out) {
-    if (!out) return;
-    auto* t = toTensor(self);
-    if (!t || t->empty()) {
-        if (!t) setError("downloadInt8: not a GpuTensor");
-        out->data = nullptr;
-        out->length = 0;
-        out->release = nullptr;
-        out->ctx = nullptr;
-        return;
-    }
-    try {
-        auto host_t = t->to(brotensor::Device::CPU);
-        tl_download_i8.resize(host_t.bytes());
-        std::memcpy(tl_download_i8.data(), host_t.host_raw(), host_t.bytes());
-    } catch (const std::exception& e) {
-        tl_download_i8.clear();
-        setError(std::string("downloadInt8: ") + e.what());
-    }
-    out->data = tl_download_i8.data();
-    out->length = static_cast<uint32_t>(tl_download_i8.size());
-    out->release = nullptr;
-    out->ctx = nullptr;
-}
-
-bool bro_tensor_GpuTensor_downloadInto(void* self, float* dst, uint32_t dst_len) {
-    auto* t = toTensor(self);
-    if (!t || !dst) {
-        setError("download(dst): not a GpuTensor");
-        return false;
-    }
-    if (t->empty()) return true;
-    const auto n = static_cast<size_t>(t->size());
-    if (dst_len < n) {
-        setError("download(dst): dst holds " + std::to_string(dst_len) + " elements, tensor has " + std::to_string(n));
-        return false;
-    }
-    BROTENSOR_API_TRY
-        if (t->dtype == brotensor::Dtype::FP32) {
-            t->copy_to_host(dst);
+        if (t.dtype == brotensor::Dtype::FP32) {
+            t.copy_to_host(dst);
         } else {
-            auto host_t = t->to(brotensor::Device::CPU);
-            brotensor::Tensor fp32_t = brotensor::Tensor::empty_on(brotensor::Device::CPU, t->rows, t->cols, brotensor::Dtype::FP32);
+            auto host_t = t.to(brotensor::Device::CPU);
+            brotensor::Tensor fp32_t = brotensor::Tensor::empty_on(
+                brotensor::Device::CPU, t.rows, t.cols, brotensor::Dtype::FP32);
             brotensor::cast(host_t, fp32_t, brotensor::Dtype::FP32);
             fp32_t.copy_to_host(dst);
         }
-        return true;
-    BROTENSOR_API_CATCH("download(dst)")
-    return false;
+    BROTENSOR_API_CATCH(label)
 }
 
-const char* bro_tensor_takeError(void) {
-    // The slot keeps the string alive until the next failure; the runtime
-    // copies a `str` return into a JS string before anything else runs.
-    static thread_local std::string taken;
-    taken.swap(lastErrorSlot());
-    lastErrorSlot().clear();
-    return taken.c_str();
+Value gpuTensorDownload(Value self, std::span<const Value> args) {
+    auto* h = unwrapGpuTensor(self, "download");
+    const size_t n = static_cast<size_t>(h->tensor.size());
+    if (!args.empty() && !ev::isUndefined(arg(args, 0)) && !ev::isNull(arg(args, 0))) {
+        ev::Persistent dstP(arg(args, 0));
+        ev::TypedArrayInfo ta = ev::typedArrayInfo(dstP.get());
+        if (!ta.data || ta.elementKind != ev::elements::Float32) {
+            ev::throwTypeError("download(dst): dst must be a Float32Array (or omitted)");
+        }
+        if (ta.elementCount < n) {
+            ev::throwRangeError("download(dst): dst holds " + std::to_string(ta.elementCount) +
+                                " elements, tensor has " + std::to_string(n));
+        }
+        if (!h->tensor.empty()) {
+            tl_download_f32.resize(n);
+            copyTensorToF32(h->tensor, tl_download_f32.data(), "download(dst)");
+            ev::TypedArrayInfo dstInfo = ev::typedArrayInfo(dstP.get());
+            std::memcpy(dstInfo.data, tl_download_f32.data(), n * sizeof(float));
+        }
+        return dstP.get();
+    }
+    if (h->tensor.empty()) {
+        return ev::createTypedArray(ev::elements::Float32, 0);
+    }
+    tl_download_f32.resize(n);
+    copyTensorToF32(h->tensor, tl_download_f32.data(), "download");
+    Value out = ev::createTypedArray(ev::elements::Float32, static_cast<uint32_t>(n));
+    ev::fillTypedArray(out, std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(tl_download_f32.data()), n * sizeof(float)));
+    return out;
 }
 
-bool bro_tensor_available_get(void) {
+Value gpuTensorUploadFp16(Value self, std::span<const Value> args) {
+    if (args.empty() || ev::isUndefined(arg(args, 0)) || ev::isNull(arg(args, 0))) {
+        ev::throwTypeError("bro.tensor.GpuTensor.prototype.uploadFp16: data is required");
+    }
+    ev::Persistent selfP(self);
+    auto* h = unwrapGpuTensor(selfP.get(), "uploadFp16");
+    ev::TypedArrayInfo ta = ev::typedArrayInfo(arg(args, 0));
+    int r = 0, c = 0;
+    if (ta.data && ta.elementKind == ev::elements::Uint16) {
+        computeUploadShape("uploadFp16", h->tensor, ta.elementCount, r, c);
+        const uint16_t* ptr = reinterpret_cast<const uint16_t*>(ta.data);
+        BROTENSOR_API_TRY
+            h->tensor = brotensor::Tensor::from_host_fp16_on(brotensor::default_device(), ptr, r, c);
+        BROTENSOR_API_CATCH("uploadFp16")
+        return ev::undefined();
+    }
+    std::vector<uint16_t> buf;
+    readHostElements<uint16_t>(arg(args, 0), ev::elements::Uint16, "uploadFp16", buf,
+                               [](double d) { return std::isfinite(d) ? static_cast<uint16_t>(static_cast<int64_t>(d)) : uint16_t{0}; });
+    h = unwrapGpuTensor(selfP.get(), "uploadFp16");
+    computeUploadShape("uploadFp16", h->tensor, buf.size(), r, c);
+    BROTENSOR_API_TRY
+        h->tensor = brotensor::Tensor::from_host_fp16_on(brotensor::default_device(), buf.data(), r, c);
+    BROTENSOR_API_CATCH("uploadFp16")
+    return ev::undefined();
+}
+
+Value gpuTensorDownloadFp16(Value self, std::span<const Value>) {
+    auto* h = unwrapGpuTensor(self, "downloadFp16");
+    if (h->tensor.empty()) {
+        return ev::createTypedArray(ev::elements::Uint16, 0);
+    }
+    const size_t n = static_cast<size_t>(h->tensor.size());
+    tl_download_u16.resize(n);
+    BROTENSOR_API_TRY
+        if (h->tensor.dtype == brotensor::Dtype::FP16) {
+            h->tensor.copy_to_host_fp16(tl_download_u16.data());
+        } else {
+            auto host_t = h->tensor.to(brotensor::Device::CPU);
+            brotensor::Tensor fp16_t = brotensor::Tensor::empty_on(
+                brotensor::Device::CPU, h->tensor.rows, h->tensor.cols, brotensor::Dtype::FP16);
+            brotensor::cast(host_t, fp16_t, brotensor::Dtype::FP16);
+            fp16_t.copy_to_host_fp16(tl_download_u16.data());
+        }
+    BROTENSOR_API_CATCH("downloadFp16")
+    Value out = ev::createTypedArray(ev::elements::Uint16, static_cast<uint32_t>(n));
+    ev::fillTypedArray(out, std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(tl_download_u16.data()), n * sizeof(uint16_t)));
+    return out;
+}
+
+Value gpuTensorUploadInt8(Value self, std::span<const Value> args) {
+    if (args.empty() || ev::isUndefined(arg(args, 0)) || ev::isNull(arg(args, 0))) {
+        ev::throwTypeError("bro.tensor.GpuTensor.prototype.uploadInt8: data is required");
+    }
+    ev::Persistent selfP(self);
+    auto* h = unwrapGpuTensor(selfP.get(), "uploadInt8");
+    ev::TypedArrayInfo ta = ev::typedArrayInfo(arg(args, 0));
+    int r = 0, c = 0;
+    if (ta.data && ta.elementKind == ev::elements::Int8) {
+        computeUploadShape("uploadInt8", h->tensor, ta.elementCount, r, c);
+        const int8_t* ptr = reinterpret_cast<const int8_t*>(ta.data);
+        BROTENSOR_API_TRY
+            h->tensor = brotensor::Tensor::from_host_int8_on(brotensor::default_device(), ptr, r, c);
+        BROTENSOR_API_CATCH("uploadInt8")
+        return ev::undefined();
+    }
+    std::vector<int8_t> buf;
+    readHostElements<int8_t>(arg(args, 0), ev::elements::Int8, "uploadInt8", buf,
+                             [](double d) { return std::isfinite(d) ? static_cast<int8_t>(static_cast<int64_t>(d)) : int8_t{0}; });
+    h = unwrapGpuTensor(selfP.get(), "uploadInt8");
+    computeUploadShape("uploadInt8", h->tensor, buf.size(), r, c);
+    BROTENSOR_API_TRY
+        h->tensor = brotensor::Tensor::from_host_int8_on(brotensor::default_device(), buf.data(), r, c);
+    BROTENSOR_API_CATCH("uploadInt8")
+    return ev::undefined();
+}
+
+Value gpuTensorDownloadInt8(Value self, std::span<const Value>) {
+    auto* h = unwrapGpuTensor(self, "downloadInt8");
+    if (h->tensor.empty()) {
+        return ev::createTypedArray(ev::elements::Int8, 0);
+    }
+    BROTENSOR_API_TRY
+        auto host_t = h->tensor.to(brotensor::Device::CPU);
+        tl_download_i8.resize(host_t.bytes());
+        std::memcpy(tl_download_i8.data(), host_t.host_raw(), host_t.bytes());
+    BROTENSOR_API_CATCH("downloadInt8")
+    const size_t n = tl_download_i8.size();
+    Value out = ev::createTypedArray(ev::elements::Int8, static_cast<uint32_t>(n));
+    ev::fillTypedArray(out, std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(tl_download_i8.data()), n));
+    return out;
+}
+
+// ---- namespace functions / properties --------------------------------------
+
+bool tensorAvailable() {
     return true;
 }
 
-// bro.tensor.backend is a lowercase identifier ("cuda" | "metal" | ...), and
-// everything written against bro.tensor compares against one:
-// js/tensor.js falls back to "cpu", the docs spell the values lowercase and
-// every caller gates with `backend === "cpu"` / `!== "cpu"`. device_name()
-// answers a display name ("CPU", "CUDA", "Metal", "CUDA:1"), so lower-case it
-// here rather than hand JS a string no gate can match.
-const char* bro_tensor_backend_get(void) {
-    static thread_local std::string name;
-    name = brotensor::device_name(brotensor::default_device());
+std::string tensorBackend() {
+    std::string name = brotensor::device_name(brotensor::default_device());
     for (char& c : name) {
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
     }
-    return name.c_str();
+    return name;
 }
 
-void bro_tensor_init(void) {
+void tensorInit() {
     BROTENSOR_API_TRY
         brotensor::init();
     BROTENSOR_API_CATCH("init")
 }
 
-void bro_tensor_sync(void) {
+void tensorSync() {
     BROTENSOR_API_TRY
         brotensor::sync_all();
     BROTENSOR_API_CATCH("sync")
 }
 
-} // extern "C"
+Value tensorCreateTensor(Value, std::span<const Value> args) {
+    if (args.empty() || ev::isUndefined(arg(args, 0))) {
+        ev::throwRangeError("createTensor: invalid dims");
+    }
+    double rD = ev::toDouble(arg(args, 0));
+    if (!std::isfinite(rD) || rD < 0.0 || rD > static_cast<double>(INT32_MAX)) {
+        ev::throwRangeError("createTensor: invalid dims");
+    }
+    int32_t rows = static_cast<int32_t>(static_cast<int64_t>(rD));
+    int32_t cols = 1;
+    if (args.size() >= 2 && !ev::isUndefined(arg(args, 1))) {
+        double cD = ev::toDouble(arg(args, 1));
+        if (!std::isfinite(cD) || cD < 0.0 || cD > static_cast<double>(INT32_MAX)) {
+            ev::throwRangeError("createTensor: invalid dims");
+        }
+        cols = static_cast<int32_t>(static_cast<int64_t>(cD));
+    }
+    brotensor::Dtype dt = (args.size() >= 3)
+        ? parseDtypeValue(arg(args, 2), brotensor::Dtype::FP32, "createTensor")
+        : brotensor::Dtype::FP32;
+    if (static_cast<int64_t>(rows) * cols > INT32_MAX) {
+        ev::throwRangeError("createTensor: rows*cols exceeds 2^31-1 elements");
+    }
+    auto h = std::make_unique<GpuTensorHandle>();
+    if (rows > 0 && cols > 0) {
+        BROTENSOR_API_TRY
+            h->tensor = brotensor::Tensor::zeros_on(brotensor::default_device(), rows, cols, dt);
+        BROTENSOR_API_CATCH("createTensor")
+    }
+    return g_gpuTensorClass.createInstance(std::move(h));
+}
+
+} // namespace
+
+void installTensorCore(bronze::Value ns) {
+    ev::Persistent nsP(ns);
+
+    ev::bindClass<GpuTensorHandle>(true)
+        .rawCtor(0, [](Value, std::span<const Value>) -> Value {
+            return ev::throwTypeError(
+                "bro.tensor.GpuTensor is not constructible: instances come from the natives that return one");
+        })
+        .rawProp("rows", &gpuTensorRowsGet)
+        .rawProp("cols", &gpuTensorColsGet)
+        .rawProp("size", &gpuTensorSizeGet)
+        .rawProp("bytes", &gpuTensorBytesGet)
+        .rawProp("shape", &gpuTensorShapeGet, &gpuTensorShapeSet)
+        .rawMethod("zero", 0, &gpuTensorZero)
+        .rawMethod("resize", 2, &gpuTensorResize)
+        .rawMethod("dtype", 0, &gpuTensorDtype)
+        .rawMethod("clone", 0, &gpuTensorClone)
+        .rawMethod("upload", 1, &gpuTensorUpload)
+        .rawMethod("download", 0, &gpuTensorDownload)
+        .rawMethod("uploadFp16", 1, &gpuTensorUploadFp16)
+        .rawMethod("downloadFp16", 0, &gpuTensorDownloadFp16)
+        .rawMethod("uploadInt8", 1, &gpuTensorUploadInt8)
+        .rawMethod("downloadInt8", 0, &gpuTensorDownloadInt8)
+        .install();
+
+    ev::ObjectBuilder dtypes;
+    dtypes.set("fp32", static_cast<int32_t>(brotensor::Dtype::FP32));
+    dtypes.set("fp16", static_cast<int32_t>(brotensor::Dtype::FP16));
+    dtypes.set("int8", static_cast<int32_t>(brotensor::Dtype::INT8));
+    dtypes.set("int32", static_cast<int32_t>(brotensor::Dtype::INT32));
+    dtypes.set("bf16", static_cast<int32_t>(brotensor::Dtype::BF16));
+    dtypes.set("f64", static_cast<int32_t>(brotensor::Dtype::F64));
+    dtypes.set("fp8_e4m3", static_cast<int32_t>(brotensor::Dtype::FP8_E4M3));
+
+    {
+        ev::ObjectBuilder nsB(nsP.get());
+        nsB.set("GpuTensor", g_gpuTensorClass.constructor());
+        nsB.set("dtype", dtypes.build());
+    }
+
+    ev::bindNamespace(nsP.get(), "bro.tensor")
+        .prop<&tensorAvailable>("available")
+        .prop<&tensorBackend>("backend")
+        .fn<&tensorInit>("init")
+        .fn<&tensorSync>("sync")
+        .rawFn("createTensor", 1, &tensorCreateTensor);
+}
+
+} // namespace brotensor::api

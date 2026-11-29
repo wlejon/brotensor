@@ -1,316 +1,233 @@
-// bro.tensor.openSafetensors / saveSafetensors and the SafetensorsFile
-// handle:
-//
-//   openSafetensors(path) -> handle        (mmap; header only, no payload read)
-//     handle.count / names() / header() / get(name, rows?, cols?, dtype?) / close()
-//   saveSafetensors(path, { name: GpuTensor, ... })
-//
-// The handle owns the mmap'd brotensor::safetensors::File; `file` is null
-// after close(), and the class destructor unmaps on GC. names()/header() are
-// assembled in js/tensor.js from the per-index natives here (nameAt /
-// dtypeAt / shapeAt / nbytesAt): a native returns scalars, typed arrays or
-// handles, never a JS object. Paths go through api.h's path resolver, then
-// the host's access gate (gatedPath; api.h, "Access").
-
-#include "native_tensor_decl.h"
 #include "api_internal.h"
-#include "embed/embed_access.h"
 
 #include <brotensor/safetensors.h>
 
-#include <cstring>
-#include <filesystem>
+#include <cmath>
+#include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
+namespace brotensor::api {
+
+namespace {
+
 namespace stns = brotensor::safetensors;
 namespace ev = bronze::embed;
-using namespace brotensor::api;
 using Value = bronze::Value;
 
-namespace {
-
-// The gate's last refusal on this thread, for bro_tensor_takeAccessError.
-struct AccessRefusal {
-    std::string message;  // empty: nothing refused
-    std::string path;
-};
-AccessRefusal& accessRefusalSlot() {
-    static thread_local AccessRefusal slot;
-    return slot;
-}
-
-} // namespace
-
-bool brotensor::api::gatedPath(const char* path, bool write, std::string& resolved) {
-    resolved = resolvePath(path ? path : "");
-    if (!ev::accessGateActive()) return true;
-    namespace fs = std::filesystem;
-    fs::path p(std::u8string(resolved.begin(), resolved.end()));
-    std::error_code ec;
-    fs::path abs = fs::absolute(p, ec);
-    if (ec) abs = p;
-    const std::u8string u8 = abs.lexically_normal().u8string();
-    std::string subject(u8.begin(), u8.end());
-    std::string refused = ev::checkAccess(write ? ev::AccessKind::Write : ev::AccessKind::Read, subject);
-    if (refused.empty()) return true;
-    accessRefusalSlot() = {std::move(refused), std::move(subject)};
-    return false;
-}
-
-namespace {
-
-struct SafetensorsFileHandle {
-    std::unique_ptr<stns::File> file;
-
-    SafetensorsFileHandle() { registerBrand(this, HandleBrand::SafetensorsFile); }
-    ~SafetensorsFileHandle() { unregisterBrand(this); }
-    SafetensorsFileHandle(const SafetensorsFileHandle&) = delete;
-    SafetensorsFileHandle& operator=(const SafetensorsFileHandle&) = delete;
-};
-
-SafetensorsFileHandle* asFile(void* self) {
-    if (!self || !hasBrand(self, HandleBrand::SafetensorsFile)) return nullptr;
-    return static_cast<SafetensorsFileHandle*>(self);
-}
-
-// The view at index i of an open file, or nullptr (with the error set).
-const stns::TensorView* viewAt(void* self, int32_t i, const char* label) {
-    auto* h = asFile(self);
-    if (!h || !h->file) {
-        setError(std::string(label) + "() on a closed safetensors file");
-        return nullptr;
-    }
-    const auto& tensors = h->file->tensors();
-    if (i < 0 || static_cast<size_t>(i) >= tensors.size()) {
-        setError(std::string(label) + ": index out of range");
-        return nullptr;
-    }
-    return &tensors[static_cast<size_t>(i)];
-}
-
-thread_local std::vector<double> tl_shape;
-
-} // namespace
-
-extern "C" {
-
-void* bro_tensor_SafetensorsFile_ctor(void) {
-    return new SafetensorsFileHandle();
-}
-
-void bro_tensor_SafetensorsFile_dtor(void* self) {
-    delete asFile(self);
-}
-
-uint64_t bro_tensor_takeAccessError(void) {
-    AccessRefusal r = std::move(accessRefusalSlot());
-    accessRefusalSlot() = {};
-    if (r.message.empty()) return ev::toBits(ev::null());
-    return ev::toBits(ev::newAccessError(r.message, "EACCES", r.path));
-}
-
-void* bro_tensor_openSafetensors(const char* path) {
-    std::string resolved;
-    if (!gatedPath(path, false, resolved)) return nullptr;
-    auto* h = new SafetensorsFileHandle();
-    try {
-        h->file = std::make_unique<stns::File>(stns::File::open(resolved));
-    } catch (const std::exception& e) {
-        delete h;
-        setError(std::string("openSafetensors: ") + e.what());
-        return nullptr;
+SafetensorsHandle* unwrapSafetensors(Value self, const char* label) {
+    auto* h = static_cast<SafetensorsHandle*>(g_safetensorsClass.unwrap(self));
+    if (!h) {
+        ev::throwTypeError(std::string(label) + ": Illegal invocation on SafetensorsFile");
     }
     return h;
 }
 
-bool bro_tensor_SafetensorsFile_isOpen(void* self) {
-    auto* h = asFile(self);
-    return h && h->file != nullptr;
-}
-
-int32_t bro_tensor_SafetensorsFile_count_get(void* self) {
-    auto* h = asFile(self);
-    return (h && h->file) ? static_cast<int32_t>(h->file->size()) : 0;
-}
-
-const char* bro_tensor_SafetensorsFile_nameAt(void* self, int32_t i) {
-    const auto* tv = viewAt(self, i, "names");
-    return tv ? tv->name.c_str() : "";
-}
-
-const char* bro_tensor_SafetensorsFile_dtypeAt(void* self, int32_t i) {
-    const auto* tv = viewAt(self, i, "header");
-    return tv ? stns::dtype_name(tv->dtype) : "";
-}
-
-void bro_tensor_SafetensorsFile_shapeAt(void* self, int32_t i, bronze_native_buffer* out) {
-    if (!out) return;
-    out->data = nullptr;
-    out->length = 0;
-    out->release = nullptr;
-    out->ctx = nullptr;
-    const auto* tv = viewAt(self, i, "header");
-    if (!tv) return;
-    tl_shape.clear();
-    tl_shape.reserve(tv->shape.size());
-    for (int64_t d : tv->shape) tl_shape.push_back(static_cast<double>(d));
-    out->data = tl_shape.data();
-    out->length = static_cast<uint32_t>(tl_shape.size());
-}
-
-double bro_tensor_SafetensorsFile_nbytesAt(void* self, int32_t i) {
-    const auto* tv = viewAt(self, i, "header");
-    return tv ? static_cast<double>(tv->nbytes) : 0.0;
-}
-
-// get(name, rows, cols, mode): the shape is an explicit (rows, cols) pair
-// when both are numbers, else (shape[0], numel/shape[0]);
-// mode "compute" -> upload_compute, "fp16" -> upload_fp16, anything else ->
-// upload (the file's own dtype).
-void* bro_tensor_SafetensorsFile_get(void* self, const char* name, int32_t rows, int32_t cols, const char* mode) {
-    auto* h = asFile(self);
-    if (!h || !h->file) {
-        setError("get() on a closed safetensors file");
-        return nullptr;
+std::vector<std::string> objectKeys(Value obj) {
+    ev::Persistent o(obj);
+    ev::GlobalValue g = ev::globalValue("Object");
+    if (!g.found || !ev::isObject(g.value)) {
+        ev::throwError("Object is missing from this realm");
     }
-    const std::string key(name ? name : "");
+    ev::Persistent objCtor(g.value);
+    ev::Persistent keysFn(ev::getProperty(objCtor.get(), "keys"));
+    const Value a[1] = {o.get()};
+    ev::CallResult r = ev::call(keysFn.get(), objCtor.get(), std::span<const Value>(a, 1));
+    if (r.thrown) ev::throwValue(r.value);
+    ev::Persistent keysArr(r.value);
+    Value lenV = ev::getProperty(keysArr.get(), "length");
+    uint32_t n = ev::isNumber(lenV) ? static_cast<uint32_t>(ev::toDouble(lenV)) : 0u;
+    std::vector<std::string> out;
+    out.reserve(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        out.push_back(ev::toUtf8(ev::getElement(keysArr.get(), i)));
+    }
+    return out;
+}
+
+// ---- SafetensorsFile methods / accessors -----------------------------------
+
+Value stCountGet(Value self, std::span<const Value>) {
+    auto* h = unwrapSafetensors(self, "count");
+    return ev::fromDouble(h->file ? static_cast<double>(h->file->size()) : 0.0);
+}
+
+Value stNames(Value self, std::span<const Value>) {
+    auto* h = unwrapSafetensors(self, "names");
+    if (!h->file) {
+        ev::throwError("names() on a closed safetensors file");
+    }
+    ev::ArrayBuilder arr;
+    for (const auto& tv : h->file->tensors()) {
+        arr.push(tv.name);
+    }
+    return arr.build();
+}
+
+Value stHeader(Value self, std::span<const Value>) {
+    auto* h = unwrapSafetensors(self, "header");
+    if (!h->file) {
+        ev::throwError("header() on a closed safetensors file");
+    }
+    ev::ObjectBuilder out;
+    for (const auto& tv : h->file->tensors()) {
+        ev::ArrayBuilder shapeArr;
+        for (int64_t d : tv.shape) {
+            shapeArr.push(static_cast<double>(d));
+        }
+        ev::ObjectBuilder entry;
+        entry.set("dtype", stns::dtype_name(tv.dtype));
+        entry.set("shape", shapeArr.build());
+        entry.set("nbytes", static_cast<double>(tv.nbytes));
+        out.set(tv.name, entry.build());
+    }
+    return out.build();
+}
+
+Value stGet(Value self, std::span<const Value> args) {
+    auto* h = unwrapSafetensors(self, "get");
+    if (!h->file) {
+        ev::throwError("get() on a closed safetensors file");
+    }
+    if (args.empty() || !ev::isString(arg(args, 0))) {
+        ev::throwTypeError("get(name, rows?, cols?, dtype?)");
+    }
+    const std::string key = ev::toUtf8(arg(args, 0));
+    std::string mode = "native";
+    for (size_t i = 1; i < args.size() && i <= 3; ++i) {
+        if (ev::isString(arg(args, i))) mode = ev::toUtf8(arg(args, i));
+    }
+    int32_t rows = 0, cols = 0;
+    if (args.size() >= 3 && ev::isNumber(arg(args, 1)) && ev::isNumber(arg(args, 2))) {
+        double rd = ev::toDouble(arg(args, 1));
+        double cd = ev::toDouble(arg(args, 2));
+        rows = std::isfinite(rd) ? static_cast<int32_t>(static_cast<int64_t>(rd)) : 0;
+        cols = std::isfinite(cd) ? static_cast<int32_t>(static_cast<int64_t>(cd)) : 0;
+    }
+
     const stns::TensorView* tv = h->file->find(key);
     if (!tv) {
-        setError("get: no tensor named '" + key + "'");
-        return nullptr;
+        ev::throwRangeError("get: no tensor named '" + key + "'");
     }
+
     int r = rows;
     int c = cols;
-    if (r <= 0 || c <= 0) {
-        try {
+    std::string errMsg;
+    auto gt = std::make_unique<GpuTensorHandle>();
+    gt->shape = (rows <= 0 || cols <= 0) ? tv->shape : std::vector<int64_t>{rows, cols};
+
+    try {
+        if (r <= 0 || c <= 0) {
             const int64_t numel = tv->numel();
             r = tv->shape.empty() ? 1 : static_cast<int>(tv->shape[0]);
             c = r > 0 ? static_cast<int>(numel / r) : 0;
-        } catch (const std::exception& e) {
-            setError(std::string("get: ") + e.what());
-            return nullptr;
         }
-    }
-    auto* gt = new GpuTensorHandle();
-    gt->shape = (rows <= 0 || cols <= 0) ? tv->shape : std::vector<int64_t>{rows, cols};
-    try {
-        if (mode && std::strcmp(mode, "compute") == 0) {
+        if (mode == "compute") {
             stns::upload_compute(*tv, r, c, gt->tensor);
-        } else if (mode && std::strcmp(mode, "fp16") == 0) {
+        } else if (mode == "fp16") {
             stns::upload_fp16(*tv, r, c, gt->tensor);
         } else {
             stns::upload(*tv, r, c, gt->tensor);
         }
     } catch (const std::exception& e) {
-        delete gt;
-        setError(std::string("get: ") + e.what());
-        return nullptr;
+        errMsg = std::string("get: ") + e.what();
     }
-    return gt;
+    if (!errMsg.empty()) {
+        ev::throwTypeError(errMsg);
+    }
+    return g_gpuTensorClass.createInstance(std::move(gt));
 }
 
-void bro_tensor_SafetensorsFile_close(void* self) {
-    auto* h = asFile(self);
-    if (!h) {
-        setError("close() on a non-SafetensorsFile receiver");
-        return;
-    }
+Value stClose(Value self, std::span<const Value>) {
+    auto* h = unwrapSafetensors(self, "close");
     h->file.reset();
+    return ev::undefined();
 }
 
-bool bro_tensor_saveSafetensors(const char* path, uint64_t names_bits, uint64_t tensors_bits) {
-    // Asked first: nothing downloaded or written for a refused path. The
-    // args are raw bits, so they are rooted before the gate can allocate.
-    ev::Persistent names(bronze::Value{names_bits});
-    ev::Persistent tensors(bronze::Value{tensors_bits});
-    std::string resolved;
-    if (!gatedPath(path, true, resolved)) return false;
-    if (!ev::isObject(names.get()) || !ev::isObject(tensors.get())) {
-        setError("saveSafetensors(path, {name: tensor, ...})");
-        return false;
+// ---- namespace functions ---------------------------------------------------
+
+Value stOpenSafetensors(Value, std::span<const Value> args) {
+    if (args.empty() || !ev::isString(arg(args, 0))) {
+        ev::throwTypeError("openSafetensors(path) — expected a string path");
     }
-    Value lenV = ev::getProperty(names.get(), "length");
-    const double lenD = ev::isNumber(lenV) ? ev::toDouble(lenV) : 0.0;
-    const auto n = (std::isfinite(lenD) && lenD > 0.0)
-        ? static_cast<uint32_t>(std::min(lenD, 4294967295.0))
-        : 0u;
+    std::string pathStr = ev::toUtf8(arg(args, 0));
+    std::string resolved = gatedPath(pathStr.c_str(), false);
+
+    auto h = std::make_unique<SafetensorsHandle>();
+    std::string errMsg;
+    try {
+        h->file = std::make_unique<stns::File>(stns::File::open(resolved));
+    } catch (const std::exception& e) {
+        errMsg = std::string("openSafetensors: ") + e.what();
+    }
+    if (!errMsg.empty()) {
+        ev::throwTypeError(errMsg);
+    }
+    return g_safetensorsClass.createInstance(std::move(h));
+}
+
+Value stSaveSafetensors(Value, std::span<const Value> args) {
+    if (args.size() < 2 || !ev::isString(arg(args, 0)) || !ev::isObject(arg(args, 1))) {
+        ev::throwTypeError("saveSafetensors(path, {name: tensor, ...})");
+    }
+    ev::Persistent tensorsObj(arg(args, 1));
+    std::string pathStr = ev::toUtf8(arg(args, 0));
+    std::vector<std::string> names = objectKeys(tensorsObj.get());
+
+    struct NamedHandle {
+        std::string key;
+        GpuTensorHandle* gh;
+    };
+    std::vector<NamedHandle> items;
+    items.reserve(names.size());
+    for (const std::string& key : names) {
+        Value tVal = ev::getProperty(tensorsObj.get(), key);
+        auto* gh = toHandle(tVal);
+        if (!gh) {
+            ev::throwTypeError("saveSafetensors: value for '" + key + "' is not a tensor");
+        }
+        items.push_back({key, gh});
+    }
+
+    std::string resolved = gatedPath(pathStr.c_str(), true);
 
     std::vector<stns::WriteEntry> entries;
-    // Backing host buffers, alive until write_file() returns; reserved so
-    // the inner vectors never reallocate out from under host_data.
     std::vector<std::vector<float>> f32store;
     std::vector<std::vector<uint16_t>> f16store;
-    entries.reserve(n);
-    f32store.reserve(n);
-    f16store.reserve(n);
+    entries.reserve(items.size());
+    f32store.reserve(items.size());
+    f16store.reserve(items.size());
 
+    std::string typeErr;
+    std::string ioErr;
     try {
         brotensor::sync_all();
-        for (uint32_t i = 0; i < n; ++i) {
-            const std::string key = ev::toUtf8(ev::getElement(names.get(), i));
-            Value tVal = ev::getElement(tensors.get(), i);
-            void* d = ev::handleData(tVal);
-            auto* gh = d ? toHandle(d) : nullptr;
-            auto* gt = gh ? &gh->tensor : nullptr;
-            if (!gt) {
-                setError("saveSafetensors: value for '" + key + "' is not a tensor");
-                return false;
-            }
+        for (const auto& item : items) {
+            const brotensor::Tensor* gt = &item.gh->tensor;
             stns::WriteEntry e;
-            e.name = key;
+            e.name = item.key;
 
-            // Preserve full n-dimensional tensor shape if present. The shape
-            // array is read across several allocating getProperty/getElement
-            // calls, so it lives in a Persistent: a raw Value is stale after
-            // the first of them.
             bool shapeSet = false;
-            ev::Persistent shapeProp(ev::getProperty(tVal, "shape"));
-            if (ev::isObject(shapeProp.get())) {
-                Value lenVal = ev::getProperty(shapeProp.get(), "length");
-                if (ev::isNumber(lenVal)) {
-                    const double slD = ev::toDouble(lenVal);
-                    uint32_t shapeLen = (std::isfinite(slD) && slD > 0.0)
-                        ? static_cast<uint32_t>(std::min(slD, 64.0))
-                        : 0u;
-                    if (shapeLen > 0) {
-                        std::vector<int64_t> customShape;
-                        customShape.reserve(shapeLen);
-                        int64_t numel = 1;
-                        for (uint32_t s = 0; s < shapeLen; ++s) {
-                            const double dimD = ev::toDouble(ev::getElement(shapeProp.get(), s));
-                            if (!std::isfinite(dimD) || dimD < 0.0 || dimD > 2147483647.0 || dimD != std::floor(dimD)) {
-                                numel = -1;
-                                break;
-                            }
-                            int64_t dim = static_cast<int64_t>(dimD);
-                            customShape.push_back(dim);
-                            // A negative dim can multiply back to rows*cols
-                            // ([-2, -3] for 6); never let it reach the header.
-                            numel = dim < 0 ? -1 : numel * dim;
-                            if (numel < 0) break;
-                        }
-                        if (numel == static_cast<int64_t>(gt->rows) * gt->cols) {
-                            e.shape = std::move(customShape);
-                            shapeSet = true;
-                        }
-                    }
-                }
-            }
-
-            if (!shapeSet && gh && !gh->shape.empty()) {
+            if (!item.gh->shape.empty()) {
                 int64_t numel = 1;
-                for (int64_t dim : gh->shape) numel *= dim;
+                for (int64_t dim : item.gh->shape) {
+                    if (dim < 0) {
+                        numel = -1;
+                        break;
+                    }
+                    numel *= dim;
+                }
                 if (numel == static_cast<int64_t>(gt->rows) * gt->cols) {
-                    e.shape = gh->shape;
+                    e.shape = item.gh->shape;
                     shapeSet = true;
                 }
             }
-
             if (!shapeSet) {
                 e.shape = {gt->rows, gt->cols};
             }
+
             brotensor::Tensor host = gt->to(brotensor::Device::CPU);
             if (host.dtype == brotensor::Dtype::FP32) {
                 f32store.push_back(host.to_host_vector());
@@ -323,17 +240,47 @@ bool bro_tensor_saveSafetensors(const char* path, uint64_t names_bits, uint64_t 
                 e.host_data = f16store.back().data();
                 e.bytes = f16store.back().size() * sizeof(uint16_t);
             } else {
-                setError("saveSafetensors: '" + key + "' has an unsupported dtype (FP32/FP16 only)");
-                return false;
+                typeErr = "saveSafetensors: '" + item.key + "' has an unsupported dtype (FP32/FP16 only)";
+                break;
             }
             entries.push_back(std::move(e));
         }
-        stns::write_file(resolved, entries);
+        if (typeErr.empty()) {
+            stns::write_file(resolved, entries);
+        }
     } catch (const std::exception& e) {
-        setError(std::string("saveSafetensors: ") + e.what());
-        return false;
+        ioErr = std::string("saveSafetensors: ") + e.what();
     }
-    return true;
+    if (!typeErr.empty()) ev::throwTypeError(typeErr);
+    if (!ioErr.empty()) ev::throwTypeError(ioErr);
+    return ev::undefined();
 }
 
-} // extern "C"
+} // namespace
+
+void installTensorSafetensors(bronze::Value ns) {
+    ev::Persistent nsP(ns);
+
+    ev::bindClass<SafetensorsHandle>(false)
+        .rawCtor(0, [](Value, std::span<const Value>) -> Value {
+            return ev::throwTypeError(
+                "bro.tensor.SafetensorsFile is not constructible: bro.tensor.openSafetensors returns one");
+        })
+        .rawProp("count", &stCountGet)
+        .rawMethod("names", 0, &stNames)
+        .rawMethod("header", 0, &stHeader)
+        .rawMethod("get", 1, &stGet)
+        .rawMethod("close", 0, &stClose)
+        .install();
+
+    {
+        ev::ObjectBuilder nsB(nsP.get());
+        nsB.set("SafetensorsFile", g_safetensorsClass.constructor());
+    }
+
+    ev::bindNamespace(nsP.get(), "bro.tensor")
+        .rawFn("openSafetensors", 1, &stOpenSafetensors)
+        .rawFn("saveSafetensors", 2, &stSaveSafetensors);
+}
+
+} // namespace brotensor::api

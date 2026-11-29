@@ -1,221 +1,267 @@
-// native_tensor_batched.cpp — bodies for the "batched" group, each calling
-// the matching op under include/brotensor/ops/.
-//
-// A native is called straight from
-// generated code, so nothing may unwind out of one: every body that reaches
-// into brotensor is wrapped in BROTENSOR_API_TRY / BROTENSOR_API_CATCH, which
-// records the message for js/tensor_batched.js to throw after the call.
+// native_tensor_batched.cpp — the "batched" group of bro.tensor, each op
+// bound directly onto `bro.tensor` via bronze::embed and delegating to
+// include/brotensor/ops/.
 
-#include "native_tensor_batched_decl.h"
 #include "api_internal.h"
-#include "native_register.h"
 #include "native_tensor_extra_util.h"
 
+#include <cmath>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
-using namespace brotensor::api;
-using brotensor::Tensor;
-using brotensor::Dtype;
-
-// gather_rows / scatter_rows_add take Idx as an (M,1) INT32 tensor whose
-// VALUES address rows on the device, unchecked by the kernels. The native
-// reads the indices back, range-checks them, and hands the op an INT32
-// operand (the tensor itself, or an INT32 copy of a whole-number FP32 one —
-// GpuTensor.prototype.upload always lands FP32). See native_tensor_extra_util.h.
+namespace brotensor::api {
 
 namespace {
 
-Tensor* T(void* p) { return toTensor(p); }
+namespace ev = bronze::embed;
+using brotensor::Tensor;
 
-// X_BD is (B, W.cols).
-bool needBatchIn(const char* L, const Tensor* W, const Tensor* X) {
-    if (X->cols != W->cols) {
-        setError(std::string(L) + ": X_BD must be (B, " + std::to_string(W->cols) + ") to match W's in-dim");
-        return false;
+int32_t argInt(ev::Value v, int32_t def = 0) {
+    if (ev::isUndefined(v) || ev::isNull(v)) return def;
+    double d = ev::toDouble(v);
+    if (!std::isfinite(d) || d == 0.0) return 0;
+    if (d >= -2147483648.0 && d <= 2147483647.0) {
+        return static_cast<int32_t>(std::trunc(d));
     }
-    return true;
+    double m = std::fmod(std::trunc(d), 4294967296.0);
+    if (m >= 2147483648.0) m -= 4294967296.0;
+    else if (m < -2147483648.0) m += 4294967296.0;
+    return static_cast<int32_t>(m);
 }
 
-} // namespace
+double argNum(ev::Value v, double def = 0.0) {
+    if (ev::isUndefined(v) || ev::isNull(v)) return def;
+    return ev::toDouble(v);
+}
 
-extern "C" {
+// X_BD is (B, W.cols).
+void needBatchIn(const char* L, const Tensor* W, const Tensor* X) {
+    if (X->cols != W->cols) {
+        setError(std::string(L) + ": X_BD must be (B, " + std::to_string(W->cols) +
+                 ") to match W's in-dim");
+    }
+}
 
 // ---- batched forwards ------------------------------------------------------
 
-// W may be FP32/FP16/BF16; bias, X and Y are FP32.
-void bro_tensor_linearForwardBatched(void* W, void* bias, void* X_BD, void* Y_BD) {
+ev::Value jsLinearForwardBatched(ev::Value, std::span<const ev::Value> args) {
     const char* L = "linearForwardBatched";
-    if (!need(L, {W, bias, X_BD, Y_BD}) || !needBatchIn(L, T(W), T(X_BD))) return;
-    if (!needMask(L, T(bias), T(W)->rows, "bias") || !needMask(L, T(X_BD), 0, "X_BD")) return;
+    Tensor* w = requireTensor(arg(args, 0), L, "W");
+    Tensor* b = requireTensor(arg(args, 1), L, "bias");
+    Tensor* x = requireTensor(arg(args, 2), L, "X_BD");
+    Tensor* y = requireTensor(arg(args, 3), L, "Y_BD");
+    needBatchIn(L, w, x);
+    needMask(L, b, w->rows, "bias");
+    needMask(L, x, 0, "X_BD");
     BROTENSOR_API_TRY
-        brotensor::linear_forward_batched(*toTensor(W), *toTensor(bias), *toTensor(X_BD), *toTensor(Y_BD));
+        brotensor::linear_forward_batched(*w, *b, *x, *y);
     BROTENSOR_API_CATCH(L)
+    return ev::undefined();
 }
 
-void bro_tensor_linearForwardBatchedFp16(void* W, uint64_t bias_bits, void* X_BD, void* Y_BD) {
+ev::Value jsLinearForwardBatchedFp16(ev::Value, std::span<const ev::Value> args) {
     const char* L = "linearForwardBatchedFp16";
-    if (!need(L, {W, X_BD, Y_BD}) || !needBatchIn(L, T(W), T(X_BD))) return;
-    if (!needOperands(L, T(W), {{"X_BD", T(X_BD), 0}, {"bias", tensorFromValue(bias_bits), T(W)->rows}})) return;
+    Tensor* w = requireTensor(arg(args, 0), L, "W");
+    Tensor* b = optionalTensor(arg(args, 1), L, "bias");
+    Tensor* x = requireTensor(arg(args, 2), L, "X_BD");
+    Tensor* y = requireTensor(arg(args, 3), L, "Y_BD");
+    needBatchIn(L, w, x);
+    needOperands(L, w, {{"X_BD", x, 0}, {"bias", b, w->rows}});
     BROTENSOR_API_TRY
-        brotensor::linear_forward_batched_fp16(*toTensor(W), tensorFromValue(bias_bits),
-                                               *toTensor(X_BD), *toTensor(Y_BD));
+        brotensor::linear_forward_batched_fp16(*w, b, *x, *y);
     BROTENSOR_API_CATCH(L)
+    return ev::undefined();
 }
 
-void bro_tensor_reluForwardBatched(void* X_BD, void* Y_BD) {
-    if (!need("reluForwardBatched", {X_BD, Y_BD})) return;
+ev::Value jsReluForwardBatched(ev::Value, std::span<const ev::Value> args) {
+    const char* L = "reluForwardBatched";
+    Tensor* x = requireTensor(arg(args, 0), L, "X_BD");
+    Tensor* y = requireTensor(arg(args, 1), L, "Y_BD");
     BROTENSOR_API_TRY
-        brotensor::relu_forward_batched(*toTensor(X_BD), *toTensor(Y_BD));
-    BROTENSOR_API_CATCH("reluForwardBatched")
+        brotensor::relu_forward_batched(*x, *y);
+    BROTENSOR_API_CATCH(L)
+    return ev::undefined();
 }
 
-void bro_tensor_tanhForwardBatched(void* X_BD, void* Y_BD) {
-    if (!need("tanhForwardBatched", {X_BD, Y_BD})) return;
+ev::Value jsTanhForwardBatched(ev::Value, std::span<const ev::Value> args) {
+    const char* L = "tanhForwardBatched";
+    Tensor* x = requireTensor(arg(args, 0), L, "X_BD");
+    Tensor* y = requireTensor(arg(args, 1), L, "Y_BD");
     BROTENSOR_API_TRY
-        brotensor::tanh_forward_batched(*toTensor(X_BD), *toTensor(Y_BD));
-    BROTENSOR_API_CATCH("tanhForwardBatched")
+        brotensor::tanh_forward_batched(*x, *y);
+    BROTENSOR_API_CATCH(L)
+    return ev::undefined();
 }
 
-void bro_tensor_addInplaceBatched(void* Y_BD, void* X_BD) {
-    if (!need("addInplaceBatched", {Y_BD, X_BD}) || !needPair("addInplaceBatched", "X_BD", T(X_BD), T(Y_BD))) return;
+ev::Value jsAddInplaceBatched(ev::Value, std::span<const ev::Value> args) {
+    const char* L = "addInplaceBatched";
+    Tensor* y = requireTensor(arg(args, 0), L, "Y_BD");
+    Tensor* x = requireTensor(arg(args, 1), L, "X_BD");
+    needPair(L, "X_BD", x, y);
     BROTENSOR_API_TRY
-        brotensor::add_inplace_batched(*toTensor(Y_BD), *toTensor(X_BD));
-    BROTENSOR_API_CATCH("addInplaceBatched")
+        brotensor::add_inplace_batched(*y, *x);
+    BROTENSOR_API_CATCH(L)
+    return ev::undefined();
 }
 
 // ---- batched-training backwards --------------------------------------------
 
-void bro_tensor_linearBackwardBatched(void* W, void* X_BD, void* dY_BD, void* dX_BD, void* dW, void* dB) {
+ev::Value jsLinearBackwardBatched(ev::Value, std::span<const ev::Value> args) {
     const char* L = "linearBackwardBatched";
-    if (!need(L, {W, X_BD, dY_BD, dX_BD, dW, dB}) || !needBatchIn(L, T(W), T(X_BD))) return;
-    const Tensor* w = T(W);
+    Tensor* w = requireTensor(arg(args, 0), L, "W");
+    Tensor* x = requireTensor(arg(args, 1), L, "X_BD");
+    Tensor* dy = requireTensor(arg(args, 2), L, "dY_BD");
+    Tensor* dx = requireTensor(arg(args, 3), L, "dX_BD");
+    Tensor* dw = requireTensor(arg(args, 4), L, "dW");
+    Tensor* db = requireTensor(arg(args, 5), L, "dB");
+    needBatchIn(L, w, x);
     // dW / dB accumulate — "caller zeros".
-    if (!needOperands(L, w, {{"X_BD", T(X_BD), 0}, {"dY_BD", T(dY_BD), elems({T(X_BD)->rows, w->rows})},
-                             {"dW", T(dW), elems({w->rows, w->cols})}, {"dB", T(dB), w->rows}})) return;
+    needOperands(L, w, {
+        {"X_BD", x, 0},
+        {"dY_BD", dy, elems({x->rows, w->rows})},
+        {"dW", dw, elems({w->rows, w->cols})},
+        {"dB", db, w->rows},
+    });
     BROTENSOR_API_TRY
-        brotensor::linear_backward_batched(*toTensor(W), *toTensor(X_BD), *toTensor(dY_BD),
-                                           *toTensor(dX_BD), *toTensor(dW), *toTensor(dB));
-    BROTENSOR_API_CATCH("linearBackwardBatched")
+        brotensor::linear_backward_batched(*w, *x, *dy, *dx, *dw, *db);
+    BROTENSOR_API_CATCH(L)
+    return ev::undefined();
 }
 
-void bro_tensor_reluBackwardBatched(void* X_BD, void* dY_BD, void* dX_BD) {
-    if (!need("reluBackwardBatched", {X_BD, dY_BD, dX_BD}) ||
-        !needPair("reluBackwardBatched", "dY_BD", T(dY_BD), T(X_BD))) return;
+ev::Value jsReluBackwardBatched(ev::Value, std::span<const ev::Value> args) {
+    const char* L = "reluBackwardBatched";
+    Tensor* x = requireTensor(arg(args, 0), L, "X_BD");
+    Tensor* dy = requireTensor(arg(args, 1), L, "dY_BD");
+    Tensor* dx = requireTensor(arg(args, 2), L, "dX_BD");
+    needPair(L, "dY_BD", dy, x);
     BROTENSOR_API_TRY
-        brotensor::relu_backward_batched(*toTensor(X_BD), *toTensor(dY_BD), *toTensor(dX_BD));
-    BROTENSOR_API_CATCH("reluBackwardBatched")
+        brotensor::relu_backward_batched(*x, *dy, *dx);
+    BROTENSOR_API_CATCH(L)
+    return ev::undefined();
 }
 
-void bro_tensor_tanhBackwardBatched(void* Y_BD, void* dY_BD, void* dX_BD) {
-    if (!need("tanhBackwardBatched", {Y_BD, dY_BD, dX_BD}) ||
-        !needPair("tanhBackwardBatched", "dY_BD", T(dY_BD), T(Y_BD))) return;
+ev::Value jsTanhBackwardBatched(ev::Value, std::span<const ev::Value> args) {
+    const char* L = "tanhBackwardBatched";
+    Tensor* y = requireTensor(arg(args, 0), L, "Y_BD");
+    Tensor* dy = requireTensor(arg(args, 1), L, "dY_BD");
+    Tensor* dx = requireTensor(arg(args, 2), L, "dX_BD");
+    needPair(L, "dY_BD", dy, y);
     BROTENSOR_API_TRY
-        brotensor::tanh_backward_batched(*toTensor(Y_BD), *toTensor(dY_BD), *toTensor(dX_BD));
-    BROTENSOR_API_CATCH("tanhBackwardBatched")
+        brotensor::tanh_backward_batched(*y, *dy, *dx);
+    BROTENSOR_API_CATCH(L)
+    return ev::undefined();
 }
 
 // ---- row gather / scatter / top-k ------------------------------------------
 
-void bro_tensor_gatherRows(void* X, void* Idx, void* Y) {
+ev::Value jsGatherRows(ev::Value, std::span<const ev::Value> args) {
     const char* L = "gatherRows";
-    if (!need(L, {X, Idx, Y})) return;
-    const Tensor* idx = T(Idx);
+    Tensor* x = requireTensor(arg(args, 0), L, "X");
+    Tensor* idx = requireTensor(arg(args, 1), L, "Idx");
+    Tensor* y = requireTensor(arg(args, 2), L, "Y");
+    std::vector<int32_t> vals;
+    extra::hostInt32(L, "Idx", idx, idx->size(), vals);
+    extra::needIndicesIn(L, "Idx", vals, idx->size(), 0, x->rows);
     BROTENSOR_API_TRY
-        std::vector<int32_t> vals;
-        if (!extra::hostInt32(L, "Idx", idx, idx->size(), vals)) return;
-        if (!extra::needIndicesIn(L, "Idx", vals, idx->size(), 0, T(X)->rows)) return;
         Tensor scratch;
-        brotensor::gather_rows(*toTensor(X), extra::int32Operand(*idx, vals, scratch), *toTensor(Y));
+        brotensor::gather_rows(*x, extra::int32Operand(*idx, vals, scratch), *y);
     BROTENSOR_API_CATCH(L)
+    return ev::undefined();
 }
 
 // dY is (M, C) with M = Idx's length; every index names one of dX's R rows.
-void bro_tensor_scatterRowsAdd(void* dY, void* Idx, int32_t R, void* dX) {
+ev::Value jsScatterRowsAdd(ev::Value, std::span<const ev::Value> args) {
     const char* L = "scatterRowsAdd";
-    if (!need(L, {dY, Idx, dX}) || !needNonNegative(L, {R})) return;
-    const Tensor* idx = T(Idx);
-    const Tensor* dy = T(dY);
+    Tensor* dy = requireTensor(arg(args, 0), L, "dY");
+    Tensor* idx = requireTensor(arg(args, 1), L, "Idx");
+    int32_t R = argInt(arg(args, 2), 0);
+    Tensor* dx = requireTensor(arg(args, 3), L, "dX");
+    needNonNegative(L, {R});
+    std::vector<int32_t> vals;
+    extra::hostInt32(L, "Idx", idx, dy->rows, vals);
+    extra::needIndicesIn(L, "Idx", vals, dy->rows, 0, R);
     BROTENSOR_API_TRY
-        std::vector<int32_t> vals;
-        if (!extra::hostInt32(L, "Idx", idx, dy->rows, vals)) return;
-        if (!extra::needIndicesIn(L, "Idx", vals, dy->rows, 0, R)) return;
         Tensor scratch;
-        brotensor::scatter_rows_add(*toTensor(dY), extra::int32Operand(*idx, vals, scratch), R, *toTensor(dX));
+        brotensor::scatter_rows_add(*dy, extra::int32Operand(*idx, vals, scratch), R, *dx);
     BROTENSOR_API_CATCH(L)
+    return ev::undefined();
 }
 
-void bro_tensor_topKRows(void* X, int32_t k, void* Vals, void* Idx) {
-    if (!need("topKRows", {X, Vals, Idx})) return;
+ev::Value jsTopKRows(ev::Value, std::span<const ev::Value> args) {
+    const char* L = "topKRows";
+    Tensor* x = requireTensor(arg(args, 0), L, "X");
+    int32_t k = argInt(arg(args, 1), 1);
+    Tensor* vals = requireTensor(arg(args, 2), L, "Vals");
+    Tensor* idx = requireTensor(arg(args, 3), L, "Idx");
     BROTENSOR_API_TRY
-        brotensor::top_k_rows(*toTensor(X), k, *toTensor(Vals), *toTensor(Idx));
-    BROTENSOR_API_CATCH("topKRows")
+        brotensor::top_k_rows(*x, k, *vals, *idx);
+    BROTENSOR_API_CATCH(L)
+    return ev::undefined();
 }
 
 // ---- batched LayerNorm with training caches --------------------------------
 
-void bro_tensor_layernormForwardBatchedWithCaches(void* X, void* gamma, void* beta, void* Y, void* Xhat, void* Mean, void* Rstd, double eps) {
+ev::Value jsLayernormForwardBatchedWithCaches(ev::Value, std::span<const ev::Value> args) {
     const char* L = "layernormForwardBatchedWithCaches";
-    if (!need(L, {X, gamma, beta, Y, Xhat, Mean, Rstd})) return;
-    if (!needOperands(L, T(X), {{"gamma", T(gamma), T(X)->cols}, {"beta", T(beta), T(X)->cols}})) return;
+    Tensor* x = requireTensor(arg(args, 0), L, "X");
+    Tensor* gamma = requireTensor(arg(args, 1), L, "gamma");
+    Tensor* beta = requireTensor(arg(args, 2), L, "beta");
+    Tensor* y = requireTensor(arg(args, 3), L, "Y");
+    Tensor* xhat = requireTensor(arg(args, 4), L, "Xhat");
+    Tensor* mean = requireTensor(arg(args, 5), L, "Mean");
+    Tensor* rstd = requireTensor(arg(args, 6), L, "Rstd");
+    double eps = argNum(arg(args, 7), 0.00001);
+    needOperands(L, x, {{"gamma", gamma, x->cols}, {"beta", beta, x->cols}});
     BROTENSOR_API_TRY
-        brotensor::layernorm_forward_batched_with_caches(*toTensor(X), *toTensor(gamma), *toTensor(beta),
-                                                         *toTensor(Y), *toTensor(Xhat),
-                                                         *toTensor(Mean), *toTensor(Rstd),
-                                                         static_cast<float>(eps));
-    BROTENSOR_API_CATCH("layernormForwardBatchedWithCaches")
+        brotensor::layernorm_forward_batched_with_caches(
+            *x, *gamma, *beta, *y, *xhat, *mean, *rstd, static_cast<float>(eps));
+    BROTENSOR_API_CATCH(L)
+    return ev::undefined();
 }
 
-void bro_tensor_layernormBackwardBatchedWithCaches(void* dY, void* Xhat, void* gamma, void* Rstd, void* dX, void* dGamma, void* dBeta) {
+ev::Value jsLayernormBackwardBatchedWithCaches(ev::Value, std::span<const ev::Value> args) {
     const char* L = "layernormBackwardBatchedWithCaches";
-    if (!need(L, {dY, Xhat, gamma, Rstd, dX, dGamma, dBeta})) return;
+    Tensor* dy = requireTensor(arg(args, 0), L, "dY");
+    Tensor* xhat = requireTensor(arg(args, 1), L, "Xhat");
+    Tensor* gamma = requireTensor(arg(args, 2), L, "gamma");
+    Tensor* rstd = requireTensor(arg(args, 3), L, "Rstd");
+    Tensor* dx = requireTensor(arg(args, 4), L, "dX");
+    Tensor* dGamma = requireTensor(arg(args, 5), L, "dGamma");
+    Tensor* dBeta = requireTensor(arg(args, 6), L, "dBeta");
     // dY/Xhat (R,D); gamma, dGamma, dBeta (D,) — the last two accumulate; Rstd (R,1) FP32.
-    const Tensor* dy = T(dY);
-    if (!needPair(L, "Xhat", T(Xhat), dy)) return;
-    if (!needOperands(L, dy, {{"gamma", T(gamma), dy->cols}, {"dGamma", T(dGamma), dy->cols},
-                              {"dBeta", T(dBeta), dy->cols}})) return;
-    if (!needMask(L, T(Rstd), dy->rows, "Rstd")) return;
+    needPair(L, "Xhat", xhat, dy);
+    needOperands(L, dy, {
+        {"gamma", gamma, dy->cols},
+        {"dGamma", dGamma, dy->cols},
+        {"dBeta", dBeta, dy->cols},
+    });
+    needMask(L, rstd, dy->rows, "Rstd");
     BROTENSOR_API_TRY
-        brotensor::layernorm_backward_batched_with_caches(*toTensor(dY), *toTensor(Xhat), *toTensor(gamma),
-                                                          *toTensor(Rstd), *toTensor(dX),
-                                                          *toTensor(dGamma), *toTensor(dBeta));
-    BROTENSOR_API_CATCH("layernormBackwardBatchedWithCaches")
+        brotensor::layernorm_backward_batched_with_caches(
+            *dy, *xhat, *gamma, *rstd, *dx, *dGamma, *dBeta);
+    BROTENSOR_API_CATCH(L)
+    return ev::undefined();
 }
 
-} // extern "C"
+} // namespace
 
-namespace brotensor::api {
-
-bool registerTensorNatives_batched(std::string* error) {
-    using namespace brotensor::api::reg;
-    return
-        fn("__bro_native.tensor.linearForwardBatched", p(&bro_tensor_linearForwardBatched), "void",
-           {kTensorCls, kTensorCls, kTensorCls, kTensorCls}, error) &&
-        fn("__bro_native.tensor.linearForwardBatchedFp16", p(&bro_tensor_linearForwardBatchedFp16), "void",
-           {kTensorCls, kDyn, kTensorCls, kTensorCls}, error) &&
-        fn("__bro_native.tensor.reluForwardBatched", p(&bro_tensor_reluForwardBatched), "void",
-           {kTensorCls, kTensorCls}, error) &&
-        fn("__bro_native.tensor.tanhForwardBatched", p(&bro_tensor_tanhForwardBatched), "void",
-           {kTensorCls, kTensorCls}, error) &&
-        fn("__bro_native.tensor.addInplaceBatched", p(&bro_tensor_addInplaceBatched), "void",
-           {kTensorCls, kTensorCls}, error) &&
-        fn("__bro_native.tensor.linearBackwardBatched", p(&bro_tensor_linearBackwardBatched), "void",
-           {kTensorCls, kTensorCls, kTensorCls, kTensorCls, kTensorCls, kTensorCls}, error) &&
-        fn("__bro_native.tensor.reluBackwardBatched", p(&bro_tensor_reluBackwardBatched), "void",
-           {kTensorCls, kTensorCls, kTensorCls}, error) &&
-        fn("__bro_native.tensor.tanhBackwardBatched", p(&bro_tensor_tanhBackwardBatched), "void",
-           {kTensorCls, kTensorCls, kTensorCls}, error) &&
-        fn("__bro_native.tensor.gatherRows", p(&bro_tensor_gatherRows), "void",
-           {kTensorCls, kTensorCls, kTensorCls}, error) &&
-        fn("__bro_native.tensor.scatterRowsAdd", p(&bro_tensor_scatterRowsAdd), "void",
-           {kTensorCls, kTensorCls, "i32", kTensorCls}, error) &&
-        fn("__bro_native.tensor.topKRows", p(&bro_tensor_topKRows), "void",
-           {kTensorCls, "i32", kTensorCls, kTensorCls}, error) &&
-        fn("__bro_native.tensor.layernormForwardBatchedWithCaches", p(&bro_tensor_layernormForwardBatchedWithCaches), "void",
-           {kTensorCls, kTensorCls, kTensorCls, kTensorCls, kTensorCls, kTensorCls, kTensorCls, "f64"}, error) &&
-        fn("__bro_native.tensor.layernormBackwardBatchedWithCaches", p(&bro_tensor_layernormBackwardBatchedWithCaches), "void",
-           {kTensorCls, kTensorCls, kTensorCls, kTensorCls, kTensorCls, kTensorCls, kTensorCls}, error);
+void installTensorBatched(bronze::Value ns) {
+    ev::ObjectBuilder b(ns);
+    b.def("linearForwardBatched", 4, &jsLinearForwardBatched);
+    b.def("linearForwardBatchedFp16", 4, &jsLinearForwardBatchedFp16);
+    b.def("reluForwardBatched", 2, &jsReluForwardBatched);
+    b.def("tanhForwardBatched", 2, &jsTanhForwardBatched);
+    b.def("addInplaceBatched", 2, &jsAddInplaceBatched);
+    b.def("linearBackwardBatched", 6, &jsLinearBackwardBatched);
+    b.def("reluBackwardBatched", 3, &jsReluBackwardBatched);
+    b.def("tanhBackwardBatched", 3, &jsTanhBackwardBatched);
+    b.def("gatherRows", 3, &jsGatherRows);
+    b.def("scatterRowsAdd", 4, &jsScatterRowsAdd);
+    b.def("topKRows", 4, &jsTopKRows);
+    b.def("layernormForwardBatchedWithCaches", 8, &jsLayernormForwardBatchedWithCaches);
+    b.def("layernormBackwardBatchedWithCaches", 7, &jsLayernormBackwardBatchedWithCaches);
 }
 
 } // namespace brotensor::api
