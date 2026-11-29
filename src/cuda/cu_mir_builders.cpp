@@ -266,6 +266,7 @@ brass::Function* build_mir_kernel(brass::Module& mod, const MirKey& k) {
             spec.swizzle_l2 = (k.flags & 2u) != 0;
             spec.batched = (k.flags & 4u) != 0;
             spec.strided = (k.flags & 8u) != 0;
+            spec.f32_out = (k.flags & 16u) != 0;
             return kernels::build_gemm_mma_nn_mir(mod, spec);
         }
         case MirKind::GemmQuantMma: {

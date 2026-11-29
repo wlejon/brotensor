@@ -215,7 +215,7 @@ void sam_attention(const char* op, const Tensor& X, const Tensor& Wq, const Tens
         const void* v_h = off(V.data, static_cast<long long>(h) * dh, es);
         void* y_h = const_cast<char*>(off(Yc.data, static_cast<long long>(h) * dh, es));
         if (dt == Dtype::FP32 ||
-            !mma_gemm::launch_mir_gemm_mma_nn_strided(dt, p_h, Lp, v_h, D, y_h, D, U, Lu, dh, Lu,
+            !mma_gemm::launch_mir_gemm_mma_nn_strided(dt, p_h, Lp, v_h, D, y_h, D, false, U, Lu, dh, Lu,
                                                       LuLp, LuD, LuD, sms)) {
             dispatch_mir_gemm_simt(p_h, dt, v_h, dt, y_h, dt, nullptr, dt, U, Lu, dh, Lu, Lp, D, D,
                                    LuLp, LuD, LuD, false, true, EPI_STORE, 0, dev);

@@ -33,9 +33,9 @@ bool launch_mir_gemm_mma_strided(Dtype dt, const void* a, int lda, const void* w
                                  void* c, int ldc, bool c_f32, int batch, int m, int n, int k,
                                  long long sa, long long sw, long long sc, int sms);
 // C[z] (m, n; pitch ldc) = A[z] (m, k; pitch lda) @ B[z] (k, n; pitch ldb), the same
-// contract with C in dt and n % 8 == 0.
+// contract with n % 8 == 0.
 bool launch_mir_gemm_mma_nn_strided(Dtype dt, const void* a, int lda, const void* b, int ldb,
-                                    void* c, int ldc, int batch, int m, int n, int k,
+                                    void* c, int ldc, bool c_f32, int batch, int m, int n, int k,
                                     long long sa, long long sb, long long sc, int sms);
 void launch_mir_gemm_mma_f32out(Dtype dt, const void* a, const void* w, float* c,
                                 int m, int n, int k, int sms);

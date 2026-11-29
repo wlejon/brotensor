@@ -18,6 +18,7 @@ struct GemmMmaNnSpec {
     bool swizzle_l2 = false;
     bool batched = false;  // grid.z batching with strideA/B/C (elements)
     bool strided = false;  // row pitches lda/ldb/ldc (else K, N, N)
+    bool f32_out = false;  // C is FP32; its batch stride counts FP32 elements
 };
 
 // Params:

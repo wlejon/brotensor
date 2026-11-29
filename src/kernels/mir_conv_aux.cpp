@@ -288,13 +288,14 @@ Function* build_conv3d_int8w(Module& mod, bool has_bias) {
     return finalize_fn(fn);
 }
 
-Function* build_col2im_f32(Module& mod, bool has_bias) {
+Function* build_col2im(Module& mod, bool has_bias, Dtype dt) {
     std::vector<Type> params(3, Type::ptr());
     params.insert(params.end(), 13, Type::i32());
-    // 0:cols 1:bias 2:Y | 3:N 4:Cout 5:H 6:W 7:kH 8:kW 9:sh 10:sw 11:ph 12:pw 13:dh 14:dw 15:Ho
-    // (16:Wo added below)
+    // 0:cols (f32) 1:bias (dt) 2:Y (dt) | 3:N 4:Cout 5:H 6:W 7:kH 8:kW 9:sh 10:sw 11:ph 12:pw
+    // 13:dh 14:dw 15:Ho (16:Wo added below)
     params.push_back(Type::i32());  // 16:Wo
-    Function* fn = mod.create_function("mir_col2im_f32", Type::void_type(), params);
+    Function* fn = mod.create_function(dt == Dtype::FP32 ? "mir_col2im_f32" : "mir_col2im",
+                                       Type::void_type(), params);
     brass::codegen::KernelBuilder kb(mod, fn);
     Ctx c(kb);
     auto p = entry_params(c, fn);
@@ -319,7 +320,7 @@ Function* build_col2im_f32(Module& mod, bool has_bias) {
         Value* oc = c.b.build_trunc_i32(c.b.build_umod(t2, Co64));
         Value* n = c.b.build_trunc_i32(c.b.build_udiv(t2, Co64));
 
-        Value* init_acc = has_bias ? load_elem_dt(c, Dtype::FP32, p[1], oc) : c.f32(0.0f);
+        Value* init_acc = has_bias ? load_elem_dt(c, dt, p[1], oc) : c.f32(0.0f);
         Value* cbase_idx = c.b.build_mul(
             c.b.build_add(c.b.build_mul(c.b.build_zext_i64(n), Co64), c.b.build_zext_i64(oc)), khw_hw);
         Value* cbase = c.b.build_add(p[0], c.b.build_shl(cbase_idx, kb.const_i64(2)));
@@ -369,7 +370,8 @@ Function* build_col2im_f32(Module& mod, bool has_bias) {
                     },
                     [&]() -> std::vector<Value*> { return {a0}; })[0];
             });
-        kb.store_f32(c.b.build_add(p[2], c.b.build_shl(idx, kb.const_i64(2))), acc);
+        const int shift = dt == Dtype::FP32 ? 2 : 1;
+        store_lanes(c, dt, 1, c.b.build_add(p[2], c.b.build_shl(idx, kb.const_i64(shift))), {acc});
     });
     c.b.build_ret_void();
     return finalize_fn(fn);
@@ -456,7 +458,7 @@ Function* build_conv_aux_mir(Module& mod, std::uint32_t op, Dtype dt, std::uint8
         case 1u: return build_bwd_weight(mod, dt, false);
         case 2u: return build_bwd_bias(mod, dt);
         case 3u: return build_conv3d_int8w(mod, (flags & 1u) != 0);
-        case 4u: return build_col2im_f32(mod, (flags & 1u) != 0);
+        case 4u: return build_col2im(mod, (flags & 1u) != 0, dt);
         case 5u: return build_resblock_shift(mod, dt, (flags & 1u) != 0);
         case 6u: return build_resblock_sum_hw(mod, dt);
         case 7u: return build_splitk_fold(mod, dt);

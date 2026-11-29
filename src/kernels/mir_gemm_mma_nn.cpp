@@ -71,7 +71,8 @@ Function* build_gemm_mma_nn_mir(Module& mod, const GemmMmaNnSpec& spec) {
                                      Type::i32(), Type::i32(), Type::i32(), Type::i32()};
     const int extra = (spec.batched ? 3 : 0) + (spec.strided ? 3 : 0);
     for (int i = 0; i < extra; ++i) param_types.push_back(Type::i32());
-    Function* fn = mod.create_function("mir_gemm_mma_nn", Type::void_type(), param_types);
+    Function* fn = mod.create_function(spec.f32_out ? "mir_gemm_mma_nn_f32" : "mir_gemm_mma_nn",
+                                       Type::void_type(), param_types);
 
     brass::codegen::KernelBuilder kb(mod, fn);
     Ctx c(kb);
@@ -82,13 +83,13 @@ Function* build_gemm_mma_nn_mir(Module& mod, const GemmMmaNnSpec& spec) {
     Value* C = p[2];
     if (spec.batched) {
         Value* bz64 = c.b.build_zext_i64(kb.ctaid_z());
-        auto shift_batch = [&](Value* base, Value* stride32) {
+        auto shift_batch = [&](Value* base, Value* stride32, int shift) {
             Value* elems = c.b.build_mul(bz64, c.b.build_zext_i64(stride32));
-            return c.b.build_add(base, c.b.build_shl(elems, kb.const_i64(1)));
+            return c.b.build_add(base, c.b.build_shl(elems, kb.const_i64(shift)));
         };
-        A = shift_batch(A, p[7]);
-        B = shift_batch(B, p[8]);
-        C = shift_batch(C, p[9]);
+        A = shift_batch(A, p[7], 1);
+        B = shift_batch(B, p[8], 1);
+        C = shift_batch(C, p[9], spec.f32_out ? 2 : 1);
     }
     Value* M = p[3];
     Value* N = p[4];
@@ -337,6 +338,15 @@ Function* build_gemm_mma_nn_mir(Module& mod, const GemmMmaNnSpec& spec) {
                     Value* v0 = c.b.build_vextract_lane(frag, 2 * h);
                     Value* v1 = c.b.build_vextract_lane(frag, 2 * h + 1);
                     auto emit_st = [&] {
+                        if (spec.f32_out) {
+                            Value* elem = c.b.build_add(
+                                c.b.build_mul(c.b.build_zext_i64(row), c.b.build_zext_i64(ldc)),
+                                c.b.build_zext_i64(col));
+                            Value* dst = c.b.build_add(C, c.b.build_shl(elem, kb.const_i64(2)));
+                            kb.store_f32(dst, v0, 0);
+                            kb.store_f32(dst, v1, 4);
+                            return;
+                        }
                         kb.store_i32(ptr_2d_i64(c, C, row, ldc, col), pack_pair_i32(c, spec.dt, v0, v1));
                     };
                     if (spec.aligned_mnk) emit_st();

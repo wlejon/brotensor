@@ -5,14 +5,69 @@
 #include <brotensor/tensor.h>
 
 #include "../gpu_common/conv_transpose2d.h"
+#include "cu_mir_cache.h"
 #include "cuda_driver.h"
+#include "ops_gemm_mma_mir.h"
 
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 
 namespace brotensor { void* cuda_current_stream(); }
 
 namespace brotensor::detail::cuda {
+
+void* cuda_alloc(std::size_t bytes);
+void  cuda_free(void* ptr);
+
+namespace {
+
+// FP16 / BF16 transposed conv as one tensor-core GEMM over the batch plus a
+// gather: cols[n] (Cout kH kW, H W) = W^T (Cout kH kW, Cin) @ X[n] (Cin, H W)
+// in FP32, then every output sums its taps from cols and adds the bias
+// (ConvAux op 4). False (nothing ran) when the shape is not taken.
+bool conv_transpose2d_mma(::brotensor::Dtype dt, const void* X, const void* Wt, const void* bias,
+                          void* Y, int N, int Cin, int H, int W, int Cout, int kH, int kW,
+                          int sh, int sw, int ph, int pw, int dh, int dw, int Ho, int Wo) {
+    const long long R = static_cast<long long>(Cout) * kH * kW;
+    const long long HW = static_cast<long long>(H) * W;
+    if (N > 65535 || Cin < 16 || (Cin & 7) != 0 || (HW & 7) != 0 || R > 0x7fffffffLL ||
+        R * HW > 0x7fffffffLL || static_cast<long long>(Cin) * HW > 0x7fffffffLL) {
+        return false;
+    }
+    void* wT = cuda_alloc(static_cast<std::size_t>(R * Cin) * 2u);
+    {
+        const std::uint32_t rows = static_cast<std::uint32_t>(Cin);
+        const std::uint32_t cols = static_cast<std::uint32_t>(R);
+        CUfunction tfn = mir_function({MirKind::Transpose, 2u});
+        mir_dispatch_transpose(tfn, (std::max)((cols + 31u) / 32u, 1u),
+                               std::clamp((rows + 31u) / 32u, 1u, 65535u), 1u, Wt, wT, 1u, rows, cols);
+    }
+    float* cols = static_cast<float*>(cuda_alloc(static_cast<std::size_t>(N * R * HW) * sizeof(float)));
+    const bool ok = mma_gemm::launch_mir_gemm_mma_nn_strided(
+        dt, wT, Cin, X, static_cast<int>(HW), cols, static_cast<int>(HW), true, N,
+        static_cast<int>(R), static_cast<int>(HW), Cin, 0, static_cast<long long>(Cin) * HW, R * HW,
+        sm_count());
+    if (ok) {
+        const long long total = static_cast<long long>(N) * Cout * Ho * Wo;
+        CUfunction cfn = mir_function(
+            {MirKind::ConvAux, 4u, dt, ::brotensor::Dtype::FP32, 1, ::brotensor::Dtype::FP32,
+             static_cast<std::uint8_t>(bias != nullptr ? 1u : 0u)});
+        const std::uintptr_t ptrs[] = {reinterpret_cast<std::uintptr_t>(cols),
+                                       reinterpret_cast<std::uintptr_t>(bias),
+                                       reinterpret_cast<std::uintptr_t>(Y)};
+        const std::int32_t ints[] = {N, Cout, H, W, kH, kW, sh, sw, ph, pw, dh, dw, Ho, Wo};
+        const long long blocks = std::min((total + 255) / 256, 65535LL * 16);
+        mir_dispatch_args_3d(cfn, static_cast<std::uint32_t>(blocks), 1u, 1u, 256u, ptrs, ints, {});
+    }
+    cuda_free(cols);
+    cuda_free(wT);
+    return ok;
+}
+
+}  // namespace
 
 // Forward declarations of intra-backend helpers.
 bool conv_transpose2d_f32_gemm(const float* X, const float* Wt, const float* bias, float* Y,
@@ -92,6 +147,13 @@ void conv_transpose2d_forward(const ::brotensor::Tensor& X,
                                   static_cast<float*>(Y.data), N, C_in, H, W, C_out,
                                   kH, kW, stride_h, stride_w, pad_h, pad_w, dil_h,
                                   dil_w, d.Ho, d.Wo, cur_stream())) {
+        return;
+    }
+    if ((X.dtype == ::brotensor::Dtype::FP16 || X.dtype == ::brotensor::Dtype::BF16) &&
+        groups == 1 && supports_sm80() &&
+        conv_transpose2d_mma(X.dtype, X.data, Wt.data, bias ? bias->data : nullptr, Y.data, N, C_in,
+                             H, W, C_out, kH, kW, stride_h, stride_w, pad_h, pad_w, dil_h, dil_w,
+                             d.Ho, d.Wo)) {
         return;
     }
     dispatch_conv_direct(

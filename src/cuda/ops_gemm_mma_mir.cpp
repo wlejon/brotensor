@@ -238,13 +238,13 @@ bool launch_mir_gemm_mma_strided(Dtype dt, const void* a, int lda, const void* w
 }
 
 bool launch_mir_gemm_mma_nn_strided(Dtype dt, const void* a, int lda, const void* b, int ldb,
-                                    void* c, int ldc, int batch, int m, int n, int k,
+                                    void* c, int ldc, bool c_f32, int batch, int m, int n, int k,
                                     long long sa, long long sb, long long sc, int sms) {
     if (batch <= 0 || m <= 0 || n <= 0) return true;
     if (batch > 65535 || k < 16 || (n & 7) != 0 || (ldc & 1) != 0 ||
         sc < 0 || sc > std::numeric_limits<std::int32_t>::max() ||
         !strided_ok(dt, {a, b}, {lda, ldb, sa, sb}) ||
-        (reinterpret_cast<std::uintptr_t>(c) & 3u) != 0u) {
+        (reinterpret_cast<std::uintptr_t>(c) & (c_f32 ? 7u : 3u)) != 0u) {
         return false;
     }
     const std::uint8_t cfg = plan_mir_gemm_mma(m, n, k, std::max(1, sms / batch), false).cfg;
@@ -255,7 +255,7 @@ bool launch_mir_gemm_mma_nn_strided(Dtype dt, const void* a, int lda, const void
                          (n % static_cast<int>(tcfg.bn) == 0) && (k % 32 == 0);
     const bool batched = batch > 1;
     const std::uint8_t flags = static_cast<std::uint8_t>(
-        (aligned ? 1u : 0u) | (batched ? 4u : 0u) | 8u);
+        (aligned ? 1u : 0u) | (batched ? 4u : 0u) | 8u | (c_f32 ? 16u : 0u));
     CUfunction fn = mir_function({MirKind::GemmMmaNn, cfg, dt, dt, 1u, dt, flags});
     const std::uintptr_t ptrs[] = {
         reinterpret_cast<std::uintptr_t>(a), reinterpret_cast<std::uintptr_t>(b),
