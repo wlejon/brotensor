@@ -16,7 +16,14 @@
 namespace brotensor::kernels {
 
 // cfg 0: 64 pixels x 64 channels, 4 warps; cfg 1: 128 x 64, 8 warps.
-// aligned_k4: K % 4 == 0 and Wt 16-byte aligned (vector weight loads).
-brass::Function* build_conv2d_igemm_mma_mir(brass::Module& mod, bool has_bias, bool aligned_k4, int cfg);
+// aligned_k4: K % 4 == 0 and Wt (and X in GEMM mode) 16-byte aligned.
+// gemm: X is a row-major (M, K) matrix, Y = X Wt^T (+ bias) row-major
+// (M, Cout): the 1x1 conv over N = M images with H = W = 1, its A tile
+// loaded along K rather than along pixels.
+// split: operands split x = hi + lo into two BF16 values and summed as
+// hi hi + hi lo + lo hi, three MMAs: FP32's range and ~17 bits of operand
+// precision, against FP16's 11 bits and 65504 limit in one MMA.
+brass::Function* build_conv2d_igemm_mma_mir(brass::Module& mod, bool has_bias, bool aligned_k4, int cfg,
+                                            bool gemm, bool split);
 
 }  // namespace brotensor::kernels

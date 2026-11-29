@@ -16,6 +16,8 @@ void* cuda_current_stream();
 
 namespace brotensor::detail::cuda {
 
+bool gemm_f32_nt_mma(const float* A, const float* W, const float* bias, float* C, int m, int n, int k);
+
 namespace {
 
 std::uintptr_t addr(const void* p) noexcept {
@@ -57,6 +59,15 @@ void dispatch_mir_gemm_simt(const void* a, Dtype dt_a,
                             int epi, int act,
                             const Device& dev) {
     if (batch <= 0 || m <= 0 || n <= 0) return;
+    // A large FP32 X W^T goes to the tensor cores, operands split into BF16
+    // hi + lo (FP32's range, ~17 bits), sums in FP32.
+    if (batch == 1 && !ta && !nb && dt_a == Dtype::FP32 && dt_b == Dtype::FP32 && dt_c == Dtype::FP32 &&
+        (bias == nullptr || dt_bias == Dtype::FP32) && epi == EPI_STORE && act == 0 &&
+        lda == k && ldb == k && ldc == n &&
+        gemm_f32_nt_mma(static_cast<const float*>(a), static_cast<const float*>(b),
+                        static_cast<const float*>(bias), static_cast<float*>(c), m, n, k)) {
+        return;
+    }
     // A few rows against a wide (k, n) B: a 64/128-row tile would be mostly
     // padding, so each thread streams 4 columns of B instead (Gemv NN).
     if (nb && !ta && m <= 8 && n >= 4096 && k > 0 && (epi == EPI_STORE) &&

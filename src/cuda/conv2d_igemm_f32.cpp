@@ -25,7 +25,63 @@ std::uint32_t grid1d_blocks(long long n, int block) {
     return static_cast<std::uint32_t>(b < 1 ? 1 : b);
 }
 
+// Compute-bound FP32 convs and GEMMs (the 1x1 conv of H = W = 1) go to the
+// tensor cores, products accumulating in FP32. Convs round operands to FP16
+// as they are staged (the precision cuDNN's default TF32 convolutions keep;
+// they are MMA-bound, and three MMAs cost Kokoro 40% of its time). GEMMs
+// split each operand into BF16 hi + lo (split): FP32's range and ~17 bits,
+// nearly free there, since a GEMM this path takes is bound by occupancy.
+// False when the shape is too small to gain or does not fit the grid.
+bool launch_igemm_mma(const float* X, const float* Wt, const float* bias, float* Y, int Cin, int H,
+                      int W, int Cout, int kH, int kW, int sh, int sw, int ph, int pw, int dh, int dw,
+                      int Ho, int Wo, long long M, long long K, bool gemm, bool split) {
+    const long long n_out = M * Cout;
+    if (!supports_sm80() || Cout < 16 || M * Cout * K < (1LL << 24) || n_out >= 65535LL * 32 * 256) {
+        return false;
+    }
+    const long long sms = sm_count();
+    const int cfg = ((M + 127) / 128) * ((Cout + 63) / 64) >= 2 * sms ? 1 : 0;
+    const long long bm = cfg == 1 ? 128 : 64;
+    const long long gx = (M + bm - 1) / bm;
+    const long long gy = (Cout + 63) / 64;
+    if (gx > 0x7fffffffLL || gy > 65535) return false;
+    const long long slots = sms * (cfg == 1 ? 2 : 3);
+    long long splits = 1;
+    if (gx * gy < slots) splits = std::clamp(std::min((slots + gx * gy - 1) / (gx * gy), K / 256), 1LL, 16LL);
+    const long long kz = ((K + splits - 1) / splits + 31) / 32 * 32;
+    splits = (K + kz - 1) / kz;
+    float* part = splits > 1
+        ? static_cast<float*>(cuda_alloc(static_cast<std::size_t>((splits - 1) * n_out) * sizeof(float)))
+        : nullptr;
+    const bool aligned_k4 = (K % 4 == 0) && (addr(Wt) % 16u == 0u) && (!gemm || addr(X) % 16u == 0u);
+    const std::uint8_t flags = static_cast<std::uint8_t>(
+        (bias != nullptr ? 1u : 0u) | (aligned_k4 ? 2u : 0u) | (cfg == 1 ? 8u : 0u) | (gemm ? 16u : 0u) |
+        (split ? 32u : 0u));
+    CUfunction fn = mir_function({MirKind::Conv2dIgemmF32, 1u, Dtype::FP32, Dtype::FP32, 1, Dtype::FP32, flags});
+    const std::uintptr_t ptrs[] = {addr(X), addr(Wt), addr(bias), addr(Y), addr(part)};
+    const std::int32_t ints[] = {
+        Cin, H, W, Cout, kH, kW, sh, sw, ph, pw, dh, dw, Ho, Wo,
+        static_cast<int>(M), static_cast<int>(K), kH * kW, Ho * Wo,
+        static_cast<int>(kz), static_cast<int>(splits > 1 ? n_out : 0)};
+    mir_dispatch_args_3d(fn, static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy),
+                         static_cast<std::uint32_t>(splits), cfg == 1 ? 256u : 128u, ptrs, ints, {});
+    if (part) {
+        CUfunction ffn = mir_function({MirKind::ConvAux, 7u, Dtype::FP32});
+        const std::uintptr_t fptrs[] = {addr(part), addr(Y)};
+        const std::int32_t fints[] = {static_cast<int>(n_out), static_cast<int>(splits - 1)};
+        mir_dispatch_args_3d(ffn, grid1d_blocks(n_out, 256), 1u, 1u, 256u, fptrs, fints, {});
+        cuda_free(part);
+    }
+    return true;
+}
+
 }  // namespace
+
+bool gemm_f32_nt_mma(const float* A, const float* W, const float* bias, float* C, int m, int n, int k) {
+    if (m <= 0 || n <= 0 || k <= 0) return false;
+    if (static_cast<long long>(m) * k >= 0x7fffffffLL) return false;
+    return launch_igemm_mma(A, W, bias, C, k, 1, 1, n, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, m, k, true, true);
+}
 
 bool conv2d_igemm_f32(const float* X, const float* Wt, const float* bias, float* Y, int N,
                       int Cin, int H, int W, int Cout, int kH, int kW, int sh, int sw, int ph,
@@ -39,46 +95,9 @@ bool conv2d_igemm_f32(const float* X, const float* Wt, const float* bias, float*
     const bool idx32 = static_cast<long long>(N) * Cin * H * W < 0x7fffffffLL;
     const long long n_out = static_cast<long long>(N) * Cout * HWo;
 
-    // Compute-bound convs go to the tensor cores: X and Wt round to FP16 as
-    // they are staged, products accumulate in FP32 (the precision cuDNN's
-    // default TF32 convolutions keep).
-    if (idx32 && supports_sm80() && Cout >= 16 && M * Cout * K >= (1LL << 24) &&
-        n_out < 65535LL * 32 * 256) {
-        const long long sms = sm_count();
-        const int cfg = ((M + 127) / 128) * ((Cout + 63) / 64) >= 2 * sms ? 1 : 0;
-        const long long bm = cfg == 1 ? 128 : 64;
-        const long long tiles = ((M + bm - 1) / bm) * ((Cout + 63) / 64);
-        if ((M + bm - 1) / bm <= 0x7fffffffLL && (Cout + 63) / 64 <= 65535) {
-            const long long slots = sms * (cfg == 1 ? 2 : 3);
-            long long splits = 1;
-            if (tiles < slots) splits = std::clamp(std::min((slots + tiles - 1) / tiles, K / 256), 1LL, 16LL);
-            const long long kz = ((K + splits - 1) / splits + 31) / 32 * 32;
-            splits = (K + kz - 1) / kz;
-            float* part = splits > 1
-                ? static_cast<float*>(cuda_alloc(static_cast<std::size_t>((splits - 1) * n_out) * sizeof(float)))
-                : nullptr;
-            const bool aligned_k4 = (K % 4 == 0) && (addr(Wt) % 16u == 0u);
-            const std::uint8_t flags = static_cast<std::uint8_t>(
-                (bias != nullptr ? 1u : 0u) | (aligned_k4 ? 2u : 0u) | (cfg == 1 ? 8u : 0u));
-            CUfunction fn = mir_function(
-                {MirKind::Conv2dIgemmF32, 1u, Dtype::FP32, Dtype::FP32, 1, Dtype::FP32, flags});
-            const std::uintptr_t ptrs[] = {addr(X), addr(Wt), addr(bias), addr(Y), addr(part)};
-            const std::int32_t ints[] = {
-                Cin, H, W, Cout, kH, kW, sh, sw, ph, pw, dh, dw, Ho, Wo,
-                static_cast<int>(M), static_cast<int>(K), kH * kW, HWo,
-                static_cast<int>(kz), static_cast<int>(splits > 1 ? n_out : 0)};
-            mir_dispatch_args_3d(fn, static_cast<std::uint32_t>((M + bm - 1) / bm),
-                                 static_cast<std::uint32_t>((Cout + 63) / 64),
-                                 static_cast<std::uint32_t>(splits), cfg == 1 ? 256u : 128u, ptrs, ints, {});
-            if (part) {
-                CUfunction ffn = mir_function({MirKind::ConvAux, 7u, Dtype::FP32});
-                const std::uintptr_t fptrs[] = {addr(part), addr(Y)};
-                const std::int32_t fints[] = {static_cast<int>(n_out), static_cast<int>(splits - 1)};
-                mir_dispatch_args_3d(ffn, grid1d_blocks(n_out, 256), 1u, 1u, 256u, fptrs, fints, {});
-                cuda_free(part);
-            }
-            return true;
-        }
+    if (idx32 && launch_igemm_mma(X, Wt, bias, Y, Cin, H, W, Cout, kH, kW, sh, sw, ph, pw, dh, dw,
+                                  Ho, Wo, M, K, false, false)) {
+        return true;
     }
     const long long gx = (M + 127) / 128;
     const long long gy = (Cout + 63) / 64;

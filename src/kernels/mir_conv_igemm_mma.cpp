@@ -36,7 +36,8 @@ Value* make_i32x4(Ctx& c, const std::vector<Value*>& w, std::size_t o) {
 
 }  // namespace
 
-Function* build_conv2d_igemm_mma_mir(Module& mod, bool has_bias, bool aligned_k4, int cfg_id) {
+Function* build_conv2d_igemm_mma_mir(Module& mod, bool has_bias, bool aligned_k4, int cfg_id, bool gemm,
+                                     bool split) {
     const Conv2dMmaCfg& cfg = kConv2dMmaCfgs[cfg_id == 0 ? 0 : 1];
     const int bm = static_cast<int>(cfg.bm);
     const int bn = static_cast<int>(cfg.bn);
@@ -53,10 +54,15 @@ Function* build_conv2d_igemm_mma_mir(Module& mod, bool has_bias, bool aligned_k4
     const int a_stage_chunks = bm * 4;
     const int b_stage_chunks = bn * 4;
     const int sB_chunk_base = kStages * a_stage_chunks;
+    // split: a second copy of both tiles, after the first, holds the lo halves.
+    const int lo_chunk_base = kStages * (a_stage_chunks + b_stage_chunks);
+    const int lo_byte_base = lo_chunk_base * 16;
+    const int words_per_set = 8 + 4 * b_chunks;
 
     std::vector<Type> params(5, Type::ptr());
     params.insert(params.end(), 20, Type::i32());
-    Function* fn = mod.create_function("mir_conv2d_igemm_mma", Type::void_type(), params);
+    Function* fn = mod.create_function(split ? "mir_conv2d_igemm_mma_x3" : "mir_conv2d_igemm_mma",
+                                       Type::void_type(), params);
     brass::codegen::KernelBuilder kb(mod, fn);
     Ctx c(kb);
     auto p = entry_params(c, fn);
@@ -92,7 +98,7 @@ Function* build_conv2d_igemm_mma_mir(Module& mod, bool has_bias, bool aligned_k4
     Value* Y = c.b.build_select(split0, p[3], c.b.build_add(p[4], c.b.build_shl(part_off, kb.const_i64(2))));
     Value* KT = c.b.build_lshr(c.b.build_add(c.b.build_sub(k_end, k_begin), c.i32(kBk - 1)), c.i32(5));
 
-    Value* smem = kb.shared_alloc_u16(static_cast<std::uint32_t>(kStages * (bm + bn) * kBk));
+    Value* smem = kb.shared_alloc_u16(static_cast<std::uint32_t>(kStages * (bm + bn) * kBk * (split ? 2 : 1)));
     Value* sA_base = c.b.build_trunc_i32(smem);
     Value* sB_base = c.b.build_add(sA_base, c.i32(kStages * a_stage_bytes));
 
@@ -136,25 +142,33 @@ Function* build_conv2d_igemm_mma_mir(Module& mod, bool has_bias, bool aligned_k4
                                      c.b.build_add(c.b.build_mul(ih0, W), iw0));
     }
 
-    // B loader: chunk i is output channel n0 + row, 8 consecutive k at ch * 8.
-    std::vector<Value*> b_chunk_off(static_cast<std::size_t>(b_chunks));
-    std::vector<Value*> b_row(static_cast<std::size_t>(b_chunks));
-    std::vector<Value*> b_row_ok(static_cast<std::size_t>(b_chunks));
-    std::vector<Value*> b_k_lane(static_cast<std::size_t>(b_chunks));
-    for (int i = 0; i < b_chunks; ++i) {
-        const auto iu = static_cast<std::size_t>(i);
-        Value* lin = (i == 0) ? tid : c.b.build_add(tid, c.i32(i * threads));
-        Value* row = c.b.build_lshr(lin, c.i32(2));
-        Value* ch = c.b.build_and(lin, c.i32(3));
-        b_chunk_off[iu] = c.b.build_add(c.i32(sB_chunk_base), swz_chunk(c, row, ch));
-        Value* oc = c.b.build_add(n0, row);
-        b_row_ok[iu] = c.b.build_slt(oc, Cout);
-        Value* safe_oc = c.b.build_select(b_row_ok[iu], oc, c.i32(0));
-        b_row[iu] = c.b.build_add(
-            Wt, c.b.build_shl(c.b.build_mul(c.b.build_zext_i64(safe_oc), c.b.build_zext_i64(Ktot)),
-                              kb.const_i64(2)));
-        b_k_lane[iu] = c.b.build_shl(ch, c.i32(3));
-    }
+    // Row-major chunk loader (Wt, and X in GEMM mode): chunk i is row r0 +
+    // row of a K-contiguous matrix, 8 consecutive k at ch * 8, so 4 threads
+    // read a row's 128 bytes.
+    struct RowChunks {
+        std::vector<Value*> smem_chunk, row_ptr, row_ok, k_lane;
+    };
+    auto row_chunks = [&](int chunks, Value* base, Value* r0, Value* rows, int chunk_base) {
+        RowChunks rc;
+        for (int i = 0; i < chunks; ++i) {
+            Value* lin = (i == 0) ? tid : c.b.build_add(tid, c.i32(i * threads));
+            Value* row = c.b.build_lshr(lin, c.i32(2));
+            Value* ch = c.b.build_and(lin, c.i32(3));
+            rc.smem_chunk.push_back(c.b.build_add(c.i32(chunk_base), swz_chunk(c, row, ch)));
+            Value* g_row = c.b.build_add(r0, row);
+            Value* ok = c.b.build_slt(g_row, rows);
+            Value* safe = c.b.build_select(ok, g_row, c.i32(0));
+            rc.row_ok.push_back(ok);
+            rc.row_ptr.push_back(c.b.build_add(
+                base, c.b.build_shl(c.b.build_mul(c.b.build_zext_i64(safe), c.b.build_zext_i64(Ktot)),
+                                    kb.const_i64(2))));
+            rc.k_lane.push_back(c.b.build_shl(ch, c.i32(3)));
+        }
+        return rc;
+    };
+    const RowChunks bw_rows = row_chunks(b_chunks, Wt, n0, Cout, sB_chunk_base);
+    const int a_chunks = (bm * 4) / threads;
+    const RowChunks ax_rows = gemm ? row_chunks(a_chunks, X, m0, M, 0) : RowChunks{};
 
     // ldmatrix lane addresses (kk = 0; kk = 1 is addr ^ 32).
     Value* a_lane_row = c.b.build_and(lane, c.i32(15));
@@ -176,12 +190,80 @@ Function* build_conv2d_igemm_mma_mir(Module& mod, bool has_bias, bool aligned_k4
         b_ld_off[static_cast<std::size_t>(j)] = c.b.build_add(sB_base, swz_bytes(c, row, b_lane_ch));
     }
 
-    // Fetch the next tile into registers: 2 rows x 4 packed words of A and
-    // b_chunks x 4 words of B, FP32 rounded to FP16 pairs.
+    // Pack 8 FP32 into the tile words: 4 FP16 pairs, or (split) 4 BF16 hi
+    // pairs then 4 BF16 lo pairs, x = hi + lo to ~17 bits.
+    auto pack8 = [&](const std::array<Value*, 8>& v) -> std::vector<Value*> {
+        std::vector<Value*> out;
+        if (!split) {
+            for (int pr = 0; pr < 4; ++pr) out.push_back(kb.pack_f16x2(v[2 * pr], v[2 * pr + 1]));
+            return out;
+        }
+        std::array<Value*, 8> hb{}, lb{};
+        for (std::size_t e = 0; e < 8; ++e) {
+            hb[e] = kb.f32_to_bf16(v[e]);
+            lb[e] = kb.f32_to_bf16(c.b.build_sub(v[e], kb.bf16_to_f32(hb[e])));
+        }
+        auto pair = [&](Value* lo16, Value* hi16) {
+            return c.b.build_or(c.b.build_and(lo16, c.i32(0xffff)), c.b.build_shl(hi16, c.i32(16)));
+        };
+        for (std::size_t pr = 0; pr < 4; ++pr) out.push_back(pair(hb[2 * pr], hb[2 * pr + 1]));
+        for (std::size_t pr = 0; pr < 4; ++pr) out.push_back(pair(lb[2 * pr], lb[2 * pr + 1]));
+        return out;
+    };
+    const std::size_t chunk_words = split ? 8u : 4u;
+
+    // One row chunk: 8 consecutive FP32 of a row, packed.
+    auto load_row_chunk = [&](const RowChunks& rc, int i, Value* k0) -> std::vector<Value*> {
+        const auto iu = static_cast<std::size_t>(i);
+        Value* kb0 = c.b.build_add(k0, rc.k_lane[iu]);
+        auto scalar = [&]() -> std::vector<Value*> {
+            std::array<Value*, 8> v{};
+            for (int e = 0; e < 8; ++e) {
+                Value* kk = c.b.build_add(kb0, c.i32(e));
+                Value* ok = c.b.build_and(rc.row_ok[iu], c.b.build_slt(kk, k_end));
+                Value* skk = c.b.build_select(ok, kk, c.i32(0));
+                v[static_cast<std::size_t>(e)] =
+                    c.b.build_select(ok, kb.load_f32(ptr_at(c, rc.row_ptr[iu], skk, 4)), c.f32(0.0f));
+            }
+            return pack8(v);
+        };
+        if (!aligned_k4) return scalar();
+        Value* full = c.b.build_and(rc.row_ok[iu], c.b.build_sle(c.b.build_add(kb0, c.i32(8)), k_end));
+        return emit_if_else_values(
+            c, full, std::vector<Type>(chunk_words, Type::i32()),
+            [&]() -> std::vector<Value*> {
+                Value* src = ptr_at(c, rc.row_ptr[iu], kb0, 4);
+                Value* lo = kb.vload_f32x4(src);
+                Value* hi = kb.vload_f32x4(src, 16);
+                std::array<Value*, 8> v{};
+                for (std::uint32_t e = 0; e < 4; ++e) {
+                    v[e] = c.b.build_vextract_lane(lo, e);
+                    v[4 + e] = c.b.build_vextract_lane(hi, e);
+                }
+                return pack8(v);
+            },
+            scalar);
+    };
+
+    // Fetch the next tile into registers: 2 x 4 packed words of A then
+    // b_chunks x 4 words of B (words_per_set), and with split a second set,
+    // the lo halves, after the first.
     auto fetch = [&](Value* kt) -> std::vector<Value*> {
         Value* k0 = c.b.build_add(k_begin, c.b.build_shl(kt, c.i32(5)));
-        std::vector<Value*> words;
-        words.reserve(static_cast<std::size_t>(8 + 4 * b_chunks));
+        std::vector<Value*> hi_words, lo_words;
+        auto add = [&](const std::vector<Value*>& w) {
+            hi_words.insert(hi_words.end(), w.begin(), w.begin() + 4);
+            if (split) lo_words.insert(lo_words.end(), w.begin() + 4, w.end());
+        };
+        auto finish = [&] {
+            for (int i = 0; i < b_chunks; ++i) add(load_row_chunk(bw_rows, i, k0));
+            hi_words.insert(hi_words.end(), lo_words.begin(), lo_words.end());
+            return hi_words;
+        };
+        if (gemm) {
+            for (int i = 0; i < a_chunks; ++i) add(load_row_chunk(ax_rows, i, k0));
+            return finish();
+        }
 
         // The thread's 8 k decode once (two divisions), then step (ic, kh, kw).
         Value* gk = c.b.build_add(k0, c.b.build_shl(a_ch, c.i32(3)));
@@ -221,93 +303,75 @@ Function* build_conv2d_igemm_mma_mir(Module& mod, bool has_bias, bool aligned_k4
                 Value* x = kb.load_f32(c.b.build_add(X, c.b.build_shl(c.b.build_zext_i64(off), kb.const_i64(2))));
                 v[qu] = c.b.build_select(ok, x, c.f32(0.0f));
             }
-            for (int pr = 0; pr < 4; ++pr) words.push_back(kb.pack_f16x2(v[2 * pr], v[2 * pr + 1]));
+            add(pack8(v));
         }
-
-        for (int i = 0; i < b_chunks; ++i) {
-            const auto iu = static_cast<std::size_t>(i);
-            Value* kb0 = c.b.build_add(k0, b_k_lane[iu]);
-            auto scalar = [&]() -> std::vector<Value*> {
-                std::vector<Value*> res(4);
-                for (int pr = 0; pr < 4; ++pr) {
-                    Value* hv[2];
-                    for (int h = 0; h < 2; ++h) {
-                        Value* kk = c.b.build_add(kb0, c.i32(2 * pr + h));
-                        Value* ok = c.b.build_and(b_row_ok[iu], c.b.build_slt(kk, k_end));
-                        Value* skk = c.b.build_select(ok, kk, c.i32(0));
-                        hv[h] = c.b.build_select(ok, kb.load_f32(ptr_at(c, b_row[iu], skk, 4)), c.f32(0.0f));
-                    }
-                    res[static_cast<std::size_t>(pr)] = kb.pack_f16x2(hv[0], hv[1]);
-                }
-                return res;
-            };
-            std::vector<Value*> bw;
-            if (aligned_k4) {
-                Value* full = c.b.build_and(b_row_ok[iu], c.b.build_sle(c.b.build_add(kb0, c.i32(8)), k_end));
-                bw = emit_if_else_values(
-                    c, full, std::vector<Type>(4, Type::i32()),
-                    [&]() -> std::vector<Value*> {
-                        Value* src = ptr_at(c, b_row[iu], kb0, 4);
-                        Value* lo = kb.vload_f32x4(src);
-                        Value* hi = kb.vload_f32x4(src, 16);
-                        return {kb.pack_f16x2(c.b.build_vextract_lane(lo, 0), c.b.build_vextract_lane(lo, 1)),
-                                kb.pack_f16x2(c.b.build_vextract_lane(lo, 2), c.b.build_vextract_lane(lo, 3)),
-                                kb.pack_f16x2(c.b.build_vextract_lane(hi, 0), c.b.build_vextract_lane(hi, 1)),
-                                kb.pack_f16x2(c.b.build_vextract_lane(hi, 2), c.b.build_vextract_lane(hi, 3))};
-                    },
-                    scalar);
-            } else {
-                bw = scalar();
-            }
-            words.insert(words.end(), bw.begin(), bw.end());
-        }
-        return words;
+        return finish();
     };
 
     auto store = [&](Value* st, const std::vector<Value*>& words) {
-        Value* a_off = c.b.build_mul(st, c.i32(a_stage_chunks));
-        for (int r = 0; r < 2; ++r) {
-            kb.shared_store_i32x4_indexed(
-                smem, c.b.build_add(a_chunk_off[static_cast<std::size_t>(r)], a_off),
-                make_i32x4(c, words, static_cast<std::size_t>(4 * r)));
-        }
-        Value* b_off = c.b.build_mul(st, c.i32(b_stage_chunks));
-        for (int i = 0; i < b_chunks; ++i) {
-            kb.shared_store_i32x4_indexed(
-                smem, c.b.build_add(b_chunk_off[static_cast<std::size_t>(i)], b_off),
-                make_i32x4(c, words, static_cast<std::size_t>(8 + 4 * i)));
+        for (int set = 0; set < (split ? 2 : 1); ++set) {
+            const std::size_t w0 = static_cast<std::size_t>(set * words_per_set);
+            Value* base = c.i32(set * lo_chunk_base);
+            Value* a_off = c.b.build_add(base, c.b.build_mul(st, c.i32(a_stage_chunks)));
+            for (int r = 0; r < 2; ++r) {
+                const auto ru = static_cast<std::size_t>(r);
+                Value* chunk = gemm ? ax_rows.smem_chunk[ru] : a_chunk_off[ru];
+                kb.shared_store_i32x4_indexed(smem, c.b.build_add(chunk, a_off),
+                                              make_i32x4(c, words, w0 + 4 * ru));
+            }
+            Value* b_off = c.b.build_add(base, c.b.build_mul(st, c.i32(b_stage_chunks)));
+            for (int i = 0; i < b_chunks; ++i) {
+                kb.shared_store_i32x4_indexed(
+                    smem, c.b.build_add(bw_rows.smem_chunk[static_cast<std::size_t>(i)], b_off),
+                    make_i32x4(c, words, w0 + static_cast<std::size_t>(8 + 4 * i)));
+            }
         }
     };
 
+    // split: acc += A_hi B_hi + A_hi B_lo + A_lo B_hi (the lo lo term is
+    // below the sum's rounding), all BF16 products into FP32.
+    const char* mma_sym = split ? "ptx_mma_m16n8k16_bf16_f32" : "ptx_mma_m16n8k16_f16_f32";
     auto emit_mma = [&](Value* st, std::vector<Value*>& accs) {
         Value* a_st_off = c.b.build_mul(st, c.i32(a_stage_bytes));
         Value* b_st_off = c.b.build_mul(st, c.i32(b_stage_bytes));
         for (int kk = 0; kk < 2; ++kk) {
-            auto a_addr = [&](int i) -> Value* {
+            auto a_addr = [&](int i, int set) -> Value* {
                 Value* p0 = c.b.build_add(a_ld_off[static_cast<std::size_t>(i)], a_st_off);
+                if (set) p0 = c.b.build_add(p0, c.i32(lo_byte_base));
                 return (kk == 0) ? p0 : c.b.build_xor(p0, c.i32(32));
             };
-            auto b_addr = [&](int j) -> Value* {
+            auto b_addr = [&](int j, int set) -> Value* {
                 Value* p0 = c.b.build_add(b_ld_off[static_cast<std::size_t>(j)], b_st_off);
+                if (set) p0 = c.b.build_add(p0, c.i32(lo_byte_base));
                 return (kk == 0) ? p0 : c.b.build_xor(p0, c.i32(32));
             };
-            std::vector<Value*> b0(static_cast<std::size_t>(nt));
-            std::vector<Value*> b1(static_cast<std::size_t>(nt));
-            for (int j = 0; j < nt / 2; ++j) {
-                Value* r = c.b.build_call("ptx_ldmatrix_x4", Type::i32x4(), {b_addr(j)});
-                const auto j2 = static_cast<std::size_t>(2 * j);
-                b0[j2] = c.b.build_vextract_lane(r, 0);
-                b1[j2] = c.b.build_vextract_lane(r, 1);
-                b0[j2 + 1u] = c.b.build_vextract_lane(r, 2);
-                b1[j2 + 1u] = c.b.build_vextract_lane(r, 3);
-            }
+            auto load_b = [&](int set, std::vector<Value*>& b0, std::vector<Value*>& b1) {
+                b0.assign(static_cast<std::size_t>(nt), nullptr);
+                b1.assign(static_cast<std::size_t>(nt), nullptr);
+                for (int j = 0; j < nt / 2; ++j) {
+                    Value* r = c.b.build_call("ptx_ldmatrix_x4", Type::i32x4(), {b_addr(j, set)});
+                    const auto j2 = static_cast<std::size_t>(2 * j);
+                    b0[j2] = c.b.build_vextract_lane(r, 0);
+                    b1[j2] = c.b.build_vextract_lane(r, 1);
+                    b0[j2 + 1u] = c.b.build_vextract_lane(r, 2);
+                    b1[j2 + 1u] = c.b.build_vextract_lane(r, 3);
+                }
+            };
+            std::vector<Value*> bh0, bh1, bl0, bl1;
+            load_b(0, bh0, bh1);
+            if (split) load_b(1, bl0, bl1);
             for (int i = 0; i < mt; ++i) {
-                Value* af = c.b.build_call("ptx_ldmatrix_x4", Type::i32x4(), {a_addr(i)});
+                Value* ah = c.b.build_call("ptx_ldmatrix_x4", Type::i32x4(), {a_addr(i, 0)});
+                Value* al = split ? c.b.build_call("ptx_ldmatrix_x4", Type::i32x4(), {a_addr(i, 1)}) : nullptr;
                 for (int j = 0; j < nt; ++j) {
                     const auto idx = static_cast<std::size_t>(i * nt + j);
                     const auto ju = static_cast<std::size_t>(j);
-                    accs[idx] = c.b.build_call("ptx_mma_m16n8k16_f16_f32", Type::f32x4(),
-                                               {af, b0[ju], b1[ju], accs[idx]});
+                    Value* acc = accs[idx];
+                    if (split) {
+                        acc = c.b.build_call(mma_sym, Type::f32x4(), {al, bh0[ju], bh1[ju], acc});
+                        acc = c.b.build_call(mma_sym, Type::f32x4(), {ah, bl0[ju], bl1[ju], acc});
+                    }
+                    accs[idx] = c.b.build_call(mma_sym, Type::f32x4(), {ah, bh0[ju], bh1[ju], acc});
                 }
             }
         }

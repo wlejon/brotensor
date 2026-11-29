@@ -32,10 +32,13 @@ void cmp(const Tensor& cpu, const Tensor& g, const char* tag) {
     compare_tensors(cpu, download_to_host(g), tag, 1e-4f, 1e-4f);
 }
 
-// {M, N, K}: tiled (whole + ragged tiles, unaligned K), then skinny M.
+// {M, N, K}: tiled (whole + ragged tiles, unaligned K), then skinny M, then
+// tensor-core sized (M N K >= 2^24, BF16 hi + lo operands; one split-K, one
+// with K % 4 != 0), held to the same tolerance as the FP32 kernels.
 constexpr int kShapes[][3] = {
     {64, 64, 16}, {130, 77, 301}, {257, 129, 1030}, {65, 200, 67},
     {1, 257, 300}, {3, 64, 129}, {8, 70, 33}, {5, 31, 4097},
+    {157, 768, 768}, {300, 515, 333},
 };
 
 void run_matmul(int M, int N, int K, uint64_t seed) {
