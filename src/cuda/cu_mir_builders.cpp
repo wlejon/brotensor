@@ -6,6 +6,7 @@
 #include "../kernels/mir_conv_aux.h"
 #include "../kernels/mir_conv_direct.h"
 #include "../kernels/mir_conv_igemm_f32.h"
+#include "../kernels/mir_conv_igemm_mma.h"
 #include "../kernels/mir_conv_int8w.h"
 #include "../kernels/mir_conv_mma.h"
 #include "../kernels/mir_copy.h"
@@ -72,6 +73,10 @@ void configure_mir_ptx_options(const MirKey& k, brass::target::PtxOptions& opts)
     } else if (k.kind == MirKind::Conv2dMma) {
         const auto cfg = static_cast<std::size_t>((k.op >> 4) & 0x0fu);
         const kernels::Conv2dMmaCfg& tc = kernels::kConv2dMmaCfgs[cfg < 2u ? cfg : 0u];
+        opts.maxntid[0] = tc.threads;
+        opts.minnctapersm = tc.min_ctas_per_sm;
+    } else if (k.kind == MirKind::Conv2dIgemmF32 && k.op == 1u) {
+        const kernels::Conv2dMmaCfg& tc = kernels::kConv2dMmaCfgs[(k.flags & 8u) != 0 ? 1 : 0];
         opts.maxntid[0] = tc.threads;
         opts.minnctapersm = tc.min_ctas_per_sm;
     } else if (k.kind == MirKind::Conv2dIgemmF32) {
@@ -303,6 +308,10 @@ brass::Function* build_mir_kernel(brass::Module& mod, const MirKey& k) {
             return kernels::build_conv2d_mma_mir(mod, spec);
         }
         case MirKind::Conv2dIgemmF32:
+            if (k.op == 1u) {
+                return kernels::build_conv2d_igemm_mma_mir(
+                    mod, (k.flags & 1u) != 0, (k.flags & 2u) != 0, (k.flags & 8u) != 0 ? 1 : 0);
+            }
             return kernels::build_conv2d_igemm_f32_mir(
                 mod, (k.flags & 1u) != 0, (k.flags & 2u) != 0, (k.flags & 4u) != 0);
         case MirKind::ConvAux:

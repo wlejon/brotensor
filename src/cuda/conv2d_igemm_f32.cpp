@@ -37,6 +37,49 @@ bool conv2d_igemm_f32(const float* X, const float* Wt, const float* bias, float*
     const int HWo = Ho * Wo;
     const bool vec_store = (HWo % 4 == 0) && (addr(Y) % 16u == 0u);
     const bool idx32 = static_cast<long long>(N) * Cin * H * W < 0x7fffffffLL;
+    const long long n_out = static_cast<long long>(N) * Cout * HWo;
+
+    // Compute-bound convs go to the tensor cores: X and Wt round to FP16 as
+    // they are staged, products accumulate in FP32 (the precision cuDNN's
+    // default TF32 convolutions keep).
+    if (idx32 && supports_sm80() && Cout >= 16 && M * Cout * K >= (1LL << 24) &&
+        n_out < 65535LL * 32 * 256) {
+        const long long sms = sm_count();
+        const int cfg = ((M + 127) / 128) * ((Cout + 63) / 64) >= 2 * sms ? 1 : 0;
+        const long long bm = cfg == 1 ? 128 : 64;
+        const long long tiles = ((M + bm - 1) / bm) * ((Cout + 63) / 64);
+        if ((M + bm - 1) / bm <= 0x7fffffffLL && (Cout + 63) / 64 <= 65535) {
+            const long long slots = sms * (cfg == 1 ? 2 : 3);
+            long long splits = 1;
+            if (tiles < slots) splits = std::clamp(std::min((slots + tiles - 1) / tiles, K / 256), 1LL, 16LL);
+            const long long kz = ((K + splits - 1) / splits + 31) / 32 * 32;
+            splits = (K + kz - 1) / kz;
+            float* part = splits > 1
+                ? static_cast<float*>(cuda_alloc(static_cast<std::size_t>((splits - 1) * n_out) * sizeof(float)))
+                : nullptr;
+            const bool aligned_k4 = (K % 4 == 0) && (addr(Wt) % 16u == 0u);
+            const std::uint8_t flags = static_cast<std::uint8_t>(
+                (bias != nullptr ? 1u : 0u) | (aligned_k4 ? 2u : 0u) | (cfg == 1 ? 8u : 0u));
+            CUfunction fn = mir_function(
+                {MirKind::Conv2dIgemmF32, 1u, Dtype::FP32, Dtype::FP32, 1, Dtype::FP32, flags});
+            const std::uintptr_t ptrs[] = {addr(X), addr(Wt), addr(bias), addr(Y), addr(part)};
+            const std::int32_t ints[] = {
+                Cin, H, W, Cout, kH, kW, sh, sw, ph, pw, dh, dw, Ho, Wo,
+                static_cast<int>(M), static_cast<int>(K), kH * kW, HWo,
+                static_cast<int>(kz), static_cast<int>(splits > 1 ? n_out : 0)};
+            mir_dispatch_args_3d(fn, static_cast<std::uint32_t>((M + bm - 1) / bm),
+                                 static_cast<std::uint32_t>((Cout + 63) / 64),
+                                 static_cast<std::uint32_t>(splits), cfg == 1 ? 256u : 128u, ptrs, ints, {});
+            if (part) {
+                CUfunction ffn = mir_function({MirKind::ConvAux, 7u, Dtype::FP32});
+                const std::uintptr_t fptrs[] = {addr(part), addr(Y)};
+                const std::int32_t fints[] = {static_cast<int>(n_out), static_cast<int>(splits - 1)};
+                mir_dispatch_args_3d(ffn, grid1d_blocks(n_out, 256), 1u, 1u, 256u, fptrs, fints, {});
+                cuda_free(part);
+            }
+            return true;
+        }
+    }
     const long long gx = (M + 127) / 128;
     const long long gy = (Cout + 63) / 64;
     if (gx > 0x7fffffffLL || gy > 65535) return false;
@@ -44,7 +87,6 @@ bool conv2d_igemm_f32(const float* X, const float* Wt, const float* bias, float*
     // Split K when the grid leaves SMs idle (two blocks fit an SM), keeping
     // at least 8 K tiles a split. Split 0 writes Y; the rest go to a
     // workspace the fold adds into Y.
-    const long long n_out = static_cast<long long>(N) * Cout * HWo;
     const long long slots = 2LL * sm_count();
     long long splits = 1;
     if (gx * gy < slots && n_out < 65535LL * 32 * 256) {  // the fold's grid is not strided

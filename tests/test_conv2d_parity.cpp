@@ -18,6 +18,9 @@
 #include <brotensor/ops.h>
 #include <brotensor/tensor.h>
 
+#include <cstdint>
+#include <cstring>
+
 using namespace bt_parity;
 using brotensor::Tensor;
 using brotensor::Device;
@@ -34,13 +37,30 @@ inline int out_dim(int in, int pad, int dil, int k, int stride) {
 }
 
 // ─── forward ───────────────────────────────────────────────────────────────
-void run_fwd(const ConvCfg& c, bool has_bias, uint64_t seed) {
+// Round to the nearest value with an FP16 mantissa, so a GPU kernel that
+// stages FP32 operands as FP16 (large FP32 convs on the tensor cores)
+// multiplies exactly the values the CPU reference does.
+void round_to_fp16_mantissa(Tensor& t) {
+    float* p = static_cast<float*>(t.data);
+    for (std::size_t i = 0; i < t.size(); ++i) {
+        std::uint32_t u;
+        std::memcpy(&u, &p[i], 4);
+        u = (u + 0x1000u) & ~0x1fffu;
+        std::memcpy(&p[i], &u, 4);
+    }
+}
+
+void run_fwd(const ConvCfg& c, bool has_bias, uint64_t seed, bool fp16_operands = false) {
     SplitMix64 rng(seed);
     const int Cg_in = c.C_in / c.groups;
     Tensor X = Tensor::mat(c.N, c.C_in * c.H * c.W);
     Tensor Wt = Tensor::mat(c.C_out, Cg_in * c.kH * c.kW);
     fill_random(X, rng, 0.5f);
     fill_random(Wt, rng, 0.5f);
+    if (fp16_operands) {
+        round_to_fp16_mantissa(X);
+        round_to_fp16_mantissa(Wt);
+    }
     Tensor B;
     Tensor* Bp = nullptr;
     if (has_bias) {
@@ -286,6 +306,12 @@ const ConvCfg kIgemmFreq {2, 12, 64, 37, 70, 8, 1,  4,1, 2,0, 1,1, 1};
 const ConvCfg kIgemm1D   {2, 5, 1, 1001, 33, 1, 8,  1,4, 0,0, 1,1, 1};
 const ConvCfg kIgemmDil  {3, 24, 1, 333, 3, 1, 3,  1,1, 0,4, 1,4, 1};
 const ConvCfg kIgemm3x3  {2, 40, 9, 30, 130, 3, 3,  1,1, 1,1, 1,1, 1};
+// Tensor-core sized (M Cout K >= 2^24): a dilated 1-D conv, a short
+// sequence with long K (split-K), K % 4 != 0, and a strided 3x3.
+const ConvCfg kMma1DDil  {1, 128, 1, 3001, 128, 1, 7,  1,1, 0,15, 1,5, 1};
+const ConvCfg kMmaSplitK {1, 512, 1, 100, 256, 1, 3,  1,1, 0,1, 1,1, 1};
+const ConvCfg kMmaOddK   {1, 37, 40, 41, 70, 3, 3,  1,1, 1,1, 1,1, 1};
+const ConvCfg kMmaS2     {2, 32, 64, 64, 64, 3, 3,  2,2, 1,1, 1,1, 1};
 
 } // namespace
 
@@ -301,7 +327,11 @@ BT_PARITY_TEST(conv2d_fwd_asym)          { run_fwd(kAsym,     false, 0x6007ull);
 BT_PARITY_TEST(conv2d_fwd_igemm_freq)    { run_fwd(kIgemmFreq, true,  0x6008ull); }
 BT_PARITY_TEST(conv2d_fwd_igemm_1d)      { run_fwd(kIgemm1D,   true,  0x6009ull); }
 BT_PARITY_TEST(conv2d_fwd_igemm_dil)     { run_fwd(kIgemmDil,  false, 0x600Aull); }
-BT_PARITY_TEST(conv2d_fwd_igemm_3x3)     { run_fwd(kIgemm3x3,  true,  0x600Bull); }
+BT_PARITY_TEST(conv2d_fwd_igemm_3x3)     { run_fwd(kIgemm3x3,  true,  0x600Bull, true); }
+BT_PARITY_TEST(conv2d_fwd_mma_1d_dil)    { run_fwd(kMma1DDil,  true,  0x600Cull, true); }
+BT_PARITY_TEST(conv2d_fwd_mma_splitk)    { run_fwd(kMmaSplitK, true,  0x600Dull, true); }
+BT_PARITY_TEST(conv2d_fwd_mma_odd_k)     { run_fwd(kMmaOddK,   false, 0x600Eull, true); }
+BT_PARITY_TEST(conv2d_fwd_mma_s2)        { run_fwd(kMmaS2,     true,  0x600Full, true); }
 
 // ─── backward input ────────────────────────────────────────────────────────
 BT_PARITY_TEST(conv2d_bwd_input_1x1)     { run_bwd_input(k1x1,      0x6010ull); }

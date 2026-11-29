@@ -337,6 +337,7 @@ elseif(TARGET brass)
         src/kernels/mir_conv_direct.cpp
         src/kernels/mir_conv_aux.cpp
         src/kernels/mir_conv_igemm_f32.cpp
+        src/kernels/mir_conv_igemm_mma.cpp
         src/kernels/mir_conv_int8w.cpp
         src/kernels/mir_conv_mma.cpp
         src/kernels/mir_filtered_lrelu.cpp
