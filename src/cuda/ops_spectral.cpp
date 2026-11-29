@@ -86,23 +86,15 @@ void run_spectral(std::uint32_t code, std::uint8_t flags, std::uint64_t items,
                       kernels::kSpectralBlock, ptrs, ints, flts);
 }
 
-// log2 n_fft when STFT / iSTFT frames take the block FFT (a power of two
-// within the shared-memory limit), else 0 (the DFT GEMM).
-int frame_fft_log(int n_fft) {
-    if (n_fft < 2 || (n_fft & (n_fft - 1)) != 0) return 0;
-    int l = 0;
-    while ((1 << l) < n_fft) ++l;
-    return l <= static_cast<int>(kernels::kFrameFftMaxLog) ? l : 0;
-}
-
-void run_frame_fft(std::uint32_t code, int logn, int rows,
-                   std::span<const std::uintptr_t> ptrs,
-                   std::span<const std::int32_t> ints,
-                   std::span<const float> flts) {
-    if (rows <= 0) return;
+// ints end with the frame count (rows), which sets the grid.
+void run_frame_fft(std::uint32_t code, int logn, std::span<const std::uintptr_t> ptrs,
+                   std::span<const std::int32_t> ints, std::span<const float> flts) {
+    const std::uint32_t rows = static_cast<std::uint32_t>(ints.back());
+    if (rows == 0) return;
     CUfunction fn = mir_function(MirKey{MirKind::Spectral, code, Dtype::FP32, Dtype::FP32, 1, Dtype::FP32,
                                         static_cast<std::uint8_t>(logn)});
-    mir_dispatch_args_3d(fn, static_cast<std::uint32_t>(rows), 1u, 1u, kernels::kSpectralBlock, ptrs, ints, flts);
+    const std::uint32_t gx = std::min(rows, kernels::kFrameFftGridX);
+    mir_dispatch_args_3d(fn, gx, (rows + gx - 1) / gx, 1u, kernels::kSpectralBlock, ptrs, ints, flts);
 }
 
 // Handles overlapping rows (hop < win) safely via MirKind::Copy2d, unlike
@@ -426,12 +418,12 @@ void stft(const Tensor& signal, const Tensor& window, int N, int n_fft, int hop,
         base = padded.data;
     }
     const float norm = normalized ? static_cast<float>(1.0 / std::sqrt(static_cast<double>(n_fft))) : 1.0f;
-    if (const int logn = frame_fft_log(n_fft); logn > 0) {
+    if (const int logn = kernels::frame_fft_log(n_fft); logn > 0) {
         const std::uintptr_t ptrs[] = {addr(base), addr(window.data), addr(spec.data)};
         const std::int32_t ints[] = {i32(hop), i32(win), i32(g.pad_lo), i32(g.bins), i32(g.frames),
-                                     i32(g.padded_len)};
+                                     i32(g.padded_len), i32(N * g.frames)};
         const float flts[] = {norm};
-        run_frame_fft(SP_STFT_FFT, logn, N * g.frames, ptrs, ints, flts);
+        run_frame_fft(SP_STFT_FFT, logn, ptrs, ints, flts);
         return;
     }
     Basis b;
@@ -489,11 +481,11 @@ void istft(const Tensor& spec, const Tensor& window, int N, int signal_len, int 
     if (N == 0) return;
     Tensor F = Tensor::empty_on(spec.device, N * g.frames, win, Dtype::FP32);
     const float scale = static_cast<float>((normalized ? std::sqrt(static_cast<double>(n_fft)) : 1.0) / n_fft);
-    if (const int logn = frame_fft_log(n_fft); logn > 0) {
+    if (const int logn = kernels::frame_fft_log(n_fft); logn > 0) {
         const std::uintptr_t ptrs[] = {addr(spec.data), addr(window.data), addr(F.data)};
-        const std::int32_t ints[] = {i32(win), i32(g.pad_lo), i32(g.bins)};
+        const std::int32_t ints[] = {i32(win), i32(g.pad_lo), i32(g.bins), i32(N * g.frames)};
         const float flts[] = {scale};
-        run_frame_fft(SP_ISTFT_FFT, logn, N * g.frames, ptrs, ints, flts);
+        run_frame_fft(SP_ISTFT_FFT, logn, ptrs, ints, flts);
     } else {
         Basis b;
         b.mode = BASIS_C2R;

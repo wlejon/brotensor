@@ -1,6 +1,7 @@
 #include "vk_mir_cache.h"
 
 #include "../kernels/mir_attn_small.h"
+#include "shaders/op_codes.h"
 #include "../kernels/mir_audio.h"
 #include "../kernels/mir_conv_cm.h"
 #include "../kernels/mir_conv_direct.h"
@@ -182,8 +183,10 @@ const brass::target::SpirvKernel* compile_mir(const MirKey& k) {
             fn = kernels::build_audio_mir(mod, k.op, k.dt0, k.flags & 0x0fu, (k.flags & 0x10u) != 0);
             break;
         case MirKind::Spectral:
-            fn = kernels::build_spectral_mir(
-                mod, k.op, k.flags & 0x03u, (k.flags & 0x04u) != 0, (k.flags & 0x08u) != 0);
+            fn = (k.op == SP_STFT_FFT || k.op == SP_ISTFT_FFT)  // flags = log2 n_fft
+                ? kernels::build_spectral_mir(mod, k.op, k.flags, false, false)
+                : kernels::build_spectral_mir(
+                      mod, k.op, k.flags & 0x03u, (k.flags & 0x04u) != 0, (k.flags & 0x08u) != 0);
             break;
         case MirKind::AttnAux:
             fn = kernels::build_attn_aux_mir(mod, k.op, k.dt0, k.flags != 0);

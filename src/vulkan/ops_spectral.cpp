@@ -66,6 +66,17 @@ void run_spectral(DeviceCtx& d, std::uint32_t op, std::uint8_t flags, std::uint6
                       ptrs, ints, flts);
 }
 
+// SP_STFT_FFT / SP_ISTFT_FFT: one workgroup a frame; ints end with the frame count.
+void run_frame_fft(DeviceCtx& d, std::uint32_t op, int logn, std::span<const std::uint64_t> ptrs,
+                   std::span<const std::int32_t> ints, std::span<const float> flts) {
+    const std::uint32_t rows = static_cast<std::uint32_t>(ints.back());
+    if (rows == 0) return;
+    const MirKernel mk = mir_kernel(
+        d, MirKey{MirKind::Spectral, op, Dtype::FP32, Dtype::FP32, 1, Dtype::FP32, static_cast<std::uint8_t>(logn)});
+    const std::uint32_t gx = std::min(rows, kernels::kFrameFftGridX);
+    mir_dispatch_args_3d(d, mk, gx, (rows + gx - 1) / gx, 1u, ptrs, ints, flts);
+}
+
 struct Basis {
     std::uint32_t mode = BASIS_R2C;
     int L = 1, sign = -1, tofs = 0;
@@ -309,9 +320,18 @@ void stft(const Tensor& signal, const Tensor& window, int N, int n_fft, int hop,
         audio_pad1d(d, signal, N, L, n_fft / 2, n_fft - n_fft / 2, 1, padded);
         base = addr(padded.data);
     }
+    const float norm = normalized ? static_cast<float>(1.0 / std::sqrt(static_cast<double>(n_fft))) : 1.0f;
+    if (const int logn = kernels::frame_fft_log(n_fft); logn > 0) {
+        const std::uint64_t ptrs[] = {base, addr(window.data), addr(spec.data)};
+        const std::int32_t ints[] = {i32(hop), i32(win), i32(g.pad_lo), i32(g.bins), i32(g.frames),
+                                     i32(g.padded_len), i32(N * g.frames)};
+        const float flts[] = {norm};
+        run_frame_fft(d, SP_STFT_FFT, logn, ptrs, ints, flts);
+        return;
+    }
     Basis b;
     b.mode = BASIS_R2C; b.L = n_fft; b.sign = -1; b.tofs = g.pad_lo; b.win = addr(window.data);
-    b.scale = normalized ? static_cast<float>(1.0 / std::sqrt(static_cast<double>(n_fft))) : 1.0f;
+    b.scale = norm;
     dft_gemm(d, b, base + std::uint64_t(g.pad_lo) * 4u, g.frames, win, hop, g.padded_len, N, addr(spec.data),
              2 * g.bins, 2 * g.bins, static_cast<long long>(g.frames) * 2 * g.bins, op);
 }
@@ -351,10 +371,19 @@ void istft(const Tensor& spec, const Tensor& window, int N, int signal_len, int 
     DeviceCtx& d = device_of(spec);
     // F (N frames, win) = window * irfft(spec * norm) over the window's span.
     Tensor F = Tensor::empty_on(Device::vulkan(d.index()), N * g.frames, win, Dtype::FP32);
-    Basis b;
-    b.mode = BASIS_C2R; b.L = n_fft; b.sign = +1; b.tofs = g.pad_lo; b.win = addr(window.data); b.weights = true;
-    b.scale = static_cast<float>((normalized ? std::sqrt(static_cast<double>(n_fft)) : 1.0) / n_fft);
-    dft_gemm(d, b, addr(spec.data), N * g.frames, 2 * g.bins, 2 * g.bins, 0, 1, addr(F.data), win, win, 0, op);
+    const float scale = static_cast<float>((normalized ? std::sqrt(static_cast<double>(n_fft)) : 1.0) / n_fft);
+    if (const int logn = kernels::frame_fft_log(n_fft); logn > 0) {
+        const std::uint64_t ptrs[] = {addr(spec.data), addr(window.data), addr(F.data)};
+        const std::int32_t ints[] = {i32(win), i32(g.pad_lo), i32(g.bins), i32(N * g.frames)};
+        const float flts[] = {scale};
+        run_frame_fft(d, SP_ISTFT_FFT, logn, ptrs, ints, flts);
+    } else {
+        Basis b;
+        b.mode = BASIS_C2R; b.L = n_fft; b.sign = +1; b.tofs = g.pad_lo; b.win = addr(window.data);
+        b.weights = true;
+        b.scale = scale;
+        dft_gemm(d, b, addr(spec.data), N * g.frames, 2 * g.bins, 2 * g.bins, 0, 1, addr(F.data), win, win, 0, op);
+    }
     const std::uint64_t ptrs[] = {addr(F.data), addr(window.data), addr(signal.data)};
     const std::int32_t ints[] = {i32(N), i32(signal_len), i32(g.frames), i32(hop), i32(g.pad_lo),
                                  i32(win), center ? i32(n_fft / 2) : 0, i32(g.padded_len)};

@@ -6,6 +6,7 @@
 
 #include "mtl_mir_cache.h"
 
+#include "../kernels/mir_spectral.h"
 #include "../vulkan/shaders/op_codes.h"
 
 #include <brotensor/runtime.h>
@@ -32,6 +33,7 @@ void audio_pad1d(const Tensor& X, int rows, int L, int pad_left, int pad_right,
 namespace {
 
 constexpr std::uint32_t kSpectralBlock = 256;
+constexpr int kMetalFftMaxLog = 11;  // 3 n_fft floats of threadgroup memory within 32 KB
 
 [[noreturn]] void fail(const char* op, const std::string& why) {
     throw std::runtime_error(std::string("brotensor: ") + op + ": " + why);
@@ -67,6 +69,17 @@ void run_spectral(const char* op_name, std::uint32_t op, std::uint8_t flags, std
         MirKey{MirKind::Spectral, op, Dtype::FP32, Dtype::FP32, 1, Dtype::FP32, flags});
     mir_dispatch_args(mk, mir_groups_1d(static_cast<std::uint32_t>(items), 1, kSpectralBlock),
                       op_name, ptrs, ints, flts);
+}
+
+// SP_STFT_FFT / SP_ISTFT_FFT: one threadgroup a frame; ints end with the frame count.
+void run_frame_fft(const char* op_name, std::uint32_t op, int logn, std::span<const void* const> ptrs,
+                   std::span<const std::int32_t> ints, std::span<const float> flts) {
+    const std::uint32_t rows = static_cast<std::uint32_t>(ints.back());
+    if (rows == 0) return;
+    const MirKernel mk = mir_kernel(
+        MirKey{MirKind::Spectral, op, Dtype::FP32, Dtype::FP32, 1, Dtype::FP32, static_cast<std::uint8_t>(logn)});
+    const std::uint32_t gx = std::min(rows, kernels::kFrameFftGridX);
+    mir_dispatch_args_3d(mk, gx, (rows + gx - 1) / gx, 1u, op_name, ptrs, ints, flts);
 }
 
 struct Basis {
@@ -346,13 +359,22 @@ void stft(const Tensor& signal, const Tensor& window, int N, int n_fft, int hop,
         audio_pad1d(signal, N, L, n_fft / 2, n_fft - n_fft / 2, 1, padded);
         base = padded.data;
     }
+    const float norm = normalized ? static_cast<float>(1.0 / std::sqrt(static_cast<double>(n_fft))) : 1.0f;
+    if (const int logn = kernels::frame_fft_log(n_fft, kMetalFftMaxLog); logn > 0) {
+        const void* ptrs[] = {base, window.data, spec.data};
+        const std::int32_t ints[] = {i32(hop), i32(win), i32(g.pad_lo), i32(g.bins), i32(g.frames),
+                                     i32(g.padded_len), i32(N * g.frames)};
+        const float flts[] = {norm};
+        run_frame_fft(op, SP_STFT_FFT, logn, ptrs, ints, flts);
+        return;
+    }
     Basis b;
     b.mode = BASIS_R2C;
     b.L = n_fft;
     b.sign = -1;
     b.tofs = g.pad_lo;
     b.win = window.data;
-    b.scale = normalized ? static_cast<float>(1.0 / std::sqrt(static_cast<double>(n_fft))) : 1.0f;
+    b.scale = norm;
     dft_gemm(signal.device, b, byte_off(base, std::size_t(g.pad_lo) * sizeof(float)),
              g.frames, win, hop, g.padded_len, N, spec.data, 2 * g.bins, 2 * g.bins,
              static_cast<long long>(g.frames) * 2 * g.bins, op);
@@ -398,16 +420,24 @@ void istft(const Tensor& spec, const Tensor& window, int N, int signal_len, int 
     ensure(signal, N, signal_len);
     if (N == 0) return;
     Tensor F = Tensor::empty_on(spec.device, N * g.frames, win, Dtype::FP32);
-    Basis b;
-    b.mode = BASIS_C2R;
-    b.L = n_fft;
-    b.sign = +1;
-    b.tofs = g.pad_lo;
-    b.win = window.data;
-    b.weights = true;
-    b.scale = static_cast<float>((normalized ? std::sqrt(static_cast<double>(n_fft)) : 1.0) / n_fft);
-    dft_gemm(spec.device, b, spec.data, N * g.frames, 2 * g.bins, 2 * g.bins, 0, 1,
-             F.data, win, win, 0, op);
+    const float scale = static_cast<float>((normalized ? std::sqrt(static_cast<double>(n_fft)) : 1.0) / n_fft);
+    if (const int logn = kernels::frame_fft_log(n_fft, kMetalFftMaxLog); logn > 0) {
+        const void* fptrs[] = {spec.data, window.data, F.data};
+        const std::int32_t fints[] = {i32(win), i32(g.pad_lo), i32(g.bins), i32(N * g.frames)};
+        const float flts[] = {scale};
+        run_frame_fft(op, SP_ISTFT_FFT, logn, fptrs, fints, flts);
+    } else {
+        Basis b;
+        b.mode = BASIS_C2R;
+        b.L = n_fft;
+        b.sign = +1;
+        b.tofs = g.pad_lo;
+        b.win = window.data;
+        b.weights = true;
+        b.scale = scale;
+        dft_gemm(spec.device, b, spec.data, N * g.frames, 2 * g.bins, 2 * g.bins, 0, 1,
+                 F.data, win, win, 0, op);
+    }
     const void* ptrs[] = {F.data, window.data, signal.data};
     const std::int32_t ints[] = {
         i32(N), i32(signal_len), i32(g.frames), i32(hop), i32(g.pad_lo),

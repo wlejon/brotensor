@@ -318,20 +318,19 @@ Value* bitrev(Ctx& c, Value* i, int bits) {
 // One block per frame: a 2^logn point radix-2 complex FFT in shared memory.
 //   STFT (!inverse): frame (batch, f) of the padded signal, windowed over
 //     [pad_lo, pad_lo + win), forward transformed; bins written interleaved.
-//     p: base(0) win(1) spec(2) | hop(3) win_len(4) pad_lo(5) bins(6) frames(7) padded_len(8) | norm(9)
+//     p: base(0) win(1) spec(2) | hop(3) win_len(4) pad_lo(5) bins(6) frames(7) padded_len(8) rows(9) | norm(10)
 //   iSTFT (inverse): spec row's Hermitian-mirrored spectrum inverse
 //     transformed; F[row][j] = Re x[pad_lo + j] * scale * win[j].
-//     p: spec(0) win(1) F(2) | win_len(3) pad_lo(4) bins(5) | scale(6)
+//     p: spec(0) win(1) F(2) | win_len(3) pad_lo(4) bins(5) rows(6) | scale(7)
+// Row = ctaid.x + kFrameFftGridX ctaid.y; a block past rows exits whole.
 // The twiddles (cos, sin)(2 pi j / n), j < n/2, are a shared table; stage
 // len reads index j n/len.
-void build_frame_fft(Ctx& c, const std::vector<Value*>& p, int logn, bool inverse) {
+void build_frame_fft_body(Ctx& c, const std::vector<Value*>& p, int logn, bool inverse, Value* row,
+                          Value* s, Value* tw) {
     const int n = 1 << logn;
     const int half_n = n / 2;
     auto& kb = c.kb;
-    Value* s = kb.shared_alloc_f32(static_cast<std::uint32_t>(2 * n));
-    Value* tw = kb.shared_alloc_f32(static_cast<std::uint32_t>(std::max(2, n)));
     Value* tid = kb.tid_x();
-    Value* row = kb.ctaid_x();
     Value* blk = c.i32(static_cast<int>(kSpectralBlock));
     Value* nn = c.i32(n);
     Value* win = p[1];
@@ -414,7 +413,7 @@ void build_frame_fft(Ctx& c, const std::vector<Value*>& p, int logn, bool invers
 
     if (!inverse) {
         Value* bins = p[6];
-        Value* norm = p[9];
+        Value* norm = p[10];
         Value* dst = ptr_at(c, p[2], c.b.build_mul(c.b.build_zext_i64(row),
                                                    c.b.build_zext_i64(c.b.build_shl(bins, c.i32(1)))), 4);
         kb.for_range(tid, c.b.build_shl(bins, c.i32(1)), blk, [&](Value* e) {
@@ -423,7 +422,7 @@ void build_frame_fft(Ctx& c, const std::vector<Value*>& p, int logn, bool invers
     } else {
         Value* win_len = p[3];
         Value* pad_lo = p[4];
-        Value* scale = p[6];
+        Value* scale = p[7];
         Value* dst = ptr_at(c, p[2], c.b.build_mul(c.b.build_zext_i64(row), c.b.build_zext_i64(win_len)), 4);
         kb.for_range(tid, win_len, blk, [&](Value* j) {
             Value* re = kb.shared_load_f32_indexed(s, c.b.build_shl(c.b.build_add(pad_lo, j), c.i32(1)));
@@ -431,6 +430,16 @@ void build_frame_fft(Ctx& c, const std::vector<Value*>& p, int logn, bool invers
                          c.b.build_mul(c.b.build_mul(re, scale), kb.load_f32(ptr_at(c, win, j, 4))));
         });
     }
+}
+
+void build_frame_fft(Ctx& c, const std::vector<Value*>& p, int logn, bool inverse) {
+    auto& kb = c.kb;
+    const int n = 1 << logn;
+    Value* s = kb.shared_alloc_f32(static_cast<std::uint32_t>(2 * n));
+    Value* tw = kb.shared_alloc_f32(static_cast<std::uint32_t>(n));
+    Value* row = c.b.build_add(kb.ctaid_x(), c.b.build_mul(kb.ctaid_y(), c.i32(static_cast<int>(kFrameFftGridX))));
+    kb.if_then(c.b.build_slt(row, p[inverse ? 6 : 9]),
+               [&] { build_frame_fft_body(c, p, logn, inverse, row, s, tw); });
 }
 
 }  // namespace
@@ -460,11 +469,12 @@ brass::Function* build_spectral_mir(brass::Module& mod, std::uint32_t op, std::u
             params = {Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(), Type::i32()};
             break;
         case SP_STFT_FFT:
-            params = {Type::ptr(), Type::ptr(), Type::ptr(),
-                      Type::i32(), Type::i32(), Type::i32(), Type::i32(), Type::i32(), Type::i32(), Type::f32()};
+            params = {Type::ptr(), Type::ptr(), Type::ptr(), Type::i32(), Type::i32(), Type::i32(),
+                      Type::i32(), Type::i32(), Type::i32(), Type::i32(), Type::f32()};
             break;
         case SP_ISTFT_FFT:
-            params = {Type::ptr(), Type::ptr(), Type::ptr(), Type::i32(), Type::i32(), Type::i32(), Type::f32()};
+            params = {Type::ptr(), Type::ptr(), Type::ptr(), Type::i32(), Type::i32(), Type::i32(), Type::i32(),
+                      Type::f32()};
             break;
         default:
             return nullptr;
