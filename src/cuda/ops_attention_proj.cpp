@@ -229,11 +229,12 @@ struct ProjSpec {
 };
 
 // FP16 / BF16 attention with no FP32 intermediates requested: projections in
-// the input dtype on tensor cores; then one strided launch over all heads for
-// the scores (heads are hd-wide column blocks of Q and K, so the batch stride
-// is hd) into FP32 rows of pitch Lkp (Lk rounded up to 8), the masked / biased
-// softmax writing P in the input dtype (pad columns zero), and one launch
-// for P V straight into the merged (Lq, D) output. False when not taken.
+// the input dtype on tensor cores; then, a group of heads at a time, one
+// strided launch for the scores (heads are hd-wide column blocks of Q and K,
+// so the batch stride is hd) into FP32 rows of pitch Lkp (Lk rounded up to
+// 8), the masked / biased softmax writing P in the input dtype (pad columns
+// zero), and one launch for P V straight into the group's columns of the
+// merged (Lq, D) output. False when not taken.
 bool proj_attention_mma(const ProjSpec& s, int Lq, int Lk, int D, int hd) {
     const Tensor& X = *s.X;
     const Dtype dt = X.dtype;
@@ -263,14 +264,18 @@ bool proj_attention_mma(const ProjSpec& s, int Lq, int Lk, int D, int hd) {
     linear_forward_batched_fp16(*s.Wk, bias_of(s.bk), *s.C, Kv);
     linear_forward_batched_fp16(*s.Wv, bias_of(s.bv), *s.C, Vv);
 
+    // Heads run in groups whose FP32 scores stay within 16 MB, one buffer
+    // reused group to group (T5-XXL at L = 512 would otherwise hold 64 MB).
     const int sms = sm_count();
-    Tensor S = Tensor::empty_on(dev, static_cast<int>(rows), Lkp, Dtype::FP32);
-    Tensor P = Tensor::zeros_on(dev, static_cast<int>(rows), Lkp, dt);
     const long long LqLkp = static_cast<long long>(Lq) * Lkp;
-    if (!mma_gemm::launch_mir_gemm_mma_strided(dt, Q.data, D, K.data, D, S.data, Lkp, true, H,
-                                               Lq, Lkp, hd, hd, hd, LqLkp, sms)) {
-        fail(s.op, "strided score GEMM rejected an aligned shape");
-    }
+    const int hg = static_cast<int>(std::clamp<long long>((16ll << 20) / (LqLkp * 4), 1, H));
+    const long long grows = static_cast<long long>(hg) * Lq;
+    // S (FP32) and P (dt, its pad columns zero) share one allocation.
+    Tensor SP = Tensor::zeros_on(dev, static_cast<int>(grows), Lkp + Lkp / 2, Dtype::FP32);
+    Tensor S = Tensor::view(dev, SP.data, static_cast<int>(grows), Lkp, Dtype::FP32);
+    Tensor P = Tensor::view(dev, byte_off(SP.data, static_cast<std::size_t>(grows) * Lkp * 4u),
+                            static_cast<int>(grows), Lkp, dt);
+    Tensor Yc = Tensor::empty_on(dev, Lq, D, dt);
 
     const float scale = std::isnan(s.scale)
         ? static_cast<float>(1.0 / std::sqrt(static_cast<double>(hd)))
@@ -279,19 +284,30 @@ bool proj_attention_mma(const ProjSpec& s, int Lq, int Lk, int D, int hd) {
         (s.kmask ? 1u : 0u) | (s.qmask ? 2u : 0u) | 4u);
     CUfunction fn = mir_function(
         {MirKind::AttnSoftmax, s.bias ? 1u : 0u, dt, Dtype::FP32, 1, Dtype::FP32, flags});
-    const std::int32_t bhs = static_cast<std::int32_t>(
-        s.bias_hs < 0 ? static_cast<long long>(Lq) * Lk : s.bias_hs);
-    const std::uintptr_t ptrs[] = {addr(S.data), addr(P.data), addr(s.bias), addr(s.kmask),
-                                   addr(s.qmask)};
-    const std::int32_t ints[] = {static_cast<std::int32_t>(rows), Lk, Lq, 0, Lkp, Lkp, 0, bhs};
+    const long long bhs_ll = s.bias_hs < 0 ? static_cast<long long>(Lq) * Lk : s.bias_hs;
+    const std::int32_t bhs = static_cast<std::int32_t>(bhs_ll);
+    const std::size_t esz = (dt == Dtype::FP32) ? 4u : 2u;
     const float flts[] = {scale};
-    mir_dispatch_args(fn, static_cast<std::uint32_t>(std::clamp<long long>(rows, 1, 65535)), 256u,
-                      ptrs, ints, flts);
-
-    Tensor Yc = Tensor::empty_on(dev, Lq, D, dt);
-    if (!mma_gemm::launch_mir_gemm_mma_nn_strided(dt, P.data, Lkp, V.data, D, Yc.data, D, false, H,
-                                                  Lq, hd, Lkp, LqLkp, hd, hd, sms)) {
-        fail(s.op, "strided PV GEMM rejected an aligned shape");
+    for (int h0 = 0; h0 < H; h0 += hg) {
+        const int nh = std::min(hg, H - h0);
+        const std::size_t col = static_cast<std::size_t>(h0) * hd * esz;
+        const long long nrows = static_cast<long long>(nh) * Lq;
+        if (!mma_gemm::launch_mir_gemm_mma_strided(dt, byte_off(Q.data, col), D,
+                                                   byte_off(K.data, col), D, S.data, Lkp, true,
+                                                   nh, Lq, Lkp, hd, hd, hd, LqLkp, sms)) {
+            fail(s.op, "strided score GEMM rejected an aligned shape");
+        }
+        const float* bias_g = s.bias ? s.bias + static_cast<std::size_t>(h0) * bhs_ll : nullptr;
+        const std::uintptr_t ptrs[] = {addr(S.data), addr(P.data), addr(bias_g), addr(s.kmask),
+                                       addr(s.qmask)};
+        const std::int32_t ints[] = {static_cast<std::int32_t>(nrows), Lk, Lq, 0, Lkp, Lkp, 0, bhs};
+        mir_dispatch_args(fn, static_cast<std::uint32_t>(std::clamp<long long>(nrows, 1, 65535)),
+                          256u, ptrs, ints, flts);
+        if (!mma_gemm::launch_mir_gemm_mma_nn_strided(dt, P.data, Lkp, byte_off(V.data, col), D,
+                                                      byte_off(Yc.data, col), D, false, nh, Lq,
+                                                      hd, Lkp, LqLkp, hd, hd, sms)) {
+            fail(s.op, "strided PV GEMM rejected an aligned shape");
+        }
     }
     if (!s.qmask) {
         linear_forward_batched_fp16(*s.Wo, bias_of(s.bo), Yc, *s.O);

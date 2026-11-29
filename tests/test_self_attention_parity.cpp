@@ -440,6 +440,14 @@ BT_PARITY_TEST(sab_bf16_L21_D128_h2_hd64_bias_mask) {
     auto m = partial_mask(21);
     run_sab_bf16(21, 128, 2, 0.125f, true, 0x625ull, &m);
 }
+BT_PARITY_TEST(sab_bf16_L128_D256_h4_hd64_aligned) {
+    run_sab_bf16(128, 256, 4, 1.0f, true, 0x626ull);
+}
+// 4 MB of FP32 scores a head: the heads run in two groups.
+BT_PARITY_TEST(sab_bf16_L1024_D128_h8_hd16_grouped) {
+    auto m = partial_mask(1024);
+    run_sab_bf16(1024, 128, 8, 0.25f, true, 0x627ull, &m);
+}
 BT_PARITY_TEST(sab_bf16_L8_D32_h4_t5scale) {
     run_sab_bf16(8, 32, 4, 1.0f, true, 0x622ull);
 }
