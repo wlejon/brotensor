@@ -208,7 +208,11 @@ BT_PARITY_TEST(matmul_colvec)    { run_matmul(9, 13, 1, 0x5005ull); }
 // skinny NN path, 4-lane (N % 4 == 0) and scalar-tail loads.
 BT_PARITY_TEST(matmul_skinny_wide)      { run_matmul(4, 32, 8192, 0x5006ull); }
 BT_PARITY_TEST(matmul_skinny_wide_tail) { run_matmul(7, 33, 4103, 0x5007ull); }
-BT_PARITY_TEST(matmul_fp16_skinny_wide) { run_matmul_fp16(8, 24, 4096, 0x5044ull); }
+// A tiny output over a long K (DC-AE's linear attention): split-K, with a
+// remainder chunk.
+BT_PARITY_TEST(matmul_splitk_long)      { run_matmul(33, 4099, 32, 0x5008ull); }
+BT_PARITY_TEST(matmul_splitk_wider)     { run_matmul(5, 2048, 70, 0x5009ull); }
+BT_PARITY_TEST(matmul_fp16_skinny_wide){ run_matmul_fp16(8, 24, 4096, 0x5044ull); }
 
 // ─── backward ──────────────────────────────────────────────────────────────
 BT_PARITY_TEST(matmul_bwd_1x1x1)     { run_matmul_bwd(1, 1, 1, 0x5010ull); }

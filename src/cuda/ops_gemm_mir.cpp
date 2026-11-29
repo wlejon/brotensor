@@ -1,6 +1,7 @@
 #include "ops_gemm_mir.h"
 
 #include "cu_mir_cache.h"
+#include "cuda_driver.h"
 #include "../vulkan/shaders/op_codes.h"
 
 #include <algorithm>
@@ -73,6 +74,43 @@ void dispatch_mir_gemm_simt(const void* a, Dtype dt_a,
             mir_dispatch_args_3d(fn, gx, gy, 1u, kThreads, ptrs, ints, {});
         }
         return;
+    }
+    // A small output over a long K (DC-AE's linear attention, (33, N) @ (N, 32)):
+    // the tile grid is a CTA or two that walk all of K. Split K instead: chunk 0
+    // (with the remainder) writes C, chunks 1..S-1 run as one batched launch
+    // into FP32 partials, and a fold adds them into C.
+    thread_local bool in_split = false;
+    if (!in_split && batch == 1 && epi == EPI_STORE && act == 0 && bias == nullptr && ldc == n &&
+        k >= 1024) {
+        const std::uint64_t tiles = cdiv64(m, 64u) * cdiv64(n, 64u);
+        const int sms = sm_count();
+        const std::uint64_t splits = std::min<std::uint64_t>(
+            {static_cast<std::uint64_t>(sms) / tiles, static_cast<std::uint64_t>(k) / 128u, 64u});
+        if (splits >= 2) {
+            const int S = static_cast<int>(splits);
+            const int kc = k / S;
+            const int k0 = k - (S - 1) * kc;
+            // Elements to step one k: along A's row (or down its column when
+            // A is stored (k, m)); down B's column (or along its row when B is (n, k)).
+            const std::int64_t a_k = ta ? lda : 1;
+            const std::int64_t b_k = nb ? ldb : 1;
+            in_split = true;
+            dispatch_mir_gemm_simt(a, dt_a, b, dt_b, c, dt_c, nullptr, dt_bias, 1, m, n, k0,
+                                   lda, ldb, ldc, 0, 0, 0, ta, nb, EPI_STORE, 0, dev);
+            in_split = false;
+            Tensor part = Tensor::empty_on(dev, (S - 1) * m, n, Dtype::FP32);
+            const std::int64_t mn = static_cast<std::int64_t>(m) * n;
+            dispatch_mir_gemm_simt(ptr_add_elems(a, k0 * a_k, dt_a), dt_a,
+                                   ptr_add_elems(b, k0 * b_k, dt_b), dt_b,
+                                   part.data, Dtype::FP32, nullptr, dt_bias, S - 1, m, n, kc,
+                                   lda, ldb, n, kc * a_k, kc * b_k, mn, ta, nb, EPI_STORE, 0, dev);
+            CUfunction ffn = mir_function({MirKind::ConvAux, 7u, dt_c});
+            const std::uintptr_t fptrs[] = {addr(part.data), addr(c)};
+            const std::int32_t fints[] = {static_cast<std::int32_t>(mn), S - 1};
+            mir_dispatch_args_3d(ffn, static_cast<std::uint32_t>(cdiv64(mn, 256u)), 1u, 1u, 256u,
+                                 fptrs, fints, {});
+            return;
+        }
     }
     const bool geglu = (epi == EPI_GEGLU);
     const bool swiglu = (epi == EPI_SWIGLU);
