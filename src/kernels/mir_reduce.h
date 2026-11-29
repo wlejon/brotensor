@@ -15,8 +15,8 @@ namespace brotensor::kernels {
 
 constexpr std::uint32_t kReduceBlock = 256;
 
-// Builds `sum_rows`: params (ptr x, ptr y, i32 m, i32 n).
-brass::Function* build_sum_rows_mir(brass::Module& mod, Dtype dt, int lanes);
+// Builds `sum_rows` (or the row mean): params (ptr x, ptr y, i32 m, i32 n).
+brass::Function* build_sum_rows_mir(brass::Module& mod, Dtype dt, int lanes, bool mean = false);
 
 // Builds `argmax_rows`: params (ptr x, ptr y, i32 m, i32 n).
 brass::Function* build_argmax_rows_mir(brass::Module& mod, Dtype dt, bool out_i32, int lanes);

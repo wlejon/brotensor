@@ -191,6 +191,17 @@ void adaptive_avg_pool2d_forward(const Tensor& X, int N, int C, int H, int W, in
     need(op, N >= 0 && C >= 1 && H >= 1 && W >= 1, "C/H/W must be >=1 and N >=0");
     need(op, H_out >= 1 && W_out >= 1, "H_out and W_out must be >= 1");
     need(op, X.rows == N && X.cols == C * H * W, "X shape must be (N, C*H*W)");
+    if (H_out == 1 && W_out == 1 && N > 0) {
+        // Global pooling is the mean of each (image, channel) plane: one block a plane.
+        require_fp(X.dtype, op);
+        ensure(Y, N, C, X.dtype, op);
+        const std::uint32_t planes = static_cast<std::uint32_t>(N) * static_cast<std::uint32_t>(C);
+        const std::uint32_t area = static_cast<std::uint32_t>(H) * static_cast<std::uint32_t>(W);
+        const int lanes = mir_vec_lanes(X.dtype, area, reinterpret_cast<std::uintptr_t>(X.data));
+        CUfunction fn = mir_function({MirKind::SumRows, 1u, X.dtype, X.dtype, static_cast<std::uint8_t>(lanes)});
+        mir_dispatch_reduce(fn, (std::min)(planes, 65535u), X.data, Y.data, planes, area);
+        return;
+    }
     run_resample(op, X, N, C, H, W, H_out, W_out, RS_ADAPTIVE_AVG, 0, 0, Y);
 }
 

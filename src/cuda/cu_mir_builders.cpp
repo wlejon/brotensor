@@ -102,7 +102,7 @@ brass::Function* build_mir_kernel(brass::Module& mod, const MirKey& k) {
         case MirKind::Cast:       return kernels::build_cast_mir(mod, k.dt0, k.dt1, k.lanes);
         case MirKind::Glu:        return kernels::build_glu_mir(mod, k.op, k.dt0, k.dt1, k.lanes);
         case MirKind::Rowvec:     return kernels::build_rowvec_mir(mod, k.op, k.dt0, k.lanes);
-        case MirKind::SumRows:    return kernels::build_sum_rows_mir(mod, k.dt0, k.lanes);
+        case MirKind::SumRows:    return kernels::build_sum_rows_mir(mod, k.dt0, k.lanes, k.op == 1u);
         case MirKind::ArgmaxRows: return kernels::build_argmax_rows_mir(mod, k.dt0, k.flags != 0, k.lanes);
         case MirKind::SumCols:    return kernels::build_sum_cols_mir(mod, k.dt0, k.lanes);
         case MirKind::Norm:

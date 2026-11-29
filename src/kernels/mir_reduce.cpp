@@ -6,9 +6,10 @@
 
 namespace brotensor::kernels {
 
-Function* build_sum_rows_mir(Module& mod, Dtype dt, int lanes) {
+Function* build_sum_rows_mir(Module& mod, Dtype dt, int lanes, bool mean) {
     Function* fn = mod.create_function(
-        "mir_sum_rows", Type::void_type(), {Type::ptr(), Type::ptr(), Type::i32(), Type::i32()});
+        mean ? "mir_mean_rows" : "mir_sum_rows", Type::void_type(),
+        {Type::ptr(), Type::ptr(), Type::i32(), Type::i32()});
     brass::codegen::KernelBuilder kb(mod, fn);
     Ctx c(kb);
     auto p = entry_params(c, fn);
@@ -29,6 +30,7 @@ Function* build_sum_rows_mir(Module& mod, Dtype dt, int lanes) {
             return cur;
         });
         Value* total = emit_block_sum_f32(c, s_val, acc);
+        if (mean) total = c.b.build_mul(total, c.b.build_sdiv(c.f32(1.0f), kb.i32_to_f32(p[3])));
         kb.if_then(c.b.build_eq(tid, c.i32(0)), [&] {
             store_lanes(c, dt, 1, ptr_at(c, p[1], row, esz), {total});
         });
