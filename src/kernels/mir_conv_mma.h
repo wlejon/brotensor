@@ -32,10 +32,14 @@ struct Conv2dMmaSpec {
     std::uint8_t cfg = 0;           // 0 or 1
     bool has_bias = false;
     bool aligned_k8 = false;        // (K_tot & 7) == 0 -> cp.async.cg.16 on Wt
+    bool split_k = false;           // grid.z splits K by kts tiles of 32; see Params
 };
 
 // Params: X(0) Wt(1) bias(2) Y(3)
 //         | N(4) C_in(5) H(6) W(7) C_out(8) H_out(9) W_out(10) M_tot(11) HW_out(12) K_tot(13)
+// split_k: X Wt bias Y part | N .. K_tot kts. Split 0 stores Y (+ bias); split
+// z > 0 stores FP32 partial sums at part + (z - 1) N C_out HW_out in Y's layout,
+// for ConvAux op 7 to add into Y.
 brass::Function* build_conv2d_mma_mir(brass::Module& mod, const Conv2dMmaSpec& spec);
 
 }  // namespace brotensor::kernels

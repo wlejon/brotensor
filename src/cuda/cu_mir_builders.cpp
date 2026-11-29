@@ -293,6 +293,7 @@ brass::Function* build_mir_kernel(brass::Module& mod, const MirKey& k) {
             spec.cfg = static_cast<std::uint8_t>((k.op >> 4) & 0x0fu);
             spec.has_bias = (k.flags & 1u) != 0;
             spec.aligned_k8 = (k.flags & 2u) != 0;
+            spec.split_k = (k.flags & 4u) != 0;
             return kernels::build_conv2d_mma_mir(mod, spec);
         }
         case MirKind::Conv2dIgemmF32:

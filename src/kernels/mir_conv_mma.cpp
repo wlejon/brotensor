@@ -87,25 +87,28 @@ Function* build_conv2d_mma_mir(Module& mod, const Conv2dMmaSpec& spec) {
     const int sB_chunk_base = static_cast<int>(kConvMmaStages) * a_stage_chunks;
     const int b_stage_chunks = bn * 4;
 
-    std::vector<Type> param_types(4, Type::ptr());
-    param_types.insert(param_types.end(), 10, Type::i32());
-    Function* fn = mod.create_function("mir_conv2d_mma", Type::void_type(), param_types);
+    const int io = spec.split_k ? 1 : 0;  // the int params sit after `part`
+    std::vector<Type> param_types(static_cast<std::size_t>(4 + io), Type::ptr());
+    param_types.insert(param_types.end(), static_cast<std::size_t>(10 + io), Type::i32());
+    Function* fn = mod.create_function(spec.split_k ? "mir_conv2d_mma_splitk" : "mir_conv2d_mma",
+                                       Type::void_type(), param_types);
     brass::codegen::KernelBuilder kb(mod, fn);
     Ctx c(kb);
     auto p = entry_params(c, fn);
-    // p: X(0) Wt(1) bias(2) Y(3) | N(4) C_in(5) H(6) W(7) C_out(8) H_out(9) W_out(10) M_tot(11) HW_out(12) K_tot(13)
+    // p: X(0) Wt(1) bias(2) Y(3) [part] | N C_in H W C_out H_out W_out M_tot HW_out K_tot [kts]
+    auto ip = [&](int i) { return p[static_cast<std::size_t>(i + io)]; };
     Value* X = p[0];
     Value* Wt = p[1];
     Value* bias = p[2];
     Value* Y = p[3];
-    Value* C_in = p[5];
-    Value* H = p[6];
-    Value* W = p[7];
-    Value* C_out = p[8];
-    Value* W_out = p[10];
-    Value* M_tot = p[11];
-    Value* HW_out = p[12];
-    Value* K_tot = p[13];
+    Value* C_in = ip(5);
+    Value* H = ip(6);
+    Value* W = ip(7);
+    Value* C_out = ip(8);
+    Value* W_out = ip(10);
+    Value* M_tot = ip(11);
+    Value* HW_out = ip(12);
+    Value* K_tot = ip(13);
 
     Value* smem = kb.shared_alloc_u16(kConvMmaStages * (cfg.bm + cfg.bn) * kConvMmaBk);
     Value* sA_base = c.b.build_trunc_i32(smem);
@@ -121,7 +124,13 @@ Function* build_conv2d_mma_mir(Module& mod, const Conv2dMmaSpec& spec) {
 
     Value* HW_in = c.b.build_mul(H, W);
     Value* CHW_in = c.b.build_mul(C_in, HW_in);
+    // K tiles [kt0, kt0 + KT): all of them, or split z's kts of them.
     Value* KT = c.b.build_lshr(c.b.build_add(K_tot, c.i32(31)), c.i32(5));
+    Value* kt0 = c.i32(0);
+    if (spec.split_k) {
+        kt0 = c.b.build_mul(kb.ctaid_z(), ip(14));
+        KT = smin_i32(c, ip(14), c.b.build_sub(KT, kt0));
+    }
 
     // Coalesced NCHW A-tile layout:
     // Every warp reads 2 rows (32 consecutive spatial pixels) at a warp-uniform ch in 0..3.
@@ -392,11 +401,11 @@ Function* build_conv2d_mma_mir(Module& mod, const Conv2dMmaSpec& spec) {
     };
 
     kb.if_then(c.b.build_slt(c.i32(0), KT), [&] {
-        if (spec.aligned_k8) emit_load_B_cp(c.i32(0), c.i32(0));
-        auto a0 = emit_fetch_A_u16(c.i32(0));
+        if (spec.aligned_k8) emit_load_B_cp(c.i32(0), kt0);
+        auto a0 = emit_fetch_A_u16(kt0);
         emit_store_A(c.i32(0), a0);
         if (!spec.aligned_k8) {
-            auto b0 = emit_fetch_B_u16(c.i32(0));
+            auto b0 = emit_fetch_B_u16(kt0);
             emit_store_B_u16(c.i32(0), b0);
         } else {
             c.b.build_call("ptx_cp_async_wait_group", Type::void_type(), {c.i32(0)});
@@ -416,7 +425,7 @@ Function* build_conv2d_mma_mir(Module& mod, const Conv2dMmaSpec& spec) {
             std::vector<Value*> cur_accs(cur.begin(), cur.begin() + num_accs);
             Value* cur_st = cur.back();
             Value* nxt_st = c.b.build_xor(cur_st, c.i32(1));
-            Value* knext = c.b.build_add(kt, c.i32(1));
+            Value* knext = c.b.build_add(c.b.build_add(kt0, kt), c.i32(1));
 
             if (spec.aligned_k8) emit_load_B_cp(nxt_st, knext);
             auto a_next = emit_fetch_A_u16(knext);
@@ -451,6 +460,20 @@ Function* build_conv2d_mma_mir(Module& mod, const Conv2dMmaSpec& spec) {
     Value* g = c.b.build_lshr(lane, c.i32(2));
     Value* t2 = c.b.build_shl(c.b.build_and(lane, c.i32(3)), c.i32(1));
     Value* CHW_out = c.b.build_mul(C_out, HW_out);
+    // Split-K: split 0 stores Y (+ bias); split z > 0 stores FP32 into
+    // part[(z - 1) * M_tot * C_out + same index], folded into Y afterwards.
+    Value* first_split = nullptr;
+    Value* later_split = nullptr;
+    Value* part_base = nullptr;
+    if (spec.split_k) {
+        Value* z = kb.ctaid_z();
+        first_split = c.b.build_eq(z, c.i32(0));
+        later_split = c.b.build_ne(z, c.i32(0));
+        Value* zm1 = c.b.build_select(first_split, c.i32(0), c.b.build_sub(z, c.i32(1)));
+        Value* n_out64 = c.b.build_mul(c.b.build_zext_i64(M_tot), c.b.build_zext_i64(C_out));
+        part_base = c.b.build_add(p[4], c.b.build_shl(c.b.build_mul(c.b.build_zext_i64(zm1), n_out64),
+                                                      kb.const_i64(2)));
+    }
 
     for (int i = 0; i < mt; ++i) {
         for (int h = 0; h < 2; ++h) {
@@ -470,14 +493,27 @@ Function* build_conv2d_mma_mir(Module& mod, const Conv2dMmaSpec& spec) {
                             c.b.build_add(n0, wn_base), c.b.build_add(c.i32(j * 8 + c_off), t2));
                         kb.if_then(c.b.build_slt(oc, C_out), [&] {
                             Value* v = c.b.build_vextract_lane(frag, 2 * h + c_off);
-                            if (spec.has_bias) {
-                                v = c.b.build_add(v, load_elem_dt(c, spec.dt, bias, oc));
+                            Value* oc_off = c.b.build_mul(c.b.build_zext_i64(oc), c.b.build_zext_i64(HW_out));
+                            auto store_y = [&] {
+                                Value* vy = v;
+                                if (spec.has_bias) {
+                                    vy = c.b.build_add(vy, load_elem_dt(c, spec.dt, bias, oc));
+                                }
+                                Value* dst = c.b.build_add(y_base, c.b.build_shl(oc_off, kb.const_i64(1)));
+                                store_lanes(c, spec.dt, 1, dst, {vy});
+                            };
+                            if (!spec.split_k) {
+                                store_y();
+                                return;
                             }
-                            Value* dst = c.b.build_add(
-                                y_base,
-                                c.b.build_shl(c.b.build_mul(c.b.build_zext_i64(oc), c.b.build_zext_i64(HW_out)),
-                                              kb.const_i64(1)));
-                            store_lanes(c, spec.dt, 1, dst, {v});
+                            kb.if_then(first_split, store_y);
+                            kb.if_then(later_split, [&] {
+                                Value* idx = c.b.build_add(
+                                    c.b.build_add(c.b.build_mul(c.b.build_zext_i64(n_b), c.b.build_zext_i64(CHW_out)),
+                                                  c.b.build_zext_i64(sp)),
+                                    oc_off);
+                                kb.store_f32(c.b.build_add(part_base, c.b.build_shl(idx, kb.const_i64(2))), v, 0);
+                            });
                         });
                     }
                 }
