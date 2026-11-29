@@ -11,7 +11,8 @@
 // CUDA (src/cuda/cuda_graph.cu), a re-submitted command buffer on Vulkan (VulkanGraph, vulkan.h). Metal and the
 // CPU have no graph capture: graph_capture_available() says whether the
 // default device (or a given one) has one, and a capture on a device without
-// it throws.
+// it throws. BROTENSOR_GRAPHS=0 makes graph_capture_available() false
+// everywhere, so callers that check it run eagerly (profiling a step op by op).
 //
 // Which device. CudaGraphCapture() captures on the default device
 // (default_device(), so set_default_device / DeviceScope /

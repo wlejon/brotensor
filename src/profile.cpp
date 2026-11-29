@@ -1,5 +1,7 @@
 #include <brotensor/profile.h>
 
+#include "profile_report.h"
+
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -8,6 +10,12 @@
 #if defined(BROTENSOR_HAS_CUDA)
 #include "cuda/cuda_profile.h"
 #endif
+#if defined(BROTENSOR_HAS_VULKAN)
+#include "vulkan/vk_profile.h"
+#endif
+#if defined(BROTENSOR_HAS_METAL)
+#include "metal/mtl_profile.h"
+#endif
 
 namespace brotensor {
 
@@ -15,15 +23,30 @@ void profile_begin() {
 #if defined(BROTENSOR_HAS_CUDA)
     detail::cuda::prof::session_begin();
 #endif
+#if defined(BROTENSOR_HAS_VULKAN)
+    detail::vulkan::prof::session_begin();
+#endif
+#if defined(BROTENSOR_HAS_METAL)
+    detail::metal::prof::session_begin();
+#endif
 }
 
 std::string profile_end(int iterations) {
+    std::string out;
+    detail::prof::appendf(out, "brotensor profile (per iteration, %d iteration%s)\n", iterations,
+                          iterations == 1 ? "" : "s");
+    std::string body;
 #if defined(BROTENSOR_HAS_CUDA)
-    return detail::cuda::prof::session_end(iterations);
-#else
-    (void)iterations;
-    return "brotensor profile: CUDA only; this build has no CUDA backend\n";
+    body += detail::cuda::prof::session_end(iterations);
 #endif
+#if defined(BROTENSOR_HAS_VULKAN)
+    body += detail::vulkan::prof::session_end(iterations);
+#endif
+#if defined(BROTENSOR_HAS_METAL)
+    body += detail::metal::prof::session_end(iterations);
+#endif
+    out += body.empty() ? std::string("  no GPU work was recorded\n") : body;
+    return out;
 }
 
 namespace detail {

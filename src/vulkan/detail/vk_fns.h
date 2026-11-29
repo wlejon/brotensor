@@ -80,7 +80,12 @@
     X(vkCmdPipelineBarrier)                     \
     X(vkCmdCopyBuffer)                          \
     X(vkCmdFillBuffer)                          \
-    X(vkCmdUpdateBuffer)
+    X(vkCmdUpdateBuffer)                        \
+    X(vkCreateQueryPool)                        \
+    X(vkDestroyQueryPool)                       \
+    X(vkCmdResetQueryPool)                      \
+    X(vkCmdWriteTimestamp)                      \
+    X(vkGetQueryPoolResults)
 
 namespace brotensor::detail::vulkan {
 

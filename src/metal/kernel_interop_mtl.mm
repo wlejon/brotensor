@@ -147,7 +147,7 @@ bool mtl_interop_dispatch_msl(int device_index, const interop::MslDispatchDesc& 
             }
 
             id<MTLCommandBuffer> cmd = metal_impl::new_command_buffer();
-            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            id<MTLComputeCommandEncoder> enc = metal_impl::compute_encoder(cmd, desc.entry_name);
             [enc setComputePipelineState:pso];
             for (std::uint32_t i = 0; i < desc.buffer_count; ++i) {
                 if (bufs[i] || fb_buf) {

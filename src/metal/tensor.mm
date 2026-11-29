@@ -203,7 +203,8 @@ void metal_memset_zero(void* dst, std::size_t n, int) {
         fill_edges(a, lo);
         if (hi > lo) {
             id<MTLCommandBuffer> cmd = metal_impl::new_command_buffer();
-            id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+            id<MTLBlitCommandEncoder> blit =
+                metal_impl::blit_encoder(cmd, "fill", static_cast<double>(hi - lo));
             [blit fillBuffer:buf range:NSMakeRange(ofs + (lo - a), hi - lo) value:0];
             [blit endEncoding];
             metal_impl::submit(cmd);

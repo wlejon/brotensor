@@ -3,6 +3,7 @@
 // Mirrors src/cuda/kv_cache.cu.
 
 #include "mtl_mir_cache.h"
+#include "mtl_profile.h"
 
 #include "../vulkan/shaders/op_codes.h"
 
@@ -49,7 +50,8 @@ void kv_cache_append(const Tensor& K_new, const Tensor& V_new,
     const NSUInteger dst_off = static_cast<NSUInteger>(static_cast<std::size_t>(cur_len) * D * esz);
     @autoreleasepool {
         id<MTLCommandBuffer> cmd = new_command_buffer();
-        id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+        id<MTLBlitCommandEncoder> blit =
+            metal_impl::blit_encoder(cmd, "kv append", 4.0 * static_cast<double>(nbytes));
         [blit copyFromBuffer:buffer_for(K_new)
                 sourceOffset:buffer_offset_for(K_new)
                     toBuffer:buffer_for(K_cache)

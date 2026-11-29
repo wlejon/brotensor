@@ -26,6 +26,7 @@ namespace brotensor::detail::metal {
 using metal_impl::buffer_for;
 using metal_impl::buffer_offset_for;
 using metal_impl::compile_pipeline;
+using metal_impl::compute_encoder;
 using metal_impl::new_command_buffer;
 using metal_impl::pool_require;
 
@@ -131,7 +132,7 @@ void submit_mir(const MirEntry& e, std::uint32_t gx,
                 const std::array<std::uint8_t, 128>& params) {
     @autoreleasepool {
         id<MTLCommandBuffer> cmd = new_command_buffer();
-        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        id<MTLComputeCommandEncoder> enc = compute_encoder(cmd, e.msl.entry_name.c_str());
         [enc setComputePipelineState:e.pso];
         for (std::size_t i = 0; i < nbufs; ++i) {
             const Tensor& t = *bufs[i];
@@ -165,7 +166,7 @@ void submit_mir_ptrs(const MirEntry& e, std::uint32_t gx, std::uint32_t gy,
             }
         }
         id<MTLCommandBuffer> cmd = new_command_buffer();
-        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        id<MTLComputeCommandEncoder> enc = compute_encoder(cmd, e.msl.entry_name.c_str());
         [enc setComputePipelineState:e.pso];
         for (std::size_t i = 0; i < nbufs; ++i) {
             [enc setBuffer:(bufs[i] ? bufs[i] : fb_buf)
@@ -669,7 +670,7 @@ void mir_dispatch_mtl_3d(const MirKernel& mk, std::uint32_t gx, std::uint32_t gy
             }
         }
         id<MTLCommandBuffer> cmd = new_command_buffer();
-        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        id<MTLComputeCommandEncoder> enc = compute_encoder(cmd, e.msl.entry_name.c_str());
         [enc setComputePipelineState:e.pso];
         for (std::size_t i = 0; i < nbufs; ++i) {
             id<MTLBuffer> b = mtl_bufs[i] ? (__bridge id<MTLBuffer>)mtl_bufs[i] : fb_buf;

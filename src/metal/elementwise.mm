@@ -281,7 +281,8 @@ void cast(const Tensor& src, Tensor& dst, Dtype out_dtype) {
     if (src.dtype == out_dtype) {
         @autoreleasepool {
             id<MTLCommandBuffer> cmd = new_command_buffer();
-            id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+            id<MTLBlitCommandEncoder> blit =
+                metal_impl::blit_encoder(cmd, "copy", 2.0 * static_cast<double>(src.bytes()));
             [blit copyFromBuffer:buffer_for(src) sourceOffset:buffer_offset_for(src)
                         toBuffer:buffer_for(dst) destinationOffset:buffer_offset_for(dst)
                             size:src.bytes()];

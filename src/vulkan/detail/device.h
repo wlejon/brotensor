@@ -39,6 +39,7 @@ struct PhysInfo {
     VkPhysicalDeviceMemoryProperties mem{};
     std::uint32_t queue_family = 0;
     bool graphics_queue = true;          // family has graphics + compute
+    std::uint32_t timestamp_bits = 0;    // the family's timestampValidBits (0: no timestamps; profile.h)
     std::uint32_t subgroup_size = 0;
     std::uint32_t min_subgroup = 0, max_subgroup = 0;
     std::uint32_t subgroup_ops = 0;      // VkSubgroupFeatureFlags (compute is checked at eligibility)

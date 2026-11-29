@@ -9,6 +9,7 @@
 #include <brotensor/runtime.h>
 
 #include <array>
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
 
@@ -45,8 +46,19 @@ GraphRecorderFactory graph_backend(DeviceType dt) {
 
 namespace {
 
+// BROTENSOR_GRAPHS=0: no device has capture, so callers run their steps
+// eagerly (what a profile needs to time every op of a step on Vulkan).
+bool graphs_disabled() {
+    static const bool off = [] {
+        const char* v = std::getenv("BROTENSOR_GRAPHS");
+        return v && std::string(v) == "0";
+    }();
+    return off;
+}
+
 bool capturable(Device d) {
-    return d.is_gpu() && detail::graph_backend(d.type) != nullptr && detail::is_registered(d);
+    return !graphs_disabled() && d.is_gpu() && detail::graph_backend(d.type) != nullptr &&
+           detail::is_registered(d);
 }
 
 // The device a default-constructed capture records on, as (type, index) with

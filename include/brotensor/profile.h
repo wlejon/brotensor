@@ -30,7 +30,19 @@
 // newest under $CUDA_PATH/extras/CUPTI/lib64 is used; without it the report
 // says so. Tagging each launch costs the host about a microsecond (the report
 // prints the measured cost); a launch-bound region slows by that much.
-// Other backends: profile_end() returns a line saying profiling is CUDA only.
+//
+// Vulkan and Metal are profiled too, with what their APIs give: the GPU
+// times of every command and the gaps between them, per op, without the
+// occupancy, work or peak columns CUDA fills in.
+//   Vulkan: two timestamp queries around each command a device's stream
+//     records (written when the commands before it have finished), named
+//     after the pipeline's shader. A graph launch is one "graph replay" row:
+//     its recorded command buffers carry no queries of the session.
+//   Metal: timestamp counter samples at the start and end of each op's
+//     compute or blit pass, named after its kernel; GPU ticks map to
+//     nanoseconds against the host clock over the session.
+// A build with several GPU backends reports a section per device that ran
+// work.
 
 #include <string>
 

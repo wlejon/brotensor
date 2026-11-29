@@ -31,6 +31,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace brotensor::detail::vulkan {
@@ -84,6 +85,8 @@ public:
     std::uint32_t push_bytes() const { return push_bytes_; }
     std::size_t size() const;
     void flush_pipeline_cache();
+    // Every pipeline made so far, by its shader's name (the profiler's op names).
+    std::unordered_map<VkPipeline, std::string> names() const;
 
 private:
     const Kernel& get_blob(std::uint32_t key_id, const ShaderBlob& blob, const std::uint32_t* spec,

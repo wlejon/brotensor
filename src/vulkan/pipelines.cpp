@@ -89,6 +89,13 @@ std::size_t Pipelines::size() const {
     return kernels_.size();
 }
 
+std::unordered_map<VkPipeline, std::string> Pipelines::names() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    std::unordered_map<VkPipeline, std::string> out;
+    for (const auto& [key, k] : kernels_) out.emplace(k->pipe, k->name ? k->name : "?");
+    return out;
+}
+
 const Kernel& Pipelines::get_custom(std::uint32_t handle, const std::uint32_t* spec,
                                     std::uint32_t nspec, std::uint32_t subgroup) {
     {

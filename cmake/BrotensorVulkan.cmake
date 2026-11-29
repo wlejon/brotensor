@@ -79,6 +79,7 @@ function(brotensor_vulkan_add_backend)
         ${_src}/instance.cpp
         ${_src}/allocator.cpp
         ${_src}/stream.cpp
+        ${_src}/vk_profile.cpp
         ${_src}/pipelines.cpp
         ${_src}/spirv_reflect.cpp
         ${_src}/tensor.cpp

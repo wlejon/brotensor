@@ -103,7 +103,28 @@ public:
 
     StreamStats stats() const;
 
+    // ── Profiling (profile.h, vk_profile.cpp) ──
+    // Between prof_begin() and prof_end() every command recorded outside a
+    // capture is bracketed by two timestamp queries, written once the
+    // commands before it have finished: when it starts and when it ends. A
+    // graph launch gets one pair around its segments (a recorded command
+    // buffer carries no queries of the session). prof_begin() waits for the
+    // GPU; false when the queue has no timestamps.
+    struct ProfRec {
+        VkPipeline pipe = VK_NULL_HANDLE;   // dispatches
+        const char* kind = "";              // "dispatch", "copy", "fill", "update", "graph"
+        double bytes = 0.0;                 // copy / fill / update traffic
+        std::uint64_t start_ns = 0, end_ns = 0;
+    };
+    bool prof_begin();
+    // Waits for the GPU and returns the session's records, timed; `dropped`
+    // counts commands past the query pool's room.
+    std::vector<ProfRec> prof_end(std::uint64_t& dropped);
+
 private:
+    // -1 when this command is not timed.
+    std::int64_t prof_start_locked(VkCommandBuffer cb);
+    void prof_stop_locked(VkCommandBuffer cb, std::int64_t q, const char* kind, VkPipeline pipe, double bytes);
     VkCommandBuffer open_locked();      // the buffer commands record into
     void before_command_locked(VkCommandBuffer cb);
     void after_command_locked();
@@ -138,6 +159,12 @@ private:
     std::atomic<bool> capturing_{false};
     VkCommandBuffer capture_cb_ = VK_NULL_HANDLE;    // segment being recorded
     std::vector<VkCommandBuffer> capture_done_;      // finished segments
+
+    bool prof_ = false;                              // a session is timing commands
+    VkQueryPool qpool_ = VK_NULL_HANDLE;
+    std::uint32_t qcap_ = 0, qused_ = 0;
+    std::uint64_t prof_dropped_ = 0;
+    std::vector<ProfRec> prof_recs_;                 // start_ns holds the first query until prof_end
 
     StreamStats stats_{};
 };

@@ -15,6 +15,7 @@
 // the call, and the work the op reported.
 
 #include "cuda_profile.h"
+#include "../profile_report.h"
 
 #include <algorithm>
 #include <chrono>
@@ -44,6 +45,9 @@
 #endif
 
 namespace brotensor::detail::cuda::prof {
+
+namespace rep = ::brotensor::detail::prof;
+using rep::appendf;
 
 std::atomic<bool> g_active{false};
 
@@ -174,10 +178,6 @@ Cupti& cupti() {
 }
 
 // ─── Session state ─────────────────────────────────────────────────────────
-
-// A gap shorter than this is launch latency: the GPU finished before the host
-// issued the next op. Longer ones are host work, syncs and waits.
-constexpr double kShortGapMs = 0.020;
 
 struct Pending {
     double flops = 0.0;
@@ -322,15 +322,6 @@ void BROTENSOR_CUDAAPI on_buffer_completed(CUcontext, std::uint32_t, std::uint8_
     for (const auto& [corr, id] : ext) s.ext[corr] = id;
 }
 
-void appendf(std::string& out, const char* fmt, ...) {
-    char buf[512];
-    va_list ap;
-    va_start(ap, fmt);
-    const int n = std::vsnprintf(buf, sizeof(buf), fmt, ap);
-    va_end(ap);
-    if (n > 0) out.append(buf, static_cast<std::size_t>(std::min(n, static_cast<int>(sizeof(buf)) - 1)));
-}
-
 // Dense mma.sync FP16/BF16 operands with FP32 accumulation, per SM per clock.
 // GeForce parts (sm_75, 86, 89, 120) run FP32 accumulation at half the rate
 // of their FP16 accumulation; the same chips sold as workstation or data-centre
@@ -357,26 +348,6 @@ const char* copy_name(std::uint8_t k) {
         default: return "memcpy";
     }
 }
-
-struct Group {
-    std::string name;
-    std::uint64_t calls = 0;
-    double ms = 0.0;
-    double idle_before = 0.0;
-    double work_ms = 0.0;   // time of the calls whose work is known
-    double flops = 0.0;
-    double bytes = 0.0;
-    bool tc = false;
-    double fill_ms = 0.0;   // sum of fill x ms over calls with a known fill
-    double fill_w = 0.0;
-    struct Shape {
-        std::uint64_t calls = 0;
-        double ms = 0.0;
-        double flops = 0.0;
-        double bytes = 0.0;
-    };
-    std::unordered_map<std::string, Shape> shapes;  // calls whose op named its shape
-};
 
 }  // namespace
 
@@ -518,11 +489,9 @@ std::string session_end(int iterations) {
     drv::cuCtxSynchronize();
     Cupti& c = cupti();
     const double it = iterations > 0 ? static_cast<double>(iterations) : 1.0;
-    std::string out;
-    appendf(out, "brotensor profile (per iteration, %d iteration%s)\n", iterations, iterations == 1 ? "" : "s");
     if (!c.ok()) {
-        out += "  CUPTI not found (set BROTENSOR_CUPTI to the cupti library, or CUDA_PATH to a CUDA toolkit)\n";
-        return out;
+        return "  CUDA: CUPTI not found (set BROTENSOR_CUPTI to the cupti library, or CUDA_PATH to a CUDA "
+               "toolkit)\n";
     }
     c.flush_all(kFlushForced);
     for (int k : {kKindConcurrentKernel, kKindMemcpy, kKindMemset, kKindExternalCorrelation}) c.disable(k);
@@ -533,10 +502,7 @@ std::string session_end(int iterations) {
         }
     }
     std::lock_guard<std::mutex> lk(s.mu);
-    if (s.acts.empty()) {
-        out += "  no GPU work was recorded\n";
-        return out;
-    }
+    if (s.acts.empty()) return {};
 
     // Device and its peaks.
     const int dev = current_device();
@@ -552,8 +518,9 @@ std::string session_end(int iterations) {
     char dev_name[128] = "?";
     CUdevice cu_dev = 0;
     if (drv::cuDeviceGet(&cu_dev, dev) == CUDA_SUCCESS) drv::cuDeviceGetName(dev_name, sizeof(dev_name), cu_dev);
-    appendf(out, "  device   %s: %d SMs @ %.2f GHz, sm_%d%d\n", dev_name, sms, clk_hz * 1e-9, major, minor);
-    appendf(out, "  peaks    FP32 %.1f TFLOP/s, tensor FP16/BF16 -> FP32 %.1f TFLOP/s, DRAM %.0f GB/s\n",
+    std::string head;
+    appendf(head, "  device   CUDA %s: %d SMs @ %.2f GHz, sm_%d%d\n", dev_name, sms, clk_hz * 1e-9, major, minor);
+    appendf(head, "  peaks    FP32 %.1f TFLOP/s, tensor FP16/BF16 -> FP32 %.1f TFLOP/s, DRAM %.0f GB/s\n",
             peak_fp32 * 1e-12, peak_tc * 1e-12, peak_bw * 1e-9);
 
     std::vector<Act>& acts = s.acts;
@@ -564,7 +531,6 @@ std::string session_end(int iterations) {
         return &s.recs[static_cast<std::size_t>(e->second - 1)];
     };
 
-    std::unordered_map<std::string, Group> groups;
     std::map<std::tuple<CUfunction, std::uint32_t, std::uint32_t>, int> occ;
 
     // Each kernel record's KInfo: a kernel launch's own, or for a graph
@@ -587,43 +553,24 @@ std::string session_end(int iterations) {
         }
     }
 
-    const double ns_ms = 1e-6;
-    std::uint64_t cur_end = acts.front().start, last = acts.front().end;
-    double idle_short = 0.0, idle_long = 0.0;
-    std::uint64_t n_short = 0, n_long = 0;
+    std::vector<rep::Activity> out_acts;
+    out_acts.reserve(acts.size());
     for (std::size_t ai = 0; ai < acts.size(); ++ai) {
         const Act& a = acts[ai];
-        const std::string name = a.kind == kKindConcurrentKernel ? a.name
-                                 : a.kind == kKindMemset         ? std::string("memset")
-                                                                 : std::string(copy_name(a.copy_kind));
-        Group& g = groups[name];
-        if (g.name.empty()) g.name = name;
-        if (a.start > cur_end) {
-            const double gap = static_cast<double>(a.start - cur_end) * ns_ms;
-            g.idle_before += gap;
-            if (gap < kShortGapMs) { idle_short += gap; ++n_short; }
-            else { idle_long += gap; ++n_long; }
-        }
-        cur_end = std::max(cur_end, a.end);
-        last = std::max(last, a.end);
-
-        const double ms = a.end > a.start ? static_cast<double>(a.end - a.start) * ns_ms : 0.0;
-        ++g.calls;
-        g.ms += ms;
+        rep::Activity& g = out_acts.emplace_back();
+        g.name = a.kind == kKindConcurrentKernel ? a.name
+                 : a.kind == kKindMemset         ? std::string("memset")
+                                                 : std::string(copy_name(a.copy_kind));
+        g.start_ns = a.start;
+        g.end_ns = a.end;
         if (a.kind == kKindConcurrentKernel) {
             const KInfo* k = info[ai];
             if (k && k->has_work) {
-                g.work_ms += ms;
-                g.flops += k->flops;
-                g.bytes += k->bytes;
-                g.tc = g.tc || k->tc;
-                if (!k->shape.empty()) {
-                    Group::Shape& sh = g.shapes[k->shape];
-                    ++sh.calls;
-                    sh.ms += ms;
-                    sh.flops += k->flops;
-                    sh.bytes += k->bytes;
-                }
+                g.has_work = true;
+                g.flops = k->flops;
+                g.bytes = k->bytes;
+                g.tc = k->tc;
+                g.shape = k->shape;
             }
             if (k && k->fn && sms > 0 && a.blocks > 0) {
                 auto key = std::make_tuple(k->fn, k->threads, k->smem);
@@ -636,19 +583,15 @@ std::string session_end(int iterations) {
                 }
                 if (o->second > 0) {
                     const double waves = static_cast<double>(a.blocks) / (static_cast<double>(o->second) * sms);
-                    g.fill_ms += waves / std::ceil(waves) * ms;
-                    g.fill_w += ms;
+                    g.fill = waves / std::ceil(waves);
                 }
             }
         } else if (a.kind == kKindMemset || a.copy_kind == 8) {
             // Device-side traffic: a memset writes its bytes, a DtoD copy reads and writes them.
-            g.work_ms += ms;
-            g.bytes += static_cast<double>(a.bytes) * (a.kind == kKindMemset ? 1.0 : 2.0);
+            g.has_work = true;
+            g.bytes = static_cast<double>(a.bytes) * (a.kind == kKindMemset ? 1.0 : 2.0);
         }
     }
-    const double span = static_cast<double>(last - acts.front().start) * ns_ms;
-    const double idle = idle_short + idle_long;
-    const double busy = span - idle;
 
     std::uint64_t launches = 0, graph_launches = 0;
     double launch_ns = 0.0, prof_ns = 0.0;
@@ -660,89 +603,12 @@ std::string session_end(int iterations) {
         prof_ns += static_cast<double>(r.total_ns - r.launch_ns);
     }
 
-    appendf(out, "  GPU      span %.3f ms: busy %.3f ms (%.0f%%), idle %.3f ms: %.3f ms in %.0f gaps < %.0f us, "
-                 "%.3f ms in %.0f longer\n",
-            span / it, busy / it, span > 0 ? 100.0 * busy / span : 0.0, idle / it, idle_short / it,
-            static_cast<double>(n_short) / it, kShortGapMs * 1e3, idle_long / it, static_cast<double>(n_long) / it);
-    appendf(out, "  host     submit span %.3f ms; %.0f kernel launches, %.1f us each in the driver "
-                 "(+%.1f us tagging them); %.0f graph launches\n",
+    std::string host;
+    appendf(host, "  host     submit span %.3f ms; %.0f kernel launches, %.1f us each in the driver "
+                  "(+%.1f us tagging them); %.0f graph launches\n",
             host_span_ms / it, static_cast<double>(launches) / it, launches ? launch_ns / launches * 1e-3 : 0.0,
             launches ? prof_ns / launches * 1e-3 : 0.0, static_cast<double>(graph_launches) / it);
-    out += "\n";
-
-    std::vector<const Group*> sorted;
-    for (const auto& kv : groups) sorted.push_back(&kv.second);
-    std::sort(sorted.begin(), sorted.end(), [](const Group* a, const Group* b) { return a->ms > b->ms; });
-
-    appendf(out, "  %-44s %8s %8s %6s %9s %8s %5s %8s %5s %7s %5s\n", "op", "calls", "ms", "busy", "idle-pre",
-            "avg-us", "fill", "TFLOP/s", "%pk", "GB/s", "%pk");
-    constexpr std::size_t kRows = 30;
-    Group rest;
-    for (std::size_t i = 0; i < sorted.size(); ++i) {
-        const Group& g = *sorted[i];
-        if (i >= kRows) {
-            rest.calls += g.calls;
-            rest.ms += g.ms;
-            rest.idle_before += g.idle_before;
-            continue;
-        }
-        const std::string nm = g.name.size() > 44 ? g.name.substr(0, 41) + "..." : g.name;
-        appendf(out, "  %-44s %8.1f %8.3f %5.1f%% %9.3f %8.1f", nm.c_str(), static_cast<double>(g.calls) / it,
-                g.ms / it, busy > 0 ? 100.0 * g.ms / busy : 0.0, g.idle_before / it,
-                g.calls ? g.ms / static_cast<double>(g.calls) * 1e3 : 0.0);
-        if (g.fill_w > 0) appendf(out, " %4.0f%%", 100.0 * g.fill_ms / g.fill_w);
-        else appendf(out, " %5s", "-");
-        if (g.work_ms > 0 && g.flops > 0) {
-            const double fl = g.flops / (g.work_ms * 1e-3);
-            const double pk = g.tc ? peak_tc : peak_fp32;
-            appendf(out, " %8.1f %4.0f%%", fl * 1e-12, pk > 0 ? 100.0 * fl / pk : 0.0);
-        } else {
-            appendf(out, " %8s %5s", "-", "-");
-        }
-        if (g.work_ms > 0 && g.bytes > 0) {
-            const double bw = g.bytes / (g.work_ms * 1e-3);
-            appendf(out, " %7.0f %4.0f%%", bw * 1e-9, peak_bw > 0 ? 100.0 * bw / peak_bw : 0.0);
-        } else {
-            appendf(out, " %7s %5s", "-", "-");
-        }
-        out += "\n";
-    }
-    if (rest.calls) {
-        char nm[64];
-        std::snprintf(nm, sizeof(nm), "(%zu more ops)", sorted.size() - kRows);
-        appendf(out, "  %-44s %8.1f %8.3f %5.1f%% %9.3f\n", nm, static_cast<double>(rest.calls) / it, rest.ms / it,
-                busy > 0 ? 100.0 * rest.ms / busy : 0.0, rest.idle_before / it);
-    }
-
-    // The heaviest shapes of the ops that name them.
-    constexpr std::size_t kShapeOps = 8, kShapesPerOp = 6;
-    std::size_t shown = 0;
-    for (const Group* gp : sorted) {
-        if (shown == kShapeOps) break;
-        if (gp->shapes.empty()) continue;
-        if (shown++ == 0) out += "\n  by shape (heaviest ops that report one)\n";
-        appendf(out, "  %s\n", gp->name.c_str());
-        std::vector<std::pair<const std::string*, const Group::Shape*>> shs;
-        for (const auto& kv : gp->shapes) shs.emplace_back(&kv.first, &kv.second);
-        std::sort(shs.begin(), shs.end(), [](const auto& a, const auto& b) { return a.second->ms > b.second->ms; });
-        for (std::size_t j = 0; j < shs.size() && j < kShapesPerOp; ++j) {
-            const Group::Shape& sh = *shs[j].second;
-            const double pk = gp->tc ? peak_tc : peak_fp32;
-            const double fl = sh.ms > 0 ? sh.flops / (sh.ms * 1e-3) : 0.0;
-            const double bw = sh.ms > 0 ? sh.bytes / (sh.ms * 1e-3) : 0.0;
-            appendf(out, "    %-40s %8.1f %8.3f %8.1f us %8.1f TFLOP/s %4.0f%% %7.0f GB/s %4.0f%%\n",
-                    shs[j].first->c_str(), static_cast<double>(sh.calls) / it, sh.ms / it,
-                    sh.ms / static_cast<double>(sh.calls) * 1e3, fl * 1e-12, pk > 0 ? 100.0 * fl / pk : 0.0,
-                    bw * 1e-9, peak_bw > 0 ? 100.0 * bw / peak_bw : 0.0);
-        }
-        if (shs.size() > kShapesPerOp) appendf(out, "    (%zu more shapes)\n", shs.size() - kShapesPerOp);
-    }
-
-    out += "\n  busy: share of GPU busy time; idle-pre: GPU idle just before the op ran; fill: blocks over the\n"
-           "  GPU's resident-block slots, per wave (100% fills every SM every wave); %pk: of the peak above\n"
-           "  (tensor peak for ops on the tensor cores), for ops whose work is known; GB/s counts the bytes\n"
-           "  the op must move, so past 100% they came from L2.\n";
-    return out;
+    return rep::render(head, host, std::move(out_acts), rep::Peaks{peak_fp32, peak_tc, peak_bw}, iterations);
 }
 
 }  // namespace brotensor::detail::cuda::prof

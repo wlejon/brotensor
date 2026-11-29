@@ -53,6 +53,7 @@ Stream::~Stream() {
         open_slot_ = -1;
     }
     f.vkDeviceWaitIdle(d);
+    if (qpool_) f.vkDestroyQueryPool(d, qpool_, nullptr);
     f.vkDestroySemaphore(d, timeline_, nullptr);
     f.vkDestroyCommandPool(d, pool_, nullptr);
 }
@@ -162,7 +163,9 @@ void Stream::dispatch(VkPipeline pipe, const void* push, std::uint32_t push_byte
         f.vkCmdPushConstants(cb, dev_.pipelines().layout(), VK_SHADER_STAGE_COMPUTE_BIT, 0,
                              push_bytes, push);
     }
+    const std::int64_t q = prof_start_locked(cb);
     f.vkCmdDispatch(cb, gx, gy, gz);
+    prof_stop_locked(cb, q, "dispatch", pipe, 0.0);
     after_command_locked();
 }
 
@@ -173,7 +176,9 @@ void Stream::copy(VkBuffer src, VkDeviceSize src_off, VkBuffer dst, VkDeviceSize
     VkCommandBuffer cb = open_locked();
     before_command_locked(cb);
     VkBufferCopy region{src_off, dst_off, bytes};
+    const std::int64_t q = prof_start_locked(cb);
     dev_.fn().vkCmdCopyBuffer(cb, src, dst, 1, &region);
+    prof_stop_locked(cb, q, "copy", VK_NULL_HANDLE, 2.0 * static_cast<double>(bytes));
     after_command_locked();
 }
 
@@ -182,7 +187,9 @@ void Stream::fill(VkBuffer dst, VkDeviceSize off, VkDeviceSize bytes, std::uint3
     std::lock_guard<std::mutex> lk(mu_);
     VkCommandBuffer cb = open_locked();
     before_command_locked(cb);
+    const std::int64_t q = prof_start_locked(cb);
     dev_.fn().vkCmdFillBuffer(cb, dst, off, bytes, value);
+    prof_stop_locked(cb, q, "fill", VK_NULL_HANDLE, static_cast<double>(bytes));
     after_command_locked();
 }
 
@@ -191,7 +198,9 @@ void Stream::update(VkBuffer dst, VkDeviceSize off, VkDeviceSize bytes, const vo
     std::lock_guard<std::mutex> lk(mu_);
     VkCommandBuffer cb = open_locked();
     before_command_locked(cb);
+    const std::int64_t q = prof_start_locked(cb);
     dev_.fn().vkCmdUpdateBuffer(cb, dst, off, bytes, data);
+    prof_stop_locked(cb, q, "update", VK_NULL_HANDLE, static_cast<double>(bytes));
     after_command_locked();
 }
 
@@ -324,6 +333,9 @@ std::uint64_t Stream::launch(const std::vector<VkCommandBuffer>& cbs) {
     std::lock_guard<std::mutex> lk(mu_);
     if (capture_cb_) throw std::runtime_error("brotensor: vulkan: cannot launch a graph while a capture is recording");
     if (cbs.empty()) throw std::runtime_error("brotensor: vulkan: launch of an empty graph");
+    // Timed: a query before the segments in the batch submitted ahead of
+    // them, one after in a batch submitted at once behind them.
+    const std::int64_t q = prof_ ? prof_start_locked(open_locked()) : -1;
     submit_locked();
     // One submission per segment, each signalling its own serial, so no
     // single kernel-driver job holds the whole graph.
@@ -333,8 +345,101 @@ std::uint64_t Stream::launch(const std::vector<VkCommandBuffer>& cbs) {
         work_serial_.store(serial, std::memory_order_release);
         submit_cb_locked(cb, serial);
     }
+    if (q >= 0) {
+        prof_stop_locked(open_locked(), q, "graph", VK_NULL_HANDLE, 0.0);
+        submit_locked();
+        serial = submitted_;
+    }
     ++stats_.launches;
     return serial;
+}
+
+// ─── profiling ─────────────────────────────────────────────────────────────
+
+std::int64_t Stream::prof_start_locked(VkCommandBuffer cb) {
+    if (!prof_ || capture_cb_) return -1;
+    if (qused_ + 2 > qcap_) {
+        ++prof_dropped_;
+        return -1;
+    }
+    const std::uint32_t q = qused_;
+    qused_ += 2;
+    dev_.fn().vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qpool_, q);
+    return q;
+}
+
+void Stream::prof_stop_locked(VkCommandBuffer cb, std::int64_t q, const char* kind, VkPipeline pipe, double bytes) {
+    if (q < 0) return;
+    const auto qi = static_cast<std::uint32_t>(q);
+    dev_.fn().vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qpool_, qi + 1);
+    ProfRec r;
+    r.pipe = pipe;
+    r.kind = kind;
+    r.bytes = bytes;
+    r.start_ns = qi;
+    prof_recs_.push_back(r);
+}
+
+bool Stream::prof_begin() {
+    if (dev_.info().timestamp_bits == 0) return false;
+    std::uint64_t target = 0;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (capture_cb_) return false;
+        const DeviceFns& f = dev_.fn();
+        if (!qpool_) {
+            VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+            qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            qi.queryCount = 1u << 20;
+            BT_VK_CHECK(f.vkCreateQueryPool(dev_.device(), &qi, nullptr, &qpool_));
+            qcap_ = qi.queryCount;
+        }
+        f.vkCmdResetQueryPool(open_locked(), qpool_, 0, qcap_);
+        submit_locked();
+        target = submitted_;
+    }
+    if (target) wait_value(target);   // the reset lands before any query of the session
+    std::lock_guard<std::mutex> lk(mu_);
+    qused_ = 0;
+    prof_dropped_ = 0;
+    prof_recs_.clear();
+    prof_ = true;
+    return true;
+}
+
+std::vector<Stream::ProfRec> Stream::prof_end(std::uint64_t& dropped) {
+    std::uint64_t target = 0;
+    std::vector<ProfRec> recs;
+    std::uint32_t used = 0;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!prof_) {
+            dropped = 0;
+            return {};
+        }
+        prof_ = false;
+        if (!capture_cb_) submit_locked();
+        target = submitted_;
+        recs = std::move(prof_recs_);
+        prof_recs_.clear();
+        used = qused_;
+        dropped = prof_dropped_;
+    }
+    if (target) wait_value(target);
+    if (used == 0) return recs;
+    std::vector<std::uint64_t> ticks(used);
+    BT_VK_CHECK(dev_.fn().vkGetQueryPoolResults(dev_.device(), qpool_, 0, used, used * sizeof(std::uint64_t),
+                                               ticks.data(), sizeof(std::uint64_t),
+                                               VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
+    const std::uint32_t bits = dev_.info().timestamp_bits;
+    const std::uint64_t mask = bits >= 64 ? ~0ull : (1ull << bits) - 1;
+    const double period = static_cast<double>(dev_.info().props.limits.timestampPeriod);
+    for (ProfRec& r : recs) {
+        const auto q = static_cast<std::size_t>(r.start_ns);
+        r.start_ns = static_cast<std::uint64_t>(static_cast<double>(ticks[q] & mask) * period);
+        r.end_ns = static_cast<std::uint64_t>(static_cast<double>(ticks[q + 1] & mask) * period);
+    }
+    return recs;
 }
 
 void Stream::free_command_buffers(const std::vector<VkCommandBuffer>& cbs) {

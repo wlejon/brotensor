@@ -3,6 +3,7 @@
 
 #include "detail/device.h"
 #include "detail/vk_check.h"
+#include "vk_profile.h"
 
 #include <brotensor/tensor.h>
 
@@ -113,6 +114,7 @@ bool probe_physical(const LoaderFns& f, VkPhysicalDevice pd, PhysInfo& info, std
     }
     info.queue_family = static_cast<std::uint32_t>(gfx >= 0 ? gfx : comp);
     info.graphics_queue = gfx >= 0;
+    info.timestamp_bits = qf[info.queue_family].timestampValidBits;
 
     std::uint32_t ne = 0;
     f.vkEnumerateDeviceExtensionProperties(pd, nullptr, &ne, nullptr);
@@ -330,6 +332,7 @@ DeviceCtx& device(int index) {
     }
     auto* c = new DeviceCtx(index, in.phys(index));   // never destroyed, see device.h
     g_ctxs[index].store(c, std::memory_order_release);
+    prof::device_created(*c);
     return *c;
 }
 

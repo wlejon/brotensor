@@ -15,6 +15,8 @@
 // compile-pipeline archive flushing, the cuda_* lifecycle hooks).
 #include <brotensor/metal_interop.h>
 
+#include "mtl_profile.h"   // compute_encoder / blit_encoder: every op's pass
+
 #include <cstddef>
 
 namespace brotensor {

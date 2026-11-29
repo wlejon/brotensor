@@ -148,6 +148,7 @@ add_library(brotensor_core STATIC
     src/dispatch.cpp
     src/init.cpp
     src/profile.cpp
+    src/profile_report.cpp
     src/ops.cpp
     src/ops_spatial.cpp
     src/ops_attention.cpp
@@ -480,6 +481,7 @@ endif()
 if(BROTENSOR_WITH_METAL)
     set(_BROTENSOR_METAL_SRCS
         src/metal/runtime.mm
+        src/metal/mtl_profile.mm
         src/metal/tensor.mm
         src/metal/kernels.mm
         src/metal/gemm.mm

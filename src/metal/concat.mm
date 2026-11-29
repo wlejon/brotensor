@@ -53,7 +53,8 @@ void copy_bytes_gpu(const void* src, const void* dst, std::size_t bytes, const c
         id<MTLBuffer> bs = pool_require(src, os, op, "src");
         id<MTLBuffer> bd = pool_require(dst, od, op, "dst");
         id<MTLCommandBuffer> cmd = new_command_buffer();
-        id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+        id<MTLBlitCommandEncoder> blit =
+            metal_impl::blit_encoder(cmd, "copy", 2.0 * static_cast<double>(bytes));
         [blit copyFromBuffer:bs sourceOffset:os
                     toBuffer:bd destinationOffset:od
                         size:bytes];
