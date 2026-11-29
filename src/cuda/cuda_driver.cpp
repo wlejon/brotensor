@@ -1,5 +1,7 @@
 #include "cuda_driver.h"
+#include "cuda_profile.h"
 
+#include <chrono>
 #include <mutex>
 
 #if defined(_WIN32)
@@ -79,6 +81,7 @@ using FnCuModuleLoadDataEx        = CUresult(BROTENSOR_CUDAAPI*)(CUmodule*, cons
 using FnCuModuleGetFunction       = CUresult(BROTENSOR_CUDAAPI*)(CUfunction*, CUmodule, const char*);
 using FnCuModuleUnload            = CUresult(BROTENSOR_CUDAAPI*)(CUmodule);
 using FnCuFuncSetAttribute        = CUresult(BROTENSOR_CUDAAPI*)(CUfunction, CUfunction_attribute, int);
+using FnCuOccupancyMaxActive      = CUresult(BROTENSOR_CUDAAPI*)(int*, CUfunction, int, std::size_t);
 using FnCuLinkCreate              = CUresult(BROTENSOR_CUDAAPI*)(unsigned int, CUjit_option*, void**, CUlinkState*);
 using FnCuLinkAddData             = CUresult(BROTENSOR_CUDAAPI*)(CUlinkState, CUjitInputType, void*, std::size_t,
                                                                  const char*, unsigned int, CUjit_option*, void**);
@@ -148,7 +151,8 @@ struct Table {
     FnCuModuleGetFunction       cuModuleGetFunction       = nullptr;
     FnCuModuleUnload            cuModuleUnload            = nullptr;
     FnCuFuncSetAttribute        cuFuncSetAttribute        = nullptr;
-    FnCuLinkCreate              cuLinkCreate              = nullptr;
+    FnCuOccupancyMaxActive      cuOccupancyMaxActive      = nullptr;
+    FnCuLinkCreate             cuLinkCreate              = nullptr;
     FnCuLinkAddData             cuLinkAddData             = nullptr;
     FnCuLinkComplete            cuLinkComplete            = nullptr;
     FnCuLinkDestroy             cuLinkDestroy             = nullptr;
@@ -246,6 +250,7 @@ const Table& table() {
         resolve(lib, "cuModuleGetFunction", t.cuModuleGetFunction);
         resolve(lib, "cuModuleUnload", t.cuModuleUnload);
         resolve(lib, "cuFuncSetAttribute", t.cuFuncSetAttribute);
+        resolve(lib, "cuOccupancyMaxActiveBlocksPerMultiprocessor", t.cuOccupancyMaxActive);
         resolve(lib, "cuLinkCreate_v2", t.cuLinkCreate);
         resolve(lib, "cuLinkAddData_v2", t.cuLinkAddData);
         resolve(lib, "cuLinkComplete", t.cuLinkComplete);
@@ -258,6 +263,19 @@ const Table& table() {
 template <typename Fn, typename... Args>
 CUresult call_drv(Fn fn, Args... args) {
     return fn ? fn(args...) : CUDA_ERROR_NOT_INITIALIZED;
+}
+
+// Issues one op, tagged for the profiler while a session is active
+// (profile.h); otherwise a plain call.
+template <typename Call>
+CUresult issue(const prof::Launch& l, Call&& call) {
+    if (!prof::active()) return call();
+    const long long slot = prof::begin();
+    const auto t0 = std::chrono::steady_clock::now();
+    const CUresult r = call();
+    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    prof::end(slot, l, ns);
+    return r;
 }
 
 }  // namespace
@@ -326,15 +344,21 @@ CUresult cuMemcpyDtoH(void* dstHost, CUdeviceptr srcDevice, std::size_t ByteCoun
 }
 CUresult cuMemcpyDtoDAsync(CUdeviceptr dstDevice, CUdeviceptr srcDevice,
                            std::size_t ByteCount, CUstream hStream) {
-    return call_drv(table().cuMemcpyDtoDAsync, dstDevice, srcDevice, ByteCount, hStream);
+    return issue({}, [&] {
+        return call_drv(table().cuMemcpyDtoDAsync, dstDevice, srcDevice, ByteCount, hStream);
+    });
 }
 CUresult cuMemcpyHtoDAsync(CUdeviceptr dstDevice, const void* srcHost,
                            std::size_t ByteCount, CUstream hStream) {
-    return call_drv(table().cuMemcpyHtoDAsync, dstDevice, srcHost, ByteCount, hStream);
+    return issue({}, [&] {
+        return call_drv(table().cuMemcpyHtoDAsync, dstDevice, srcHost, ByteCount, hStream);
+    });
 }
 CUresult cuMemcpyDtoHAsync(void* dstHost, CUdeviceptr srcDevice,
                            std::size_t ByteCount, CUstream hStream) {
-    return call_drv(table().cuMemcpyDtoHAsync, dstHost, srcDevice, ByteCount, hStream);
+    return issue({}, [&] {
+        return call_drv(table().cuMemcpyDtoHAsync, dstHost, srcDevice, ByteCount, hStream);
+    });
 }
 CUresult cuMemcpyPeerAsync(CUdeviceptr dstDevice, CUcontext dstContext,
                            CUdeviceptr srcDevice, CUcontext srcContext,
@@ -342,10 +366,14 @@ CUresult cuMemcpyPeerAsync(CUdeviceptr dstDevice, CUcontext dstContext,
     return call_drv(table().cuMemcpyPeerAsync, dstDevice, dstContext, srcDevice, srcContext, ByteCount, hStream);
 }
 CUresult cuMemcpy2DAsync(const CUDA_MEMCPY2D* pCopy, CUstream hStream) {
-    return call_drv(table().cuMemcpy2DAsync, pCopy, hStream);
+    return issue({}, [&] {
+        return call_drv(table().cuMemcpy2DAsync, pCopy, hStream);
+    });
 }
 CUresult cuMemsetD8Async(CUdeviceptr dstDevice, unsigned char uc, std::size_t N, CUstream hStream) {
-    return call_drv(table().cuMemsetD8Async, dstDevice, uc, N, hStream);
+    return issue({}, [&] {
+        return call_drv(table().cuMemsetD8Async, dstDevice, uc, N, hStream);
+    });
 }
 CUresult cuPointerGetAttribute(void* data, CUpointer_attribute attribute, CUdeviceptr ptr) {
     return call_drv(table().cuPointerGetAttribute, data, attribute, ptr);
@@ -364,9 +392,12 @@ CUresult cuStreamIsCapturing(CUstream hStream, CUstreamCaptureStatus* captureSta
     return call_drv(table().cuStreamIsCapturing, hStream, captureStatus);
 }
 CUresult cuStreamBeginCapture(CUstream hStream, CUstreamCaptureMode mode) {
-    return call_drv(table().cuStreamBeginCapture, hStream, mode);
+    const CUresult r = call_drv(table().cuStreamBeginCapture, hStream, mode);
+    if (r == CUDA_SUCCESS) prof::capture_depth(+1);
+    return r;
 }
 CUresult cuStreamEndCapture(CUstream hStream, CUgraph* phGraph) {
+    prof::capture_depth(-1);
     return call_drv(table().cuStreamEndCapture, hStream, phGraph);
 }
 CUresult cuEventCreate(CUevent* phEvent, unsigned int Flags) {
@@ -384,7 +415,9 @@ CUresult cuGraphInstantiate(CUgraphExec* phGraphExec, CUgraph hGraph, unsigned l
     return call_drv(table().cuGraphInstantiate, phGraphExec, hGraph, flags);
 }
 CUresult cuGraphLaunch(CUgraphExec hGraphExec, CUstream hStream) {
-    return call_drv(table().cuGraphLaunch, hGraphExec, hStream);
+    return issue({}, [&] {
+        return call_drv(table().cuGraphLaunch, hGraphExec, hStream);
+    });
 }
 CUresult cuGraphDestroy(CUgraph hGraph) { return call_drv(table().cuGraphDestroy, hGraph); }
 CUresult cuGraphExecDestroy(CUgraphExec hGraphExec) {
@@ -405,6 +438,10 @@ CUresult cuModuleUnload(CUmodule hmod) { return call_drv(table().cuModuleUnload,
 CUresult cuFuncSetAttribute(CUfunction hfunc, CUfunction_attribute attrib, int value) {
     return call_drv(table().cuFuncSetAttribute, hfunc, attrib, value);
 }
+CUresult cuOccupancyMaxActiveBlocksPerMultiprocessor(int* numBlocks, CUfunction func, int blockSize,
+                                                     std::size_t dynamicSMemSize) {
+    return call_drv(table().cuOccupancyMaxActive, numBlocks, func, blockSize, dynamicSMemSize);
+}
 CUresult cuLinkCreate(unsigned int numOptions, CUjit_option* options,
                       void** optionValues, CUlinkState* stateOut) {
     return call_drv(table().cuLinkCreate, numOptions, options, optionValues, stateOut);
@@ -423,8 +460,14 @@ CUresult cuLaunchKernel(CUfunction f,
                         unsigned int blockDimX, unsigned int blockDimY, unsigned int blockDimZ,
                         unsigned int sharedMemBytes, CUstream hStream,
                         void** kernelParams, void** extra) {
-    return call_drv(table().cuLaunchKernel, f, gridDimX, gridDimY, gridDimZ,
-                    blockDimX, blockDimY, blockDimZ, sharedMemBytes, hStream, kernelParams, extra);
+    prof::Launch l;
+    l.fn = f;
+    l.threads = blockDimX * blockDimY * blockDimZ;
+    l.smem = sharedMemBytes;
+    return issue(l, [&] {
+        return call_drv(table().cuLaunchKernel, f, gridDimX, gridDimY, gridDimZ,
+                        blockDimX, blockDimY, blockDimZ, sharedMemBytes, hStream, kernelParams, extra);
+    });
 }
 
 }  // namespace brotensor::detail::cuda::drv

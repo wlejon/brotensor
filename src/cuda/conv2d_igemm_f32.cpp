@@ -3,6 +3,7 @@
 
 #include "cu_mir_cache.h"
 #include "cuda_driver.h"
+#include "cuda_profile.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -23,6 +24,21 @@ std::uint32_t grid1d_blocks(long long n, int block) {
     long long b = (n + block - 1) / block;
     if (b > 65535LL * 32) b = 65535LL * 32;
     return static_cast<std::uint32_t>(b < 1 ? 1 : b);
+}
+
+// The profiler's work for an implicit-GEMM conv (gemm: X is (M, K)): 2 M Cout
+// K flops, and X, Wt and Y each crossing DRAM once.
+void note_igemm_work(long long M, long long K, int Cout, int Cin, int H, int W, int HWo, bool gemm, bool tc) {
+    if (!prof::active()) return;
+    const double x = gemm ? static_cast<double>(M) * K
+                          : static_cast<double>(M / (HWo > 0 ? HWo : 1)) * Cin * H * W;
+    const double bytes = 4.0 * (x + static_cast<double>(Cout) * K + static_cast<double>(M) * Cout);
+    prof::work(2.0 * static_cast<double>(M) * Cout * K, bytes, tc);
+}
+
+// The split-K fold: reads the splits - 1 partial sums and Y, writes Y.
+void note_fold_work(long long n_out, long long splits) {
+    prof::work(static_cast<double>(n_out) * (splits - 1), 4.0 * static_cast<double>(n_out) * (splits + 1), false);
 }
 
 // Compute-bound FP32 convs and GEMMs (the 1x1 conv of H = W = 1) go to the
@@ -63,12 +79,14 @@ bool launch_igemm_mma(const float* X, const float* Wt, const float* bias, float*
         Cin, H, W, Cout, kH, kW, sh, sw, ph, pw, dh, dw, Ho, Wo,
         static_cast<int>(M), static_cast<int>(K), kH * kW, Ho * Wo,
         static_cast<int>(kz), static_cast<int>(splits > 1 ? n_out : 0)};
+    note_igemm_work(M, K, Cout, Cin, H, W, Ho * Wo, gemm, true);
     mir_dispatch_args_3d(fn, static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy),
                          static_cast<std::uint32_t>(splits), cfg == 1 ? 256u : 128u, ptrs, ints, {});
     if (part) {
         CUfunction ffn = mir_function({MirKind::ConvAux, 7u, Dtype::FP32});
         const std::uintptr_t fptrs[] = {addr(part), addr(Y)};
         const std::int32_t fints[] = {static_cast<int>(n_out), static_cast<int>(splits - 1)};
+        note_fold_work(n_out, splits);
         mir_dispatch_args_3d(ffn, grid1d_blocks(n_out, 256), 1u, 1u, 256u, fptrs, fints, {});
         cuda_free(part);
     }
@@ -127,12 +145,14 @@ bool conv2d_igemm_f32(const float* X, const float* Wt, const float* bias, float*
         Cin, H, W, Cout, kH, kW, sh, sw, ph, pw, dh, dw, Ho, Wo,
         static_cast<int>(M), static_cast<int>(K), kH * kW, HWo,
         static_cast<int>(kz), static_cast<int>(splits > 1 ? n_out : 0)};
+    note_igemm_work(M, K, Cout, Cin, H, W, HWo, false, false);
     mir_dispatch_args_3d(fn, static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy),
                          static_cast<std::uint32_t>(splits), 256u, ptrs, ints, {});
     if (part) {
         CUfunction ffn = mir_function({MirKind::ConvAux, 7u, Dtype::FP32});
         const std::uintptr_t fptrs[] = {addr(part), addr(Y)};
         const std::int32_t fints[] = {static_cast<int>(n_out), static_cast<int>(splits - 1)};
+        note_fold_work(n_out, splits);
         mir_dispatch_args_3d(ffn, grid1d_blocks(n_out, 256), 1u, 1u, 256u, fptrs, fints, {});
         cuda_free(part);
     }

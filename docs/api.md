@@ -99,6 +99,18 @@ Free functions for sizing a buffer without special-casing the quant carriers:
 
 **Trimming.** `device_mem_trim` is worth calling between pipeline phases with very different scratch shapes: cached blocks count against device residency, and on Windows (WDDM) sustained near-full commit makes the OS demote large resident allocations to shared memory — silently turning weight reads into PCIe traffic.
 
+## Profiling (`<brotensor/profile.h>`)
+
+`profile_begin()` / `profile_end(iterations)` bracket a region on the CUDA backend and return a text report of where its GPU time went, per iteration:
+
+- **GPU timeline.** The span from the first op's start to the last op's end, the time the GPU was busy, and its idle time split into short gaps (under 20 µs: launch latency, the host issuing work no faster than the GPU retires it) and longer ones (host work, syncs, copies the host waited on).
+- **Host.** The submit span, the number of kernel launches, and the time each spent in the driver. A GPU span that tracks the host span means the region is bound by the host.
+- **Per op** (kernels by name, plus memcpy and memset by direction): calls, time, share of busy time, the GPU idle time just before it ran (launch-bound ops collect gaps), **fill** (the blocks it launched over the GPU's resident-block slots, per wave, from the driver's occupancy calculator: under 100% leaves SMs idle), and achieved TFLOP/s and GB/s with their share of the device's peak, for ops that report their work. GB/s counts the bytes an op must move; past 100% of DRAM peak, they came from L2.
+
+Times are CUPTI activity records, stamped by the GPU, so the profiler adds nothing to the streams and a host-bound region is measured as it runs; tagging each launch costs the host about 0.2 µs. CUPTI loads at run time: `BROTENSOR_CUPTI` names the library, otherwise the newest under `$CUDA_PATH/extras/CUPTI/lib64` (or `/usr/local/cuda` on Linux) is used, and without one the report says so. Peaks come from the device's clocks, memory bus and SM architecture; the tensor peak is the dense FP16/BF16-in, FP32-accumulate `mma.sync` rate, which GeForce parts run at half the rate of their workstation siblings. Other backends return a line saying profiling is CUDA only.
+
+An op reports its work with `detail::cuda::prof::work(flops, bytes, tensor_cores)` just before its launch (`src/cuda/cuda_profile.h`); the FP32 implicit-GEMM convs (SIMT and tensor-core), their split-K fold, and the SIMT GEMM / GEMV paths do.
+
 ## safetensors (`<brotensor/safetensors.h>`)
 
 mmap'd zero-copy reader plus a writer. Namespace `brotensor::safetensors`.

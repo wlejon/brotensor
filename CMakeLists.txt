@@ -147,6 +147,7 @@ add_library(brotensor_core STATIC
     src/tensor.cpp
     src/dispatch.cpp
     src/init.cpp
+    src/profile.cpp
     src/ops.cpp
     src/ops_spatial.cpp
     src/ops_attention.cpp
@@ -444,6 +445,7 @@ if(BROTENSOR_WITH_CUDA)
         src/cuda/ops_filtered_lrelu.cpp
         src/cuda/register.cpp
         src/cuda/cuda_driver.cpp
+        src/cuda/cuda_profile.cpp
         src/cuda/cuda_jit.cpp
         src/cuda/cuda_jit_gemv.cpp
         src/cuda/cuda_graph_jit.cpp

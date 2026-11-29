@@ -2,6 +2,7 @@
 
 #include "cu_mir_cache.h"
 #include "cuda_driver.h"
+#include "cuda_profile.h"
 #include "detail/cuda_check.h"
 #include "../vulkan/shaders/op_codes.h"
 
@@ -46,6 +47,15 @@ std::uint8_t* ptr_add_elems_mut(void* p, std::int64_t elems, Dtype dt) {
     return static_cast<std::uint8_t*>(p) + static_cast<std::size_t>(elems) * elem_sz(dt);
 }
 
+// The profiler's work for `batch` (m, k) x (k, n) products on the FP32 pipes:
+// each operand and C crossing DRAM once.
+void note_gemm_work(int batch, int m, int n, int k, Dtype dt_a, Dtype dt_b, Dtype dt_c) {
+    if (!prof::active()) return;
+    const double bt = batch, M = m, N = n, K = k;
+    prof::work(2.0 * bt * M * N * K,
+               bt * (M * K * elem_sz(dt_a) + K * N * elem_sz(dt_b) + M * N * elem_sz(dt_c)), false);
+}
+
 }  // namespace
 
 void dispatch_mir_gemm_simt(const void* a, Dtype dt_a,
@@ -87,6 +97,7 @@ void dispatch_mir_gemm_simt(const void* a, Dtype dt_a,
             const std::uint32_t gy = static_cast<std::uint32_t>(cdiv64(blocks, gx));
             const std::uintptr_t ptrs[] = {addr(az), addr(bz), addr(cz), bias ? addr(bias) : 0u};
             const std::int32_t ints[] = {m, n, k, lda, ldb, ldc, 0};
+            note_gemm_work(1, m, n, k, dt_a, dt_b, dt_c);
             mir_dispatch_args_3d(fn, gx, gy, 1u, kThreads, ptrs, ints, {});
         }
         return;
@@ -192,6 +203,7 @@ void dispatch_mir_gemm_simt(const void* a, Dtype dt_a,
             large_stride ? 0 : static_cast<std::int32_t>(sb),
             large_stride ? 0 : static_cast<std::int32_t>(sc),
         };
+        note_gemm_work(nz, m, n, k, dt_a, dt_b, dc);
         mir_dispatch_args_3d(fn, gx, gy, static_cast<std::uint32_t>(nz), 256u, ptrs, ints, {});
     }
 
@@ -235,6 +247,7 @@ void dispatch_mir_gemv(const void* a, Dtype dt_a,
         CUfunction fn = mir_function({MirKind::Gemv, op, dt_a, dt_b, 1u, dt_c, flags});
         const std::uintptr_t ptrs[] = {addr(a_sub), addr(b), addr(c_sub), bias ? addr(bias) : 0u};
         const std::int32_t ints[] = {mb, n, k, lda, ldb, ldc, half_n};
+        note_gemm_work(1, mb, n, k, dt_a, dt_b, dt_c);
         mir_dispatch_args_3d(fn, gx, gy, 1u, 256u, ptrs, ints, {});
     }
 }

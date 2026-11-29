@@ -44,7 +44,10 @@ enum : CUresult {
 };
 
 enum CUdevice_attribute : int {
+    CU_DEVICE_ATTRIBUTE_CLOCK_RATE               = 13,  // kHz
     CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT     = 16,
+    CU_DEVICE_ATTRIBUTE_MEMORY_CLOCK_RATE        = 36,  // kHz
+    CU_DEVICE_ATTRIBUTE_GLOBAL_MEMORY_BUS_WIDTH  = 37,  // bits
     CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR = 75,
     CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR = 76,
     CU_DEVICE_ATTRIBUTE_MEMORY_POOLS_SUPPORTED   = 115,
@@ -245,6 +248,8 @@ CUresult cuModuleLoadDataEx(CUmodule* module, const void* image,
 CUresult cuModuleGetFunction(CUfunction* hfunc, CUmodule hmod, const char* name);
 CUresult cuModuleUnload(CUmodule hmod);
 CUresult cuFuncSetAttribute(CUfunction hfunc, CUfunction_attribute attrib, int value);
+CUresult cuOccupancyMaxActiveBlocksPerMultiprocessor(int* numBlocks, CUfunction func, int blockSize,
+                                                     std::size_t dynamicSMemSize);
 CUresult cuLinkCreate(unsigned int numOptions, CUjit_option* options,
                       void** optionValues, CUlinkState* stateOut);
 CUresult cuLinkAddData(CUlinkState state, CUjitInputType type,
