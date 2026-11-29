@@ -16,6 +16,8 @@ namespace brotensor::detail::cuda {
 using ::brotensor::Dtype;
 using ::brotensor::Tensor;
 
+void copy_d2d(const Tensor& src, int src_off, Tensor& dst, int dst_off, int n);
+
 // Defined in flash_attention_packed.cu / flash_attention_packed_backward.cu / ops_rope.cpp.
 void flash_attention_packed_qkv_forward(const Tensor& QKV, const Tensor& seq_bounds,
                                         int num_heads, int window, Tensor& O);
@@ -48,10 +50,54 @@ void top_k_rows(const Tensor& X, int k, Tensor& Vals, Tensor& Idx) {
     if (Idx.rows != R || Idx.cols != k || Idx.dtype != Dtype::INT32) Idx.resize(R, k, Dtype::INT32);
     if (R == 0) return;
 
+    const std::size_t es = static_cast<std::size_t>(::brotensor::dtype_size_bytes(X.dtype));
+
+    // The rank kernel compares each element with every other of its row: C^2
+    // per row. Wide rows (a vocabulary's logits) go in two passes: the top k
+    // of each kSeg-column segment, then the top k of those nseg * k winners,
+    // whose positions map back to columns. Ties still go to the lower column:
+    // segments are in column order, and a short last segment's empty slots
+    // are -inf at the end of the candidates.
+    constexpr int kSeg = 1024;
+    if (C > 4 * kSeg && k <= kSeg) {
+        const int nseg = (C + kSeg - 1) / kSeg;
+        if (static_cast<long long>(R) * nseg > 65535LL) {
+            // One launch per block of rows keeps the grid's y within bounds.
+            const int rows_per = std::max(1, 65535 / nseg);
+            for (int r0 = 0; r0 < R; r0 += rows_per) {
+                const int n = std::min(rows_per, R - r0);
+                const Tensor xs = Tensor::view(X.device, static_cast<char*>(X.data) + static_cast<std::size_t>(r0) * C * es,
+                                               n, C, X.dtype);
+                Tensor v, i;
+                top_k_rows(xs, k, v, i);
+                copy_d2d(v, 0, Vals, r0 * k, n * k);
+                copy_d2d(i, 0, Idx, r0 * k, n * k);
+            }
+            return;
+        }
+        Tensor v1 = Tensor::empty_on(X.device, R * nseg, k, Dtype::FP32);
+        Tensor i1 = Tensor::empty_on(X.device, R * nseg, k, Dtype::INT32);
+        mir_dispatch_topk(mir_function({MirKind::Topk, 3u, X.dtype}), kSeg / 256u,
+                          static_cast<std::uint32_t>(R * nseg), X.data, v1.data, i1.data, nullptr,
+                          static_cast<std::uint32_t>(kSeg), static_cast<std::uint32_t>(C),
+                          static_cast<std::uint32_t>(k), static_cast<std::uint32_t>(nseg));
+        Tensor pos = Tensor::empty_on(X.device, R, k, Dtype::INT32);
+        const int c2 = nseg * k;
+        mir_dispatch_topk(mir_function({MirKind::Topk, 0u, Dtype::FP32}),
+                          static_cast<std::uint32_t>((c2 + 255) / 256), static_cast<std::uint32_t>(R), v1.data,
+                          Vals.data, pos.data, nullptr, static_cast<std::uint32_t>(R),
+                          static_cast<std::uint32_t>(c2), static_cast<std::uint32_t>(k), 0);
+        const long long total = static_cast<long long>(R) * k;
+        mir_dispatch_topk(mir_function({MirKind::Topk, 2u, Dtype::FP32}),
+                          static_cast<std::uint32_t>((total + 255) / 256), 1u, i1.data, nullptr, Idx.data,
+                          pos.data, static_cast<std::uint32_t>(R), static_cast<std::uint32_t>(kSeg),
+                          static_cast<std::uint32_t>(k), static_cast<std::uint32_t>(nseg));
+        return;
+    }
+
     const std::uint64_t groups = (static_cast<std::uint64_t>(C) + 255) / 256;
     if (groups > 65535) fail(op, "rows longer than 16M elements");
     CUfunction fn = mir_function({MirKind::Topk, 0u, X.dtype});
-    const std::size_t es = static_cast<std::size_t>(::brotensor::dtype_size_bytes(X.dtype));
     for (int r0 = 0; r0 < R; r0 += 65535) {
         const int n = std::min(65535, R - r0);
         mir_dispatch_topk(

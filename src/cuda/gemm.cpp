@@ -57,7 +57,9 @@ void linear_forward_batched_fp16_impl(const ::brotensor::Tensor& W,
     if (B == 0 || out_dim == 0) return;
 
     const bool has_bias = bias && bias->size() > 0;
-    if (B <= 4 && in_dim > 0) {
+    // Up to 8 rows (a beam search's hypotheses, a small decode batch) read W
+    // once through the GEMV, like the FP32-activation path.
+    if (B <= 8 && in_dim > 0) {
         dispatch_mir_gemv(X_BD.data, dt, W.data, dt, Y_BD.data, dt,
                           has_bias ? bias->data : nullptr,
                           B, out_dim, in_dim, in_dim, in_dim, out_dim, 0, act);

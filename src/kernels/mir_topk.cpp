@@ -2,6 +2,7 @@
 
 #include "mir_math.h"
 
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -34,26 +35,27 @@ brass::Function* build_topk_mir(brass::Module& mod, std::uint32_t mode, Dtype dt
     Value *cols = p[5], *k = p[6], *nseg = p[7];
     Value* tid = c.kb.tid_x();
 
-    if (mode == 0u) {
+    // Ranks element i of the `ncols` starting at x[base] by counting the
+    // elements that beat it; the k best land in output row `out_row` in rank
+    // order. `pad`: slots past a range shorter than k get -inf (index 0).
+    auto rank_select = [&](Value* base, Value* ncols, Value* out_row, bool pad) {
         Value* sv = c.kb.shared_alloc_f32(256);
-        Value* r = c.kb.ctaid_y();
         Value* i = c.kb.global_tid_x();
-        Value* base = c.b.build_mul(r, cols);
-        Value* live = c.b.build_ult(i, cols);
+        Value* live = c.b.build_ult(i, ncols);
         Value* v = emit_if_else_values(
             c, live, {Type::f32()},
             [&]() -> std::vector<Value*> { return {load_elem_dt(c, dt, x, c.b.build_add(base, i))}; },
             [&]() -> std::vector<Value*> { return {c.f32(0.0f)}; })[0];
 
         Value* block_sz = c.i32(256);
-        Value* rank = c.kb.for_range_reduce(c.i32(0), cols, block_sz, c.i32(0), [&](Value* j0, Value* r_acc) {
+        Value* rank = c.kb.for_range_reduce(c.i32(0), ncols, block_sz, c.i32(0), [&](Value* j0, Value* r_acc) {
             c.kb.sync();
             Value* j = c.b.build_add(j0, tid);
-            c.kb.if_then(c.b.build_ult(j, cols), [&] {
+            c.kb.if_then(c.b.build_ult(j, ncols), [&] {
                 c.kb.shared_store_f32_indexed(sv, tid, load_elem_dt(c, dt, x, c.b.build_add(base, j)));
             });
             c.kb.sync();
-            Value* rem = c.b.build_sub(cols, j0);
+            Value* rem = c.b.build_sub(ncols, j0);
             Value* n = c.b.build_select(c.b.build_ult(rem, block_sz), rem, block_sz);
             return c.kb.for_range_reduce(c.i32(0), n, c.i32(1), r_acc, [&](Value* t, Value* cur_r) {
                 Value* svt = c.kb.shared_load_f32_indexed(sv, t);
@@ -62,10 +64,49 @@ brass::Function* build_topk_mir(brass::Module& mod, std::uint32_t mode, Dtype dt
             });
         });
 
+        Value* row_off = c.b.build_mul(out_row, k);
         c.kb.if_then(c.b.build_and(live, c.b.build_ult(rank, k)), [&] {
-            Value* out_idx = c.b.build_add(c.b.build_mul(r, k), rank);
+            Value* out_idx = c.b.build_add(row_off, rank);
             c.kb.store_f32(ptr_at(c, vals, out_idx, 4), v);
             c.kb.store_i32(ptr_at(c, idx, out_idx, 4), i);
+        });
+        if (pad) {
+            c.kb.if_then(c.b.build_and(c.b.build_not(live), c.b.build_ult(i, k)), [&] {
+                Value* out_idx = c.b.build_add(row_off, i);
+                c.kb.store_f32(ptr_at(c, vals, out_idx, 4), c.f32(-std::numeric_limits<float>::infinity()));
+                c.kb.store_i32(ptr_at(c, idx, out_idx, 4), c.i32(0));
+            });
+        }
+    };
+
+    if (mode == 0u) {
+        Value* r = c.kb.ctaid_y();
+        rank_select(c.b.build_mul(r, cols), cols, r, false);
+    } else if (mode == 3u) {
+        // Segmented: row r' = r * nseg + s ranks columns [s * L, s * L + L) of
+        // row r (L = the `rows` parameter), the last segment possibly short.
+        Value* seg_len = p[4];
+        Value* rp = c.kb.ctaid_y();
+        Value* r = c.b.build_udiv(rp, nseg);
+        Value* s = c.b.build_umod(rp, nseg);
+        Value* start = c.b.build_mul(s, seg_len);
+        Value* rem = c.b.build_sub(cols, start);
+        Value* ncols = c.b.build_select(c.b.build_ult(rem, seg_len), rem, seg_len);
+        rank_select(c.b.build_add(c.b.build_mul(r, cols), start), ncols, rp, true);
+    } else if (mode == 2u) {
+        // Remap after the segmented pass: idx[t] := local index of the
+        // winner at position off[t] among row r's nseg * k segment winners
+        // (x, INT32), plus its segment's start (segment = position / k,
+        // segment length = cols).
+        Value* t = c.kb.global_tid_x();
+        Value* rows = p[4];
+        c.kb.if_then(c.b.build_ult(t, c.b.build_mul(rows, k)), [&] {
+            Value* r = c.b.build_udiv(t, k);
+            Value* pos = c.kb.load_i32(ptr_at(c, off, t, 4));
+            Value* seg = c.b.build_udiv(pos, k);
+            Value* src = c.b.build_add(c.b.build_mul(c.b.build_mul(r, nseg), k), pos);
+            Value* local = c.kb.load_i32(ptr_at(c, x, src, 4));
+            c.kb.store_i32(ptr_at(c, idx, t, 4), c.b.build_add(local, c.b.build_mul(seg, cols)));
         });
     } else {
         Value* scratch8 = c.kb.shared_alloc_f32(8);

@@ -141,11 +141,11 @@ void project_to_f32(const char* op, const Tensor& X, const Tensor& W,
         cast_tensor(X, X32);
         Xp = &X32;
     }
+    // The bias is at the activations' dtype, which X need not be: the output
+    // projection's X is the FP32 attention context of 16-bit activations.
     Tensor b32;
     if (present(b)) {
-        if (b->dtype != X.dtype || b->size() != W.rows) {
-            fail(op, "a projection bias must have W.rows elements of X's dtype");
-        }
+        if (b->size() != W.rows) fail(op, "a projection bias must have W.rows elements");
         if (b->dtype == Dtype::FP32) {
             linear_forward_batched(W, *b, *Xp, Y_f32);
             return;
@@ -245,7 +245,8 @@ bool proj_attention_mma(const ProjSpec& s, int Lq, int Lk, int D, int hd) {
     }
     const int Lkp = (Lk + 7) & ~7;
     const long long rows = static_cast<long long>(H) * Lq;
-    if (rows * Lkp > 0x7fffffffLL) return false;
+    // The PV GEMM's K is Lkp and needs 16: 8 keys or fewer take the SIMT path.
+    if (Lkp < 16 || rows * Lkp > 0x7fffffffLL) return false;
     for (const Tensor* b : {s.bq, s.bk, s.bv, s.bo}) {
         if (present(b) && (b->dtype != dt || b->size() != D)) {
             fail(s.op, "a projection bias must have W.rows elements of X's dtype");
