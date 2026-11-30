@@ -82,7 +82,8 @@ static void test_backward_shader_audit_suite() {
                 total_barriers,
                 total_collectives);
 #if BROTENSOR_HAS_BRASS_JIT
-    CHECK(total_global_accesses >= 1200);
+    // Inductive loop cutsets verify each looped access once for all iterations instead of per-unroll.
+    CHECK(total_global_accesses >= 250);
 #else
     CHECK(total_global_accesses > 0);
 #endif
