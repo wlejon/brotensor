@@ -166,12 +166,38 @@ void test_fused_layernorm_contracts() {
     verify_kernel_with_receipt("layernorm-vec4", *k.vec, spirv::build_row_norm_contract(rn, rn.ew.vec));
 }
 
+void test_tune_elementwise_verified() {
+    std::printf("[test_trace_jit_verify] verified auto-tuner on fused elementwise\n");
+    static float dummy[3];
+    constexpr int kRows = 4;
+    constexpr int kCols = 256;
+
+    TraceDAG dag;
+    const int x = dag.add_node(TraceOpKind::Input, {}, 0.0f, &dummy[0], Device::CPU, Dtype::FP32, kRows, kCols);
+    const int b = dag.add_node(TraceOpKind::Input, {}, 0.0f, &dummy[1], Device::CPU, Dtype::FP32, 1, kCols);
+    const int add = dag.add_node(TraceOpKind::Add, {x, b}, 0.0f, nullptr, Device::CPU, Dtype::FP32, kRows, kCols);
+    const int out = dag.add_node(TraceOpKind::SiLU, {add}, 0.0f, nullptr, Device::CPU, Dtype::FP32, kRows, kCols);
+    dag.nodes()[static_cast<std::size_t>(out)].is_live_at_end = true;
+
+    plan::ElementwisePlan ew;
+    check(plan::build_plan(dag, ew), "tune: build_plan elementwise");
+    const spirv::TraceTuneResult tres = spirv::tune_elementwise_spirv_verified(dag, ew, ew.vec);
+    check(tres.tuned, "tune: found verified winner (" + tres.diagnostic + ")");
+    check(!tres.spirv.words.empty(), "tune: SPIR-V non-empty");
+    check(tres.receipt.is_pure_proven(), "tune: receipt is pure SMT proven");
+    const auto contract = spirv::build_elementwise_contract(ew, ew.vec);
+    std::string verr;
+    check(brass::verify::verify_gpu_proof_receipt(tres.receipt, tres.spirv.words, contract, &verr, true),
+          "tune: verify_gpu_proof_receipt valid (" + verr + ")");
+}
+
 }  // namespace
 
 int main() {
     test_fused_elementwise_contracts();
     test_fused_rmsnorm_contracts();
     test_fused_layernorm_contracts();
+    test_tune_elementwise_verified();
     if (g_failures > 0) {
         std::fprintf(stderr, "test_trace_jit_verify: %d failure(s)\n", g_failures);
         return 1;

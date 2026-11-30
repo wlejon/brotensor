@@ -38,10 +38,13 @@
 
 #include <brass/mir/gpu_opt.hpp>
 #include <brass/mir/module.hpp>
+#include <brass/target/spirv/spirv_binary_reader.hpp>
 #include <brass/target/spirv_target.hpp>
+#include <brass/verify/gpu_proof_receipt.hpp>
 
 #include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -95,18 +98,36 @@ std::string mir_disk_signature(const MirKey& k, std::uint32_t block) {
     return std::string(buf, n > 0 ? static_cast<std::size_t>(n) : 0u);
 }
 
+bool vk_mir_receipt_enabled() noexcept {
+    const char* v = std::getenv("BROTENSOR_VK_MIR_RECEIPT");
+    return v && std::strcmp(v, "1") == 0;
+}
+
 const brass::target::SpirvKernel* compile_mir(const MirKey& k) {
     const std::uint32_t blk = block_for(k);
 #if BROTENSOR_HAS_BRASS_JIT
     const std::string sig = mir_disk_signature(k, blk);
+    const bool check_receipt = vk_mir_receipt_enabled();
     {
         auto cached = std::make_unique<brass::target::SpirvKernel>();
         if (jit::KernelDiskCache::instance().load_spirv_kernel(sig, *cached)) {
-            MirCache& cache = mir_cache();
-            std::lock_guard<std::mutex> lk(cache.mu);
-            auto [it, inserted] = cache.map.emplace(k, std::move(cached));
-            (void)inserted;
-            return it->second.get();
+            bool receipt_ok = true;
+            if (check_receipt) {
+                std::vector<std::uint8_t> rbytes;
+                brass::verify::GpuProofReceipt rec;
+                brass::verify::GpuKernelContract empty_contract;
+                empty_contract.local_size_x = blk;
+                receipt_ok = jit::KernelDiskCache::instance().load_blob("vk_mir_receipt", sig, rbytes) &&
+                             brass::verify::deserialize_gpu_proof_receipt(rbytes, rec) &&
+                             brass::verify::verify_gpu_proof_receipt(rec, cached->words, empty_contract);
+            }
+            if (receipt_ok) {
+                MirCache& cache = mir_cache();
+                std::lock_guard<std::mutex> lk(cache.mu);
+                auto [it, inserted] = cache.map.emplace(k, std::move(cached));
+                (void)inserted;
+                return it->second.get();
+            }
         }
     }
 #endif
@@ -344,6 +365,7 @@ const brass::target::SpirvKernel* compile_mir(const MirKey& k) {
         gopt.enable_gpu_superopt = true;
         gopt.enable_small_loop_unroll = true;
         gopt.enable_load_coalesce = true;
+        gopt.enable_proof_guided_opt = true;
         brass::optimize_gpu_function(*fn, mod, gopt);
     }
     brass::target::SpirvOptions opts;
@@ -353,6 +375,25 @@ const brass::target::SpirvKernel* compile_mir(const MirKey& k) {
     auto spv = std::make_unique<brass::target::SpirvKernel>(brass::target::SpirvTarget::compile(*fn, opts));
 #if BROTENSOR_HAS_BRASS_JIT
     jit::KernelDiskCache::instance().store_spirv_kernel(sig, *spv);
+    if (check_receipt && !spv->words.empty()) {
+        brass::spirv::Module spv_mod;
+        if (brass::spirv::parse_binary(spv->words, spv_mod)) {
+            const auto audit = brass::verify::prove_spirv_shader_safety(spv_mod);
+            if (audit.structural_ok && audit.dominance_ok && audit.shared_bounds_ok && audit.barriers_uniform) {
+                brass::verify::GpuKernelContract empty_contract;
+                empty_contract.local_size_x = blk;
+                brass::verify::GpuMemorySafetyResult mem;
+                mem.status = brass::verify::EquivStatus::ProvenEquivalent;
+                mem.shared_accesses_proven = static_cast<std::uint32_t>(audit.shared_accesses.size());
+                brass::verify::BarrierUniformityResult bar;
+                bar.status = brass::verify::EquivStatus::ProvenEquivalent;
+                bar.barriers_proven = static_cast<std::uint32_t>(audit.barriers.size());
+                const auto rec = brass::verify::issue_gpu_proof_receipt(spv->words, empty_contract, mem, bar);
+                const auto rbytes = brass::verify::serialize_gpu_proof_receipt(rec);
+                jit::KernelDiskCache::instance().store_blob("vk_mir_receipt", sig, rbytes.data(), rbytes.size());
+            }
+        }
+    }
 #endif
     MirCache& cache = mir_cache();
     std::lock_guard<std::mutex> lk(cache.mu);

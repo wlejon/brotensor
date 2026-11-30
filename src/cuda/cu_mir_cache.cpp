@@ -146,6 +146,7 @@ CUfunction compile_mir(const MirKey& k, int dev) {
                      k.kind == MirKind::FaVarlenF32);
                 gopt.enable_small_loop_unroll = !mma_loop;
                 gopt.enable_load_coalesce = !mma_loop;
+                gopt.enable_proof_guided_opt = true;
                 brass::optimize_gpu_function(*fn, mod, gopt);
             }
             ms_opt = ms_since(t);

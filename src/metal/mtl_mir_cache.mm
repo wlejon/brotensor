@@ -92,6 +92,7 @@ const MirEntry* compile_mir(const MirKey& k) {
             gopt.enable_fma = true;
             gopt.enable_small_loop_unroll = !tiled;
             gopt.enable_load_coalesce = !tiled;
+            gopt.enable_proof_guided_opt = true;
             brass::optimize_gpu_function(*fn, mod, gopt);
         }
         brass::target::MslOptions opts;

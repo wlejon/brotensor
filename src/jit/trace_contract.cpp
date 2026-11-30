@@ -1,6 +1,8 @@
 #include "trace_contract.h"
+#include "gpu_mir_emit_detail.h"
 
 #include <brass/target/spirv/spirv_binary_reader.hpp>
+#include <brass/verify/gpu_verified_tuner.hpp>
 
 #include <algorithm>
 #include <sstream>
@@ -180,6 +182,63 @@ TraceProofResult verify_and_issue_trace_receipt(
         }
     }
     out.diagnostic = oss.str();
+    return out;
+}
+
+TraceTuneResult tune_elementwise_spirv_verified(
+    const TraceDAG& dag,
+    const plan::ElementwisePlan& plan,
+    int lanes) {
+    TraceTuneResult out;
+    const brass::verify::GpuKernelContract contract = build_elementwise_contract(plan, lanes);
+    brass::Module mod("mod_trace_tune");
+    const char* name = (lanes > 1) ? kEntryVec : kEntryScalar;
+    brass::Function* ref_fn = gpu_mir::build_elementwise_fn(mod, dag, plan, lanes, name, /*optimize=*/false);
+    if (!ref_fn) {
+        out.diagnostic = "failed to build reference elementwise MIR";
+        return out;
+    }
+
+    brass::GpuOptOptions base_opts;
+    base_opts.opt_level = 1;
+    base_opts.enable_fma = true;
+
+    brass::GpuOptOptions pg_opts;
+    pg_opts.opt_level = 2;
+    pg_opts.enable_fma = true;
+    pg_opts.enable_small_loop_unroll = true;
+    pg_opts.enable_load_coalesce = true;
+    pg_opts.enable_proof_guided_opt = true;
+    pg_opts.contract = &contract;
+
+    brass::GpuOptOptions super_opts = pg_opts;
+    super_opts.enable_gpu_superopt = true;
+
+    const std::vector<brass::verify::GpuTuneCandidate> candidates = {
+        {"baseline-o1", base_opts, {}},
+        {"proof-guided-coalesce", pg_opts, {}},
+        {"proof-guided-superopt", super_opts, {}},
+    };
+
+    brass::verify::GpuTuneOptions tune_opts;
+    tune_opts.spirv_opts.stage = brass::target::SpirvStage::Compute;
+    tune_opts.spirv_opts.local_size_x = kEwBlock;
+    tune_opts.loop_unroll_bound = 2;
+    tune_opts.max_sat_conflicts = 4000;
+    tune_opts.check_mir_equivalence = true;
+
+    const brass::verify::GpuTuneResult tres =
+        brass::verify::tune_gpu_kernel_verified(*ref_fn, contract, candidates, tune_opts);
+    if (!tres.found) {
+        out.diagnostic = "no candidate satisfied verified auto-tuning gate";
+        return out;
+    }
+    out.tuned = true;
+    out.spirv = std::move(tres.best_spirv);
+    out.receipt = tres.best_receipt;
+    out.winning_candidate = tres.best_name;
+    out.winning_cost = tres.best_cost;
+    out.diagnostic = "tuned winning candidate '" + out.winning_candidate + "'";
     return out;
 }
 

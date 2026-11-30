@@ -23,6 +23,9 @@
 // thread folds the partials itself, so the statistic needs no broadcast.
 
 #include "gpu_mir_emit_detail.h"
+#if BRASS_WITH_SPIRV
+#include "trace_contract.h"
+#endif
 
 #include <string>
 #include <unordered_map>
@@ -158,7 +161,14 @@ public:
             }
         });
         b.build_ret_void();
-        if (optimize_) optimize_function(*fn);
+        if (optimize_) {
+#if BRASS_WITH_SPIRV
+            const brass::verify::GpuKernelContract contract = spirv::build_row_norm_contract(plan_, lanes_);
+            optimize_function(*fn, &contract);
+#else
+            optimize_function(*fn);
+#endif
+        }
         return fn;
     }
 

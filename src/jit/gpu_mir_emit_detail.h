@@ -18,6 +18,7 @@
 #include <brass/mir/builder.hpp>
 #include <brass/mir/function.hpp>
 #include <brass/mir/module.hpp>
+#include <brass/verify/gpu_kernel_prover.hpp>
 
 #include <string>
 #include <unordered_map>
@@ -70,7 +71,7 @@ ValueMap eval_chain(Ctx& c, const TraceDAG& dag, int lanes, ValueMap vals,
 // Runs the brass MIR optimization pipeline (constant folding, dominator CSE,
 // GVN, FMA fusion, SMT guard simplification, MIR superoptimizer, and scalar
 // cleanup) in place on `fn` while preserving structured-CFG invariants.
-void optimize_function(Function& fn);
+void optimize_function(Function& fn, const brass::verify::GpuKernelContract* contract = nullptr);
 
 inline constexpr std::uint32_t kEwBlock = 256;
 
