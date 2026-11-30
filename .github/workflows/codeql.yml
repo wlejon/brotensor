@@ -40,7 +40,7 @@ jobs:
       - name: Pre-build dependencies (outside traced build)
         run: |
           cmake --build build --parallel 4 --target \
-            brass bronze_runtime_shared bronze brotensor-native-manifest
+            brass bronze_runtime_shared bronze
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
