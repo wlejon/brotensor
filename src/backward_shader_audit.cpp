@@ -89,6 +89,14 @@ void audit_extra_mir_kernels(
                              const std::function<brass::Function*(brass::Module&)>&, bool)>& audit_mir_opts);
 } // namespace extra_audit
 
+namespace mma_audit {
+void audit_mma_and_aux_mir_kernels(
+    BackwardShaderAuditReport& report,
+    const brass::target::SpirvOptions& spv_opts,
+    const std::function<void(const char*, const brass::target::SpirvOptions&,
+                             const std::function<brass::Function*(brass::Module&)>&, bool)>& audit_mir_opts);
+} // namespace mma_audit
+
 namespace {
 
 std::vector<brass::verify::GpuBufferSpec> buffer_specs_for_shader(const std::string& name) {
@@ -809,6 +817,7 @@ void audit_jit_spirv_and_ptx_kernels(BackwardShaderAuditReport& report) {
                 });
             }
             extra_audit::audit_extra_mir_kernels(spv_opts, audit_mir_opts);
+            mma_audit::audit_mma_and_aux_mir_kernels(report, spv_opts, audit_mir_opts);
         }
     }
 

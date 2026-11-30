@@ -141,7 +141,7 @@ brass::Function* build_fa_varlen_f32_mir(brass::Module& mod) {
 
     Value* last = c.b.build_sub(smin_i32(c, c.i32(kBQ), c.b.build_sub(total_q, q0)), c.i32(1));
     Value* kmin = kb.shared_load_i32_indexed(s_kb, c.i32(0));
-    Value* kmax = kb.shared_load_i32_indexed(s_ke, smax_i32(c, last, c.i32(0)));
+    Value* kmax = kb.shared_load_i32_indexed(s_ke, clamp_i32(c, last, c.i32(0), c.i32(kBQ - 1)));
 
     std::array<Value*, 4> kb_r{}, ke_r{};
     std::vector<Value*> init_st;

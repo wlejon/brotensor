@@ -308,6 +308,7 @@ elseif(TARGET brass)
         src/backward_index_verify.cpp
         src/backward_shader_audit.cpp
         src/backward_shader_audit_extra.cpp
+        src/backward_shader_audit_mma.cpp
         src/backward_nan_verify.cpp
         src/jit/gpu_mir_emit_common.cpp
         src/jit/gpu_mir_emit_elementwise.cpp
