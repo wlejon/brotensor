@@ -24,6 +24,7 @@
 // two in one process; it is read on every compile, which is rare).
 
 #include "trace_compiler.h"
+#include "trace_contract.h"
 #include "trace_dag.h"
 #include "trace_cache.h"
 #include "trace_plan.h"
@@ -31,6 +32,8 @@
 #include "kernel_disk_cache.h"
 
 #include "../vulkan/vulkan_jit.h"
+
+#include <brass/verify/gpu_proof_receipt.hpp>
 
 #include <array>
 #include <atomic>
@@ -106,8 +109,58 @@ struct Compiled {
     dv::DeviceCtx* ctx = nullptr;
     std::optional<brass::target::SpirvKernel> vec;
     brass::target::SpirvKernel scalar;
+    std::optional<brass::verify::GpuKernelContract> vec_contract;
+    brass::verify::GpuKernelContract scalar_contract;
     dv::JitPipeline vec_pipe, scalar_pipe;
 };
+
+std::uint64_t plan_buffer_bytes(const plan::ElementwisePlan& ew, const plan::BufferSpec& s) {
+    const std::uint64_t eb = static_cast<std::uint64_t>(std::max(1, plan::elem_bytes(s.dtype)));
+    switch (s.bcast) {
+        case BroadcastKind::Scalar: return eb;
+        case BroadcastKind::Row: return static_cast<std::uint64_t>(std::max(1, ew.cols)) * eb;
+        case BroadcastKind::Col: return static_cast<std::uint64_t>(std::max(1, ew.rows)) * eb;
+        case BroadcastKind::Full:
+        default: return static_cast<std::uint64_t>(std::max<std::int64_t>(1, ew.numel)) * eb;
+    }
+}
+
+void plan_expected_bytes(const plan::ElementwisePlan& ew,
+                         std::vector<std::uint64_t>& out_bytes,
+                         std::vector<std::uint64_t>& in_bytes) {
+    out_bytes.clear();
+    in_bytes.clear();
+    out_bytes.reserve(ew.outputs.size());
+    in_bytes.reserve(ew.inputs.size());
+    for (const auto& s : ew.outputs) out_bytes.push_back(plan_buffer_bytes(ew, s));
+    for (const auto& s : ew.inputs) in_bytes.push_back(plan_buffer_bytes(ew, s));
+}
+
+bool load_verified_spirv_entry(KernelDiskCache& cache,
+                               const std::string& sig,
+                               const brass::verify::GpuKernelContract& contract,
+                               brass::target::SpirvKernel& out_kernel) {
+    if (!cache.load_spirv_kernel(sig, out_kernel)) return false;
+    std::vector<std::uint8_t> rbytes;
+    if (!cache.load_blob("vk_trace_receipt", sig, rbytes)) return false;
+    brass::verify::GpuProofReceipt receipt;
+    if (!brass::verify::deserialize_gpu_proof_receipt(rbytes, receipt)) return false;
+    return brass::verify::verify_gpu_proof_receipt(
+        receipt, out_kernel.words, contract, nullptr, /*require_pure_smt=*/true);
+}
+
+std::vector<std::uint8_t> verify_trace_kernel_or_throw(
+    const brass::target::SpirvKernel& kernel,
+    const brass::verify::GpuKernelContract& contract,
+    const char* label) {
+    const spirv::TraceProofResult res = spirv::verify_and_issue_trace_receipt(kernel, contract);
+    if (!res.proven) {
+        throw std::runtime_error(
+            std::string("brotensor::jit: SPIR-V safety verification failed (") + label + "): " +
+            res.diagnostic);
+    }
+    return brass::verify::serialize_gpu_proof_receipt(res.receipt);
+}
 
 std::shared_ptr<TraceHandleImpl> make_handle(std::shared_ptr<const Compiled> cc, bool use_vec,
                                              std::shared_ptr<Push> push, std::uint32_t gx,
@@ -130,24 +183,45 @@ std::vector<void*> buffers(const TraceDAG& dag, const std::vector<plan::BufferSp
 }
 
 template <typename EmitFn>
-spirv::Kernels emit_or_load_spirv(const char* tag, const TraceDAG& dag, int lanes, EmitFn&& emit_fn) {
+spirv::Kernels emit_or_load_spirv(const char* tag,
+                                   const TraceDAG& dag,
+                                   int lanes,
+                                   const brass::verify::GpuKernelContract& scalar_contract,
+                                   const brass::verify::GpuKernelContract* vec_contract,
+                                   EmitFn&& emit_fn) {
     auto& cache = KernelDiskCache::instance();
     // Everything the emitters read: the plan kind, its vector width and the
     // whole DAG (not its 64-bit digest, whose collision would be a wrong hit).
     const std::string base = std::string(tag) + "/v" + std::to_string(lanes) + "/" + dag.key_material();
     spirv::Kernels k;
-    if (lanes > 1) {
+    if (lanes > 1 && vec_contract) {
         brass::target::SpirvKernel vk;
-        if (cache.load_spirv_kernel(base + "/s", k.scalar) && cache.load_spirv_kernel(base + "/v", vk)) {
+        if (load_verified_spirv_entry(cache, base + "/s", scalar_contract, k.scalar) &&
+            load_verified_spirv_entry(cache, base + "/v", *vec_contract, vk)) {
             k.vec = std::move(vk);
             return k;
         }
-    } else if (cache.load_spirv_kernel(base + "/s", k.scalar)) {
+    } else if (load_verified_spirv_entry(cache, base + "/s", scalar_contract, k.scalar)) {
         return k;
     }
+
     k = emit_fn();
+    const std::vector<std::uint8_t> s_receipt =
+        verify_trace_kernel_or_throw(k.scalar, scalar_contract, "scalar");
+    std::vector<std::uint8_t> v_receipt;
+    if (k.vec) {
+        if (!vec_contract) {
+            throw std::logic_error("brotensor::jit: missing vector GpuKernelContract for trace kernel");
+        }
+        v_receipt = verify_trace_kernel_or_throw(*k.vec, *vec_contract, "vec");
+    }
+
     cache.store_spirv_kernel(base + "/s", k.scalar);
-    if (k.vec) cache.store_spirv_kernel(base + "/v", *k.vec);
+    cache.store_blob("vk_trace_receipt", base + "/s", s_receipt.data(), s_receipt.size());
+    if (k.vec) {
+        cache.store_spirv_kernel(base + "/v", *k.vec);
+        cache.store_blob("vk_trace_receipt", base + "/v", v_receipt.data(), v_receipt.size());
+    }
     return k;
 }
 
@@ -155,9 +229,13 @@ spirv::Kernels emit_or_load_spirv(const char* tag, const TraceDAG& dag, int lane
 
 std::shared_ptr<TraceHandleImpl> compile_elementwise(const TraceDAG& dag, const plan::ElementwisePlan& ew,
                                                      std::shared_ptr<Compiled> cc) {
-    spirv::Kernels k = emit_or_load_spirv("vk_trace_ew", dag, ew.vec, [&] {
-        return spirv::emit_elementwise(dag, ew);
-    });
+    cc->scalar_contract = spirv::build_elementwise_contract(ew, 1);
+    if (ew.vec > 1) cc->vec_contract = spirv::build_elementwise_contract(ew, ew.vec);
+
+    spirv::Kernels k = emit_or_load_spirv(
+        "vk_trace_ew", dag, ew.vec, cc->scalar_contract,
+        cc->vec_contract ? &*cc->vec_contract : nullptr,
+        [&] { return spirv::emit_elementwise(dag, ew); });
     cc->vec = std::move(k.vec);
     cc->scalar = std::move(k.scalar);
     if (cc->vec) cc->vec_pipe = dv::jit_pipeline(*cc->ctx, *cc->vec, spirv::kEwBlock);
@@ -167,12 +245,29 @@ std::shared_ptr<TraceHandleImpl> compile_elementwise(const TraceDAG& dag, const 
     const std::int64_t numel = ew.numel;
     std::vector<int> in_w, out_w;
     access_widths(ew, lanes, in_w, out_w);
+    std::vector<std::uint64_t> out_bytes, in_bytes;
+    plan_expected_bytes(ew, out_bytes, in_bytes);
     std::shared_ptr<const Compiled> ccc = cc;
 
-    auto bind = [ccc, lanes, numel, in_w, out_w](const std::vector<void*>& ins,
-                                                 const std::vector<void*>& outs) {
+    auto bind = [ccc, lanes, numel, in_w, out_w, out_bytes, in_bytes](
+                    const std::vector<void*>& ins,
+                    const std::vector<void*>& outs) {
         const bool use_vec = ccc->vec.has_value() && all_aligned(ins, outs, in_w, out_w);
         const std::uint32_t slots = static_cast<std::uint32_t>(use_vec ? numel / lanes : numel);
+
+        std::vector<std::uint64_t> out_addrs, in_addrs;
+        out_addrs.reserve(outs.size());
+        in_addrs.reserve(ins.size());
+        for (void* p : outs) out_addrs.push_back(dv::addr(p));
+        for (void* p : ins) in_addrs.push_back(dv::addr(p));
+        const brass::verify::GpuKernelContract& active_contract =
+            use_vec ? *ccc->vec_contract : ccc->scalar_contract;
+        std::string verr;
+        if (!spirv::validate_trace_bind_args(
+                active_contract, out_addrs, in_addrs, out_bytes, in_bytes, &slots, &verr)) {
+            throw std::runtime_error("brotensor::jit: elementwise contract validation failed: " + verr);
+        }
+
         std::uint64_t grid = (slots + spirv::kEwBlock - 1) / spirv::kEwBlock;
         if (grid == 0) grid = 1;
         if (grid > 65535) grid = 65535;   // grid-stride loop covers the rest
@@ -193,9 +288,13 @@ std::shared_ptr<TraceHandleImpl> compile_elementwise(const TraceDAG& dag, const 
 std::shared_ptr<TraceHandleImpl> compile_row_norm(const TraceDAG& dag, const plan::RowNormPlan& rn,
                                                   std::shared_ptr<Compiled> cc) {
     const plan::ElementwisePlan& ew = rn.ew;
-    spirv::Kernels k = emit_or_load_spirv("vk_trace_rn", dag, ew.vec, [&] {
-        return spirv::emit_row_norm(dag, rn);
-    });
+    cc->scalar_contract = spirv::build_row_norm_contract(rn, 1);
+    if (ew.vec > 1) cc->vec_contract = spirv::build_row_norm_contract(rn, ew.vec);
+
+    spirv::Kernels k = emit_or_load_spirv(
+        "vk_trace_rn", dag, ew.vec, cc->scalar_contract,
+        cc->vec_contract ? &*cc->vec_contract : nullptr,
+        [&] { return spirv::emit_row_norm(dag, rn); });
     cc->vec = std::move(k.vec);
     cc->scalar = std::move(k.scalar);
 
@@ -211,11 +310,27 @@ std::shared_ptr<TraceHandleImpl> compile_row_norm(const TraceDAG& dag, const pla
     const bool is_ln = (rn.reduce == plan::RowReduce::Mean);
     std::vector<int> in_w, out_w;
     access_widths(ew, lanes, in_w, out_w);
+    std::vector<std::uint64_t> out_bytes, in_bytes;
+    plan_expected_bytes(ew, out_bytes, in_bytes);
     std::shared_ptr<const Compiled> ccc = cc;
 
-    auto bind = [ccc, rows, cols, lanes, is_ln, in_w, out_w](const std::vector<void*>& ins,
-                                                             const std::vector<void*>& outs) {
+    auto bind = [ccc, rows, cols, lanes, is_ln, in_w, out_w, out_bytes, in_bytes](
+                    const std::vector<void*>& ins,
+                    const std::vector<void*>& outs) {
         const bool use_vec = ccc->vec.has_value() && all_aligned(ins, outs, in_w, out_w);
+        std::vector<std::uint64_t> out_addrs, in_addrs;
+        out_addrs.reserve(outs.size());
+        in_addrs.reserve(ins.size());
+        for (void* p : outs) out_addrs.push_back(dv::addr(p));
+        for (void* p : ins) in_addrs.push_back(dv::addr(p));
+        const brass::verify::GpuKernelContract& active_contract =
+            use_vec ? *ccc->vec_contract : ccc->scalar_contract;
+        std::string verr;
+        if (!spirv::validate_trace_bind_args(
+                active_contract, out_addrs, in_addrs, out_bytes, in_bytes, nullptr, &verr)) {
+            throw std::runtime_error("brotensor::jit: row-norm contract validation failed: " + verr);
+        }
+
         // The entry decides the tiling: the scalar entry covers a row with
         // more threads, so its geometry is its own.
         int t = 0, r = 0;

@@ -371,6 +371,7 @@ elseif(TARGET brass)
     if(BRASS_WITH_SPIRV)
         target_sources(brotensor_cpu PRIVATE
             src/jit/spirv_emit.cpp
+            src/jit/trace_contract.cpp
         )
     endif()
 else()
