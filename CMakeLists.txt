@@ -154,6 +154,7 @@ add_library(brotensor_core STATIC
     src/ops_attention.cpp
     src/ops_quant_audio.cpp
     src/ops/fused.cpp
+    src/multi_gpu.cpp
     src/filtered_lrelu.cpp
     src/safetensors.cpp
     src/gguf.cpp
