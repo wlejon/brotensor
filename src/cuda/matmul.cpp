@@ -199,6 +199,18 @@ void linear_backward_batched(const ::brotensor::Tensor& W,
                              ::brotensor::Tensor& dX_BD,
                              ::brotensor::Tensor& dW,
                              ::brotensor::Tensor& dB);
+void linear_forward_batched_amp(const ::brotensor::Tensor& W,
+                                const ::brotensor::Tensor& bias,
+                                const ::brotensor::Tensor& X_BD,
+                                ::brotensor::Dtype compute_dtype,
+                                ::brotensor::Tensor& Y_BD);
+void linear_backward_batched_amp(const ::brotensor::Tensor& W,
+                                 const ::brotensor::Tensor& X_BD,
+                                 const ::brotensor::Tensor& dY_BD,
+                                 ::brotensor::Dtype compute_dtype,
+                                 ::brotensor::Tensor& dX_BD,
+                                 ::brotensor::Tensor& dW,
+                                 ::brotensor::Tensor& dB);
 void linear_forward_batched_fp16_act(const ::brotensor::Tensor& W,
                                      const ::brotensor::Tensor* bias,
                                      const ::brotensor::Tensor& X_BD,
@@ -280,6 +292,8 @@ void fill_cuda_vtable_utils(::brotensor::detail::OpsVTable& v) {
     v.linear_backward                     = &linear_backward;
     v.linear_forward_batched              = &linear_forward_batched;
     v.linear_backward_batched             = &linear_backward_batched;
+    v.linear_forward_batched_amp          = &linear_forward_batched_amp;
+    v.linear_backward_batched_amp         = &linear_backward_batched_amp;
     v.linear_forward_batched_fp16         = &linear_forward_batched_fp16;
     v.linear_forward_batched_fp16_act     = &linear_forward_batched_fp16_act;
     v.linear_forward_batched_int8w_fp16   = &linear_forward_batched_int8w_fp16;

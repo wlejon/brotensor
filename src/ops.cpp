@@ -630,6 +630,38 @@ void linear_backward_batched(const Tensor& W, const Tensor& X_BD,
     v.linear_backward_batched(W, X_BD, dY_BD, dX_BD, dW, dB);
 }
 
+void linear_forward_batched_amp(const Tensor& W, const Tensor& bias,
+                                const Tensor& X_BD, Dtype compute_dtype,
+                                Tensor& Y_BD) {
+    const auto& v = detail::dispatch(W, bias, X_BD, Y_BD);
+    if (v.linear_forward_batched_amp) {
+        detail::adopt_output(Y_BD, W.device);
+        v.linear_forward_batched_amp(W, bias, X_BD, compute_dtype, Y_BD);
+        return;
+    }
+    linear_forward_batched(W, bias, X_BD, Y_BD);
+}
+
+void linear_backward_batched_amp(const Tensor& W, const Tensor& X_BD,
+                                 const Tensor& dY_BD, Dtype compute_dtype,
+                                 Tensor& dX_BD, Tensor& dW, Tensor& dB) {
+    const auto& v = detail::dispatch(W, X_BD, dY_BD, dX_BD, dW, dB);
+    if (v.linear_backward_batched_amp) {
+        detail::adopt_output(dX_BD, W.device);
+        detail::adopt_output(dW, W.device);
+        detail::adopt_output(dB, W.device);
+        v.linear_backward_batched_amp(W, X_BD, dY_BD, compute_dtype, dX_BD, dW, dB);
+        return;
+    }
+    if (W.dtype != Dtype::FP32) {
+        Tensor wf;
+        cast(W, wf, Dtype::FP32);
+        linear_backward_batched(wf, X_BD, dY_BD, dX_BD, dW, dB);
+        return;
+    }
+    linear_backward_batched(W, X_BD, dY_BD, dX_BD, dW, dB);
+}
+
 void relu_backward_batched(const Tensor& X_BD, const Tensor& dY_BD, Tensor& dX_BD) {
     const auto& v = detail::dispatch(X_BD, dY_BD, dX_BD);
     if (!v.relu_backward_batched) detail::throw_not_implemented("relu_backward_batched", X_BD.device);

@@ -47,6 +47,22 @@ void linear_backward_batched(const Tensor& W, const Tensor& X_BD,
                              Tensor& dW, Tensor& dB);
 
 
+// Mixed-precision Tensor-Core batched linear forward & backward.
+// X_BD, bias, Y_BD, dY_BD, dX_BD, dW, dB are FP32; W may be FP32 or match
+// compute_dtype (BF16/FP16). On SM80+ CUDA when compute_dtype is BF16/FP16 and
+// shapes align (B >= 16, dims multiples of 8), casts operands to compute_dtype
+// (with automatic 0..7 zero-row padding for dW when B % 8 != 0) and runs
+// Tensor-Core MMA GEMMs with FP32 accumulation and FP32 outputs/gradients.
+// Falls back seamlessly to FP32 on CPU, unsupported backends, or small shapes.
+void linear_forward_batched_amp(const Tensor& W, const Tensor& bias,
+                                const Tensor& X_BD, Dtype compute_dtype,
+                                Tensor& Y_BD);
+
+void linear_backward_batched_amp(const Tensor& W, const Tensor& X_BD,
+                                 const Tensor& dY_BD, Dtype compute_dtype,
+                                 Tensor& dX_BD, Tensor& dW, Tensor& dB);
+
+
 // 16-bit batched linear forward, inference-only. Like linear_forward_batched but
 // FP16 *or* BF16 storage throughout — W, X, bias and the produced Y all share
 // the operand dtype (FP16 or BF16); the op dispatches internally. (Kept under

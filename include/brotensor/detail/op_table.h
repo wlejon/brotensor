@@ -125,6 +125,11 @@
     /* ─── Batched (training) backward variants ─── */                                                                                                                  \
     X(linear_backward_batched,                 void,  (const ::brotensor::Tensor& W, const ::brotensor::Tensor& X_BD, const ::brotensor::Tensor& dY_BD,                 \
                                                        ::brotensor::Tensor& dX_BD, ::brotensor::Tensor& dW, ::brotensor::Tensor& dB))                                   \
+    X(linear_forward_batched_amp,              void,  (const ::brotensor::Tensor& W, const ::brotensor::Tensor& bias, const ::brotensor::Tensor& X_BD,                  \
+                                                       ::brotensor::Dtype compute_dtype, ::brotensor::Tensor& Y_BD))                                                    \
+    X(linear_backward_batched_amp,             void,  (const ::brotensor::Tensor& W, const ::brotensor::Tensor& X_BD, const ::brotensor::Tensor& dY_BD,                 \
+                                                       ::brotensor::Dtype compute_dtype,                                                                                \
+                                                       ::brotensor::Tensor& dX_BD, ::brotensor::Tensor& dW, ::brotensor::Tensor& dB))                                   \
     X(relu_backward_batched,                   void,  (const ::brotensor::Tensor& X_BD, const ::brotensor::Tensor& dY_BD, ::brotensor::Tensor& dX_BD))                  \
     X(tanh_backward_batched,                   void,  (const ::brotensor::Tensor& Y_BD, const ::brotensor::Tensor& dY_BD, ::brotensor::Tensor& dX_BD))                  \
     /* ─── Batched per-sample loss kernels ─── */                                                                                                                       \
