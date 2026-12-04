@@ -170,7 +170,7 @@ jobs:
           max-size: 500M
 
       - name: Metal MIR/MSL + MTLBinaryArchive cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/brotensor-metal-cache
           key: macos-15-metal-cache-${{ hashFiles('src/kernels/**', 'src/metal/**', 'cmake/brotensor_kernel_fingerprint.cmake') }}
