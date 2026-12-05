@@ -158,16 +158,9 @@ struct JitKernels {
     LayerNormRowFn layernorm_row_fn = nullptr;
 };
 
-// Horizontal sum of an 8-wide float vector using destination scratch buffer
-static Value* reduce_vsum8(KernelBuilder& kb, Value* scratch, Value* vsum) {
-    kb.vstore_f32x8(scratch, vsum);
-    Value* s0 = kb.load_f32(scratch, 0);  Value* s1 = kb.load_f32(scratch, 4);
-    Value* s2 = kb.load_f32(scratch, 8);  Value* s3 = kb.load_f32(scratch, 12);
-    Value* s4 = kb.load_f32(scratch, 16); Value* s5 = kb.load_f32(scratch, 20);
-    Value* s6 = kb.load_f32(scratch, 24); Value* s7 = kb.load_f32(scratch, 28);
-    Value* sum0123 = kb.add(kb.add(s0, s1), kb.add(s2, s3));
-    Value* sum4567 = kb.add(kb.add(s4, s5), kb.add(s6, s7));
-    return kb.add(sum0123, sum4567);
+// Scratch-free register-only horizontal sum of an 8-wide float vector.
+static Value* reduce_vsum8(KernelBuilder& kb, Value* vsum) {
+    return kb.vreduce_add_f32x8(vsum);
 }
 
 // ── 1. Vectorized Broadcast Mul (AVX2 8-wide + scalar remainder) ────────────
@@ -407,7 +400,7 @@ static void populate_rms_norm_row(Module& mod) {
     Value* exit_iv1 = kb.builder().add_block_param(l1_vexit, Type::i64());
     Value* exit_vsum = kb.builder().add_block_param(l1_vexit, Type::f32x8());
     kb.position_at_end(l1_vexit);
-    Value* init_scalar_sum = reduce_vsum8(kb, y, exit_vsum);
+    Value* init_scalar_sum = reduce_vsum8(kb, exit_vsum);
     kb.builder().build_br(l1_shead, {exit_iv1, init_scalar_sum});
 
     // Pass 1: Scalar remainder loop
@@ -556,7 +549,7 @@ static void populate_layernorm_row(Module& mod) {
     Value* exit_iv1 = kb.builder().add_block_param(l1_vexit, Type::i64());
     Value* exit_vsum1 = kb.builder().add_block_param(l1_vexit, Type::f32x8());
     kb.position_at_end(l1_vexit);
-    Value* init_sum1 = reduce_vsum8(kb, y, exit_vsum1);
+    Value* init_sum1 = reduce_vsum8(kb, exit_vsum1);
     kb.builder().build_br(l1_shead, {exit_iv1, init_sum1});
 
     // Pass 1: Scalar remainder
@@ -608,7 +601,7 @@ static void populate_layernorm_row(Module& mod) {
     Value* exit_vsum2 = kb.builder().add_block_param(l2_vexit, Type::f32x8());
     Value* m2_out = kb.builder().add_block_param(l2_vexit, Type::f32());
     kb.position_at_end(l2_vexit);
-    Value* init_sumsq = reduce_vsum8(kb, y, exit_vsum2);
+    Value* init_sumsq = reduce_vsum8(kb, exit_vsum2);
     kb.builder().build_br(l2_shead, {exit_iv2, init_sumsq, m2_out});
 
     // Pass 2: Scalar remainder
@@ -715,9 +708,9 @@ static const JitKernels& get_kernels() {
             s_core_kernels.broadcast_mul_fn = cache.compile_or_load_cpu_fn<JitKernels::BroadcastMulFn>(
                 "cpu_core_broadcast_mul_v1", "broadcast_mul", populate_broadcast_mul, opts);
             s_core_kernels.rms_norm_row_fn = cache.compile_or_load_cpu_fn<JitKernels::RmsNormRowFn>(
-                "cpu_core_rms_norm_row_v1", "rms_norm_row", populate_rms_norm_row, opts);
+                "cpu_core_rms_norm_row_v2", "rms_norm_row", populate_rms_norm_row, opts);
             s_core_kernels.layernorm_row_fn = cache.compile_or_load_cpu_fn<JitKernels::LayerNormRowFn>(
-                "cpu_core_layernorm_row_v1", "layernorm_row", populate_layernorm_row, opts);
+                "cpu_core_layernorm_row_v2", "layernorm_row", populate_layernorm_row, opts);
 
             s_core_kernels.available = (s_core_kernels.adaln_fn != nullptr &&
                                         s_core_kernels.broadcast_mul_fn != nullptr &&
@@ -757,7 +750,7 @@ void reset_cpu_jit_caches_for_testing() {
 
 void rms_norm_forward(const float* X, const float* gamma, float eps, float* Y, int B, int D) {
     const auto& k = get_kernels();
-    if (!k.available || k.rms_norm_row_fn == nullptr || X == Y || gamma == nullptr || B <= 0 || D <= 0) {
+    if (!k.available || k.rms_norm_row_fn == nullptr || gamma == nullptr || gamma == Y || B <= 0 || D <= 0) {
         ref::rms_norm(X, gamma, eps, Y, B, D);
         return;
     }
@@ -853,7 +846,7 @@ void broadcast_mul(const float* X, const float* v, float* Y, int L, int D) {
 
 void layernorm_forward_inference_batched(const float* X, const float* gamma, const float* beta, float eps, float* Y, int R, int D) {
     const auto& k = get_kernels();
-    if (!k.available || k.layernorm_row_fn == nullptr || X == Y || gamma == nullptr || beta == nullptr || R <= 0 || D <= 0) {
+    if (!k.available || k.layernorm_row_fn == nullptr || gamma == nullptr || beta == nullptr || gamma == Y || beta == Y || R <= 0 || D <= 0) {
         ref::layernorm_forward_inference_batched(X, gamma, beta, eps, Y, R, D);
         return;
     }

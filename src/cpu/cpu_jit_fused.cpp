@@ -140,16 +140,9 @@ struct JitFusedKernels {
     FusedLayerNormModulateRowFn fused_layernorm_modulate_row_fn = nullptr;
 };
 
-// Horizontal sum of an 8-wide float vector using destination scratch buffer
-static Value* reduce_vsum8(KernelBuilder& kb, Value* scratch, Value* vsum) {
-    kb.vstore_f32x8(scratch, vsum);
-    Value* s0 = kb.load_f32(scratch, 0);  Value* s1 = kb.load_f32(scratch, 4);
-    Value* s2 = kb.load_f32(scratch, 8);  Value* s3 = kb.load_f32(scratch, 12);
-    Value* s4 = kb.load_f32(scratch, 16); Value* s5 = kb.load_f32(scratch, 20);
-    Value* s6 = kb.load_f32(scratch, 24); Value* s7 = kb.load_f32(scratch, 28);
-    Value* sum0123 = kb.add(kb.add(s0, s1), kb.add(s2, s3));
-    Value* sum4567 = kb.add(kb.add(s4, s5), kb.add(s6, s7));
-    return kb.add(sum0123, sum4567);
+// Scratch-free register-only horizontal sum of an 8-wide float vector.
+static Value* reduce_vsum8(KernelBuilder& kb, Value* vsum) {
+    return kb.vreduce_add_f32x8(vsum);
 }
 
 // ── 1. Fused Residual RMSNorm Row (Option B: X += res in-place + RMSNorm) ───
@@ -223,7 +216,7 @@ static void populate_fused_residual_rmsnorm_row(Module& mod) {
     Value* exit_iv1 = kb.builder().add_block_param(l1_vexit, Type::i64());
     Value* exit_vsum = kb.builder().add_block_param(l1_vexit, Type::f32x8());
     kb.position_at_end(l1_vexit);
-    Value* init_scalar_sum = reduce_vsum8(kb, y, exit_vsum);
+    Value* init_scalar_sum = reduce_vsum8(kb, exit_vsum);
     kb.builder().build_br(l1_shead, {exit_iv1, init_scalar_sum});
 
     // Pass 1: Scalar remainder
@@ -384,7 +377,7 @@ static void populate_fused_residual_layernorm_row(Module& mod) {
     Value* exit_iv1 = kb.builder().add_block_param(l1_vexit, Type::i64());
     Value* exit_vsum1 = kb.builder().add_block_param(l1_vexit, Type::f32x8());
     kb.position_at_end(l1_vexit);
-    Value* init_sum1 = reduce_vsum8(kb, y, exit_vsum1);
+    Value* init_sum1 = reduce_vsum8(kb, exit_vsum1);
     kb.builder().build_br(l1_shead, {exit_iv1, init_sum1});
 
     // Pass 1: Scalar remainder
@@ -439,7 +432,7 @@ static void populate_fused_residual_layernorm_row(Module& mod) {
     Value* exit_vsum2 = kb.builder().add_block_param(l2_vexit, Type::f32x8());
     Value* m2_out = kb.builder().add_block_param(l2_vexit, Type::f32());
     kb.position_at_end(l2_vexit);
-    Value* init_sumsq = reduce_vsum8(kb, y, exit_vsum2);
+    Value* init_sumsq = reduce_vsum8(kb, exit_vsum2);
     kb.builder().build_br(l2_shead, {exit_iv2, init_sumsq, m2_out});
 
     // Pass 2: Scalar remainder
@@ -608,7 +601,7 @@ static void populate_fused_layernorm_modulate_row(Module& mod) {
     Value* exit_iv1 = kb.builder().add_block_param(l1_vexit, Type::i64());
     Value* exit_vsum1 = kb.builder().add_block_param(l1_vexit, Type::f32x8());
     kb.position_at_end(l1_vexit);
-    Value* init_sum1 = reduce_vsum8(kb, y, exit_vsum1);
+    Value* init_sum1 = reduce_vsum8(kb, exit_vsum1);
     kb.builder().build_br(l1_shead, {exit_iv1, init_sum1});
 
     // Pass 1: Scalar remainder
@@ -660,7 +653,7 @@ static void populate_fused_layernorm_modulate_row(Module& mod) {
     Value* exit_vsum2 = kb.builder().add_block_param(l2_vexit, Type::f32x8());
     Value* m2_out = kb.builder().add_block_param(l2_vexit, Type::f32());
     kb.position_at_end(l2_vexit);
-    Value* init_sumsq = reduce_vsum8(kb, y, exit_vsum2);
+    Value* init_sumsq = reduce_vsum8(kb, exit_vsum2);
     kb.builder().build_br(l2_shead, {exit_iv2, init_sumsq, m2_out});
 
     // Pass 2: Scalar remainder
@@ -774,17 +767,17 @@ static const JitFusedKernels& get_fused_kernels() {
 
             s_fused_kernels.fused_residual_rmsnorm_row_fn =
                 cache.compile_or_load_cpu_fn<JitFusedKernels::FusedResidualRmsNormRowFn>(
-                    "cpu_fused_residual_rmsnorm_row_v1", "fused_residual_rmsnorm_row",
+                    "cpu_fused_residual_rmsnorm_row_v2", "fused_residual_rmsnorm_row",
                     populate_fused_residual_rmsnorm_row, opts);
 
             s_fused_kernels.fused_residual_layernorm_row_fn =
                 cache.compile_or_load_cpu_fn<JitFusedKernels::FusedResidualLayerNormRowFn>(
-                    "cpu_fused_residual_layernorm_row_v1", "fused_residual_layernorm_row",
+                    "cpu_fused_residual_layernorm_row_v2", "fused_residual_layernorm_row",
                     populate_fused_residual_layernorm_row, opts);
 
             s_fused_kernels.fused_layernorm_modulate_row_fn =
                 cache.compile_or_load_cpu_fn<JitFusedKernels::FusedLayerNormModulateRowFn>(
-                    "cpu_fused_layernorm_modulate_row_v1", "fused_layernorm_modulate_row",
+                    "cpu_fused_layernorm_modulate_row_v2", "fused_layernorm_modulate_row",
                     populate_fused_layernorm_modulate_row, opts);
 
             s_fused_kernels.available = (s_fused_kernels.fused_residual_rmsnorm_row_fn != nullptr &&
@@ -869,7 +862,7 @@ void fused_residual_layernorm(float* X, const float* res, const float* gamma, co
 void fused_layernorm_modulate(const float* X, const float* gamma, const float* beta,
                               const float* scale, const float* shift, float eps, float* Y, int R, int D) {
     const auto& k = get_fused_kernels();
-    if (!k.available || k.fused_layernorm_modulate_row_fn == nullptr || X == Y || gamma == nullptr || beta == nullptr || scale == nullptr || shift == nullptr || R <= 0 || D <= 0) {
+    if (!k.available || k.fused_layernorm_modulate_row_fn == nullptr || gamma == nullptr || beta == nullptr || scale == nullptr || shift == nullptr || gamma == Y || beta == Y || scale == Y || shift == Y || R <= 0 || D <= 0) {
         ref::fused_layernorm_modulate(X, gamma, beta, scale, shift, eps, Y, R, D);
         return;
     }

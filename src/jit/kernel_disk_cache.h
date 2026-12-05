@@ -60,6 +60,9 @@
 namespace brotensor::jit {
 
 std::string_view kernel_source_fingerprint() noexcept;
+std::string_view spirv_kernel_source_fingerprint() noexcept;
+std::string_view ptx_kernel_source_fingerprint() noexcept;
+std::string_view msl_kernel_source_fingerprint() noexcept;
 
 class KernelDiskCache {
 public:

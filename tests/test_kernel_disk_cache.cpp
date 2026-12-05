@@ -344,7 +344,7 @@ void test_eviction(const fs::path& dir) {
     std::vector<float> X(B * D), gamma(D, 1.25f), y0(B * D), y1(B * D);
     for (int i = 0; i < B * D; ++i) X[i] = 0.03f * static_cast<float>(i - 20);
     cj::rms_norm_forward(X.data(), gamma.data(), 1e-5f, y0.data(), B, D);
-    const fs::path rms_entry = cache.cpu_entry_path("cpu_core_rms_norm_row_v1", "rms_norm_row", CpuOpts{});
+    const fs::path rms_entry = cache.cpu_entry_path("cpu_core_rms_norm_row_v2", "rms_norm_row", CpuOpts{});
     CHECK(fs::exists(rms_entry), "the rms_norm kernel is stored");
     for (const fs::path& p : entries(dir)) make_old(p);
 

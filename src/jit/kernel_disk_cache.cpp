@@ -283,9 +283,17 @@ bool KernelDiskCache::load_blob(std::string_view kind, std::string_view signatur
 #if BROTENSOR_HAS_BRASS_JIT
 
 brass::cache::CacheKey KernelDiskCache::blob_key(std::string_view kind, std::string_view signature) {
+    std::string_view kernels_fp = kernel_source_fingerprint();
+    if (kind == "spirv" || kind.starts_with("vk_")) {
+        kernels_fp = spirv_kernel_source_fingerprint();
+    } else if (kind == "ptx") {
+        kernels_fp = ptx_kernel_source_fingerprint();
+    } else if (kind == "msl") {
+        kernels_fp = msl_kernel_source_fingerprint();
+    }
     return brass::cache::KeyBuilder(kKeyDomain)
-        .add_brass_codegen()
-        .add("brotensor.kernels", kernel_source_fingerprint())
+        .add_brass_gpu_codegen()
+        .add("brotensor.kernels", kernels_fp)
         .add("kind", kind)
         .add("signature", signature)
         .finish();
