@@ -365,8 +365,8 @@ const brass::target::SpirvKernel* compile_mir(const MirKey& k) {
         brass::GpuOptOptions gopt;
         gopt.opt_level = 2;
         gopt.enable_fma = true;
-        gopt.enable_superopt = !cm_loop;
-        gopt.enable_smt_guard_elim = !cm_loop;
+        gopt.enable_superopt = false;
+        gopt.enable_smt_guard_elim = !(cm_loop || k.kind == MirKind::ConvDirect);
         gopt.enable_gpu_superopt = true;
         gopt.enable_small_loop_unroll = !cm_loop;
         gopt.enable_load_coalesce = !cm_loop;

@@ -11,6 +11,7 @@
 #include "detail/kernels.h"
 
 #include <brotensor/detail/dispatch.h>
+#include <brotensor/ops.h>
 
 #include <stdexcept>
 #include <string>
@@ -283,17 +284,113 @@ void linear_backward(const Tensor& W, const Tensor& x, const Tensor& dY, Tensor&
     vulkan::linear_backward_batched(W, xr, dyr, dxr, dW, dB);
 }
 
+void linear_backward_batched_amp(const Tensor& W, const Tensor& X_BD, const Tensor& dY_BD,
+                                 Dtype compute_dtype, Tensor& dX_BD, Tensor& dW, Tensor& dB) {
+    constexpr const char* op = "linear_backward_batched_amp";
+    need_float(W, op, "W");
+    if (X_BD.dtype != Dtype::FP32 || dY_BD.dtype != Dtype::FP32 ||
+        dW.dtype != Dtype::FP32 || dB.dtype != Dtype::FP32) {
+        fail(op, "X_BD, dY_BD, dW, dB must be FP32");
+    }
+    if (compute_dtype != Dtype::FP32 && compute_dtype != Dtype::FP16 && compute_dtype != Dtype::BF16) {
+        fail(op, "compute_dtype must be FP32, BF16, or FP16");
+    }
+    const int B = X_BD.rows, in = W.cols, out = W.rows;
+    if (X_BD.cols != in || dY_BD.rows != B || dY_BD.cols != out) fail(op, "shape mismatch");
+    if (dW.rows != out || dW.cols != in || dB.size() != out) fail(op, "dW / dB must be pre-sized");
+    if (dX_BD.rows != B || dX_BD.cols != in || dX_BD.dtype != Dtype::FP32) dX_BD.resize(B, in, Dtype::FP32);
+    if (B == 0) return;
+
+    if (compute_dtype == Dtype::FP32) {
+        Tensor wf_buf;
+        if (W.dtype != Dtype::FP32) ::brotensor::cast(W, wf_buf, Dtype::FP32);
+        vulkan::linear_backward_batched(W.dtype == Dtype::FP32 ? W : wf_buf, X_BD, dY_BD, dX_BD, dW, dB);
+        return;
+    }
+
+    Tensor w16_buf, x16, dy16;
+    if (W.dtype != compute_dtype) ::brotensor::cast(W, w16_buf, compute_dtype);
+    const Tensor& w16 = (W.dtype == compute_dtype) ? W : w16_buf;
+    ::brotensor::cast(X_BD, x16, compute_dtype);
+    ::brotensor::cast(dY_BD, dy16, compute_dtype);
+
+    DeviceCtx& d = device_of(W);
+    GemmArgs g;
+    g.op = op;
+    g.da = g.db = compute_dtype;
+    g.dc = Dtype::FP32;
+    g.a = addr(dy16.data); g.lda = out;
+    g.b = addr(w16.data);  g.ldb = in;  g.nb = true;
+    g.c = addr(dX_BD.data); g.ldc = in;
+    g.m = B; g.n = in; g.k = out;
+    gemm(d, g);
+
+    GemmArgs h = g;
+    h.a = addr(dy16.data); h.lda = out; h.ta = true;
+    h.b = addr(x16.data);  h.ldb = in;  h.nb = true;
+    h.c = addr(dW.data);   h.ldc = in;
+    h.m = out; h.n = in; h.k = B;
+    h.epi = EPI_ACCUM;
+    gemm(d, h);
+
+    column_sum_accumulate(dY_BD, dB);
+}
+
+void linear_forward_batched_amp(const Tensor& W, const Tensor& bias, const Tensor& X_BD,
+                                Dtype compute_dtype, Tensor& Y_BD) {
+    constexpr const char* op = "linear_forward_batched_amp";
+    need_float(W, op, "W");
+    if (X_BD.dtype != Dtype::FP32) fail(op, "X_BD must be FP32");
+    if (W.cols != X_BD.cols) fail(op, "shape mismatch (W.cols != X_BD.cols)");
+    if (compute_dtype != Dtype::FP32 && compute_dtype != Dtype::FP16 && compute_dtype != Dtype::BF16) {
+        fail(op, "compute_dtype must be FP32, BF16, or FP16");
+    }
+    if (compute_dtype == Dtype::FP32) {
+        Tensor wf_buf;
+        if (W.dtype != Dtype::FP32) ::brotensor::cast(W, wf_buf, Dtype::FP32);
+        vulkan::linear_forward_batched(W.dtype == Dtype::FP32 ? W : wf_buf, bias, X_BD, Y_BD);
+        return;
+    }
+    if (Y_BD.rows != X_BD.rows || Y_BD.cols != W.rows || Y_BD.dtype != Dtype::FP32) {
+        Y_BD.resize(X_BD.rows, W.rows, Dtype::FP32);
+    }
+    Tensor w16_buf;
+    if (W.dtype != compute_dtype) ::brotensor::cast(W, w16_buf, compute_dtype);
+    const Tensor& wb = (W.dtype == compute_dtype) ? W : w16_buf;
+    const int B = X_BD.rows, in = X_BD.cols, out = W.rows;
+    GemmArgs g;
+    g.op = op;
+    g.a = addr(X_BD.data);
+    g.b = addr(wb.data);
+    g.c = addr(Y_BD.data);
+    g.da = Dtype::FP32;
+    g.db = compute_dtype;
+    g.dc = Dtype::FP32;
+    g.bias = bias_addr(&bias, out, Dtype::FP32, op);
+    g.m = B;
+    g.n = out;
+    g.k = in;
+    g.lda = in;
+    g.ldb = in;
+    g.ldc = Y_BD.cols;
+    g.epi = EPI_STORE;
+    g.round_a = true;
+    gemm(device_of(W), g);
+}
+
 void fill_vulkan_vtable_linear(::brotensor::detail::OpsVTable& v) {
     v.matmul = &matmul;
     v.matmul_abt = &matmul_abt;
     v.matmul_backward = &matmul_backward;
     v.linear_forward = &linear_forward;
     v.linear_forward_batched = &linear_forward_batched;
+    v.linear_forward_batched_amp = &linear_forward_batched_amp;
     v.linear_forward_batched_fp16 = &linear_forward_batched_fp16;
     v.linear_forward_batched_fp16_act = &linear_forward_batched_fp16_act;
     v.linear_forward_batched_ex = &linear_forward_batched_ex;
     v.linear_backward = &linear_backward;
     v.linear_backward_batched = &linear_backward_batched;
+    v.linear_backward_batched_amp = &linear_backward_batched_amp;
 }
 
 }  // namespace brotensor::detail::vulkan

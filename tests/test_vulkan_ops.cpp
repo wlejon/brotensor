@@ -419,6 +419,47 @@ void test_reductions() {
     expect_close(download(ig), {1, 2, 0}, 0, 0, "argmax_rows ties keep lowest index");
 }
 
+void test_linear_amp() {
+    std::printf("linear_amp\n");
+    const int B = 19, in = 32, out = 24;
+    const auto wv = random_values(std::size_t(out) * in, 10101, -0.5f, 0.5f, Dtype::FP32);
+    const auto bv = random_values(std::size_t(out), 10102, -0.25f, 0.25f, Dtype::FP32);
+    const auto xv = random_values(std::size_t(B) * in, 10103, -0.5f, 0.5f, Dtype::FP32);
+    const auto dyv = random_values(std::size_t(B) * out, 10104, -0.5f, 0.5f, Dtype::FP32);
+
+    Tensor wc = cpu_tensor(wv, out, in), bc = cpu_tensor(bv, out, 1);
+    Tensor xc = cpu_tensor(xv, B, in), dyc = cpu_tensor(dyv, B, out);
+    Tensor yc, dxc;
+    Tensor dwc = Tensor::zeros_on(Device::cpu(), out, in, Dtype::FP32);
+    Tensor dbc = Tensor::zeros_on(Device::cpu(), out, 1, Dtype::FP32);
+    brotensor::linear_forward_batched(wc, bc, xc, yc);
+    brotensor::linear_backward_batched(wc, xc, dyc, dxc, dwc, dbc);
+
+    Tensor bg = upload(bv, out, 1, Dtype::FP32);
+    Tensor xg = upload(xv, B, in, Dtype::FP32);
+    Tensor dyg = upload(dyv, B, out, Dtype::FP32);
+    for (Dtype cdt : {Dtype::FP32, Dtype::FP16, Dtype::BF16}) {
+        const float tol = cdt == Dtype::FP32 ? 1e-4f : (cdt == Dtype::FP16 ? 2e-2f : 6e-2f);
+        for (Dtype wdt : {Dtype::FP32, cdt}) {
+            if (wdt == Dtype::FP32 && cdt != Dtype::FP32) {
+                // test both FP32 W and compute_dtype W
+            }
+            Tensor wg = upload(wv, out, in, wdt);
+            Tensor yg, dxg;
+            Tensor dwg = Tensor::zeros_on(vk(), out, in, Dtype::FP32);
+            Tensor dbg = Tensor::zeros_on(vk(), out, 1, Dtype::FP32);
+            brotensor::linear_forward_batched_amp(wg, bg, xg, cdt, yg);
+            brotensor::linear_backward_batched_amp(wg, xg, dyg, cdt, dxg, dwg, dbg);
+            VKT_CHECK(yg.dtype == Dtype::FP32 && dxg.dtype == Dtype::FP32);
+            expect_close(download(yg), yc.to_host_vector(), tol, tol, tag("linear_fwd_amp", cdt, B, out));
+            expect_close(download(dxg), dxc.to_host_vector(), tol, tol, tag("linear_bwd_amp dX", cdt, B, in));
+            expect_close(download(dwg), dwc.to_host_vector(), tol, tol, tag("linear_bwd_amp dW", cdt, out, in));
+            expect_close(download(dbg), dbc.to_host_vector(), 1e-4f, 1e-4f, tag("linear_bwd_amp dB", cdt, out, 1));
+            if (wdt == cdt) break;
+        }
+    }
+}
+
 }  // namespace
 
 void run_op_tests() {
@@ -429,6 +470,7 @@ void run_op_tests() {
     test_cast();
     test_copies();
     test_reductions();
+    test_linear_amp();
 }
 
 }  // namespace vkt
