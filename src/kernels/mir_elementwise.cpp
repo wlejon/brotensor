@@ -229,11 +229,13 @@ Function* build_bias_mir(Module& mod, std::uint32_t mode, Dtype dt, int lanes) {
     auto p = entry_params(c, fn);
     const int esz = elem_bytes(dt);
     const int l = (mode == BIAS_ROW) ? lanes : 1;
+    Pow2DivInfo p3_div = prepare_pow2_div(c, p[3]);
+    Pow2DivInfo p4_div = (mode == BIAS_ROW) ? Pow2DivInfo{} : prepare_pow2_div(c, p[4]);
     emit_vec_grid_stride_ew(c, p[2], l, [&](Value* k) {
         Value* elem_i = (l == 1) ? k : c.b.build_shl(k, c.i32(log2_exact(l)));
         Value* y_ptr = ptr_at(c, p[0], elem_i, esz);
-        Value* j_idx = (mode == BIAS_ROW) ? c.b.build_umod(elem_i, p[3])
-                                          : c.b.build_umod(c.b.build_udiv(elem_i, p[4]), p[3]);
+        Value* j_idx = (mode == BIAS_ROW) ? urem_fast(c, elem_i, p[3], p3_div)
+                                          : urem_fast(c, udiv_fast(c, elem_i, p[4], p4_div), p[3], p3_div);
         Value* b_ptr = ptr_at(c, p[1], j_idx, esz);
         auto yv = load_lanes(c, dt, l, y_ptr);
         auto bv = load_lanes(c, dt, l, b_ptr);
@@ -257,12 +259,12 @@ Function* build_glu_mir(Module& mod, std::uint32_t op_code, Dtype dt_in, Dtype d
     const int esz_in = elem_bytes(dt_in);
     const int esz_out = elem_bytes(dt_out);
     const int l = (op_code == GLU_GEGLU_PAIRS) ? 1 : lanes;
+    Pow2DivInfo d_div = prepare_pow2_div(c, p[4]);
 
     emit_vec_grid_stride_ew(c, p[3], l, [&](Value* k) {
         Value* elem_i = (l == 1) ? k : c.b.build_shl(k, c.i32(log2_exact(l)));
         Value* d = p[4];
-        Value* r = c.b.build_udiv(elem_i, d);
-        Value* col = c.b.build_umod(elem_i, d);
+        auto [r, col] = udiv_rem_fast(c, elem_i, d, d_div);
         Value* row_base = c.b.build_shl(c.b.build_mul(r, d), c.i32(1));  // 2 * r * d
 
         if (op_code == GLU_GEGLU_PAIRS) {
@@ -338,9 +340,10 @@ Function* build_rowvec_mir(Module& mod, std::uint32_t op_code, Dtype dt, int lan
     Ctx c(kb);
     auto p = entry_params(c, fn);
     const int esz = elem_bytes(dt);
+    Pow2DivInfo d_div = prepare_pow2_div(c, p[5]);
     emit_vec_grid_stride_ew(c, p[4], lanes, [&](Value* k) {
         Value* elem_i = col_elem_idx(c, k, lanes);
-        Value* col = c.b.build_umod(elem_i, p[5]);
+        Value* col = urem_fast(c, elem_i, p[5], d_div);
         auto xv = load_lanes(c, dt, lanes, vec_ptr_at(c, p[0], k, lanes, esz));
         auto vv = load_lanes(c, dt, lanes, ptr_at(c, p[1], col, esz));
         std::vector<Value*> wv;

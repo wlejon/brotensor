@@ -331,6 +331,8 @@ static void populate_rms_norm_row(Module& mod) {
     Value* eps = kb.builder().add_block_param(entry, Type::f32());
     Value* inv_d = kb.builder().add_block_param(entry, Type::f32());
 
+    BasicBlock* l1_v2head = kb.builder().create_block("l1_v2head");
+    BasicBlock* l1_v2body = kb.builder().create_block("l1_v2body");
     BasicBlock* l1_vhead = kb.builder().create_block("l1_vhead");
     BasicBlock* l1_vbody = kb.builder().create_block("l1_vbody");
     BasicBlock* l1_vexit = kb.builder().create_block("l1_vexit");
@@ -349,15 +351,41 @@ static void populate_rms_norm_row(Module& mod) {
     Value* one_i64 = kb.builder().build_iconst_i64(1);
     Value* two_i64 = kb.builder().build_iconst_i64(2);
     Value* eight_i64 = kb.builder().build_iconst_i64(8);
+    Value* sixteen_i64 = kb.builder().build_iconst_i64(16);
+    Value* thirtytwo_i64 = kb.builder().build_iconst_i64(32);
     Value* zero_f32 = kb.builder().build_fconst_f32(0.0f);
     Value* vzero = kb.vzero(Type::f32x8());
     Value* mask_eight = kb.builder().build_iconst_i64(~int64_t(7));
+    Value* mask_sixteen = kb.builder().build_iconst_i64(~int64_t(15));
     Value* vec_d = kb.builder().build_and(d, mask_eight);
+    Value* vec2_d = kb.builder().build_and(d, mask_sixteen);
 
     Value* has_vec = kb.builder().build_sge(d, eight_i64);
-    kb.builder().build_br_if(has_vec, l1_vhead, {zero_i64, vzero}, l1_shead, {zero_i64, zero_f32});
+    kb.builder().build_br_if(has_vec, l1_v2head, {zero_i64, vzero, vzero}, l1_shead, {zero_i64, zero_f32});
 
-    // Pass 1: Vector loop accumulating sum_sq via vfma
+    // Pass 1a: 2x unrolled dual-accumulator vector loop (16 floats/iter) hiding FMA latency
+    fn->append_block(l1_v2head);
+    Value* iv1_v2 = kb.builder().add_block_param(l1_v2head, Type::i64());
+    Value* vsum0 = kb.builder().add_block_param(l1_v2head, Type::f32x8());
+    Value* vsum1 = kb.builder().add_block_param(l1_v2head, Type::f32x8());
+    kb.position_at_end(l1_v2head);
+    Value* cond1_v2 = kb.builder().build_slt(iv1_v2, vec2_d);
+    Value* merged_vsum = kb.vadd(vsum0, vsum1);
+    kb.builder().build_br_if(cond1_v2, l1_v2body, {}, l1_vhead, {iv1_v2, merged_vsum});
+
+    fn->append_block(l1_v2body);
+    kb.position_at_end(l1_v2body);
+    Value* byte_off1_v2 = kb.builder().build_shl(iv1_v2, two_i64);
+    Value* px1_0 = kb.builder().build_add(x, byte_off1_v2);
+    Value* px1_1 = kb.builder().build_add(px1_0, thirtytwo_i64);
+    Value* vx1_0 = kb.vload_f32x8(px1_0);
+    Value* vx1_1 = kb.vload_f32x8(px1_1);
+    Value* next_vsum0 = kb.vfma(vx1_0, vx1_0, vsum0);
+    Value* next_vsum1 = kb.vfma(vx1_1, vx1_1, vsum1);
+    Value* next_iv1_v2 = kb.builder().build_add(iv1_v2, sixteen_i64);
+    kb.builder().build_br(l1_v2head, {next_iv1_v2, next_vsum0, next_vsum1});
+
+    // Pass 1b: Single-vector (8-float) tail loop accumulating sum_sq via vfma
     fn->append_block(l1_vhead);
     Value* iv1_v = kb.builder().add_block_param(l1_vhead, Type::i64());
     Value* vsum = kb.builder().add_block_param(l1_vhead, Type::f32x8());

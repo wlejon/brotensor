@@ -52,12 +52,12 @@ Function* build_rope_mir(Module& mod, std::uint32_t mode, bool bwd, Dtype dt) {
     Value* hp = c.b.build_lshr(hd, c.i32(1));
     Value* total = c.b.build_mul(c.b.build_mul(rows, heads), hp);
     Value* stride_d = c.b.build_mul(heads, hd);
+    Pow2DivInfo hp_div = prepare_pow2_div(c, hp);
+    Pow2DivInfo heads_div = prepare_pow2_div(c, heads);
 
     emit_vec_grid_stride(c, total, 1, kRopeBlock, [&](Value* idx) {
-        Value* rest = c.b.build_udiv(idx, hp);
-        Value* i = c.b.build_sub(idx, c.b.build_mul(rest, hp));
-        Value* row = c.b.build_udiv(rest, heads);
-        Value* h = c.b.build_sub(rest, c.b.build_mul(row, heads));
+        auto [rest, i] = udiv_rem_fast(c, idx, hp, hp_div);
+        auto [row, h] = udiv_rem_fast(c, rest, heads, heads_div);
         Value* pair_off = c.b.build_add(c.b.build_mul(h, hd), c.b.build_shl(i, c.i32(1)));
 
         if (mode == ROPE_PACKED) {

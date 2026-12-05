@@ -69,6 +69,16 @@ if(BROTENSOR_HAS_BRASS_JIT)
         ../tools/train_inst_opt_model.cpp
         ../tools/inst_opt_dataset.cpp)
     target_link_libraries(brotensor_train_inst_opt_model PRIVATE ${BROTENSOR_BRASS_LIB})
+
+    brotensor_add_executable(brotensor_hotloop_iterator
+        ../tools/hotloop_nn.cpp
+        ../tools/hotloop_iterator.cpp)
+    target_link_libraries(brotensor_hotloop_iterator PRIVATE ${BROTENSOR_BRASS_LIB})
+
+    brotensor_add_test(brotensor_test_hotloop_iterator
+        test_hotloop_iterator.cpp
+        ../tools/hotloop_nn.cpp)
+    target_link_libraries(brotensor_test_hotloop_iterator PRIVATE ${BROTENSOR_BRASS_LIB})
 endif()
 # --- Bronze API test ---
 #
