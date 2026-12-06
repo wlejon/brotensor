@@ -420,16 +420,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.x"
-
       - name: Render markdown -> site/
         run: |
-          python -m pip install --quiet markdown
-          python .github/scripts/build_site.py site
+          mkdir -p "$RUNNER_TEMP/bronze"
+          curl -fsSL "https://github.com/wlejon/bronze/releases/latest/download/bronze-linux-x64.zip" -o "$RUNNER_TEMP/bronze.zip"
+          unzip -q "$RUNNER_TEMP/bronze.zip" -d "$RUNNER_TEMP/bronze"
+          BRONZE="$(find "$RUNNER_TEMP/bronze" -type f -name bronze | head -n 1)"
+          chmod +x "$BRONZE"
+          "$BRONZE" run .github/scripts/build_site.js -- site
 
-      # Into site/coverage/, which is where build_site.py's nav link points.
+      # Into site/coverage/, which is where build_site.js's nav link points.
       - name: Add the coverage report
         uses: actions/download-artifact@v8
         with:
