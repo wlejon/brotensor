@@ -176,10 +176,27 @@ bool mtl_interop_dispatch_msl(int device_index, const interop::MslDispatchDesc& 
     }
 }
 
+void* mtl_interop_uma_ptr(int device_index, const void* data, std::size_t nbytes) {
+    if (device_index != 0 || !data || nbytes == 0 || !mtl_interop_available(device_index)) return nullptr;
+    try {
+        brotensor::sync(Device::Metal);
+        @autoreleasepool {
+            NSUInteger off = 0;
+            id<MTLBuffer> buf = metal_impl::pool_require(data, off, "view", "uma_host_ptr");
+            if (!buf || [buf storageMode] != MTLResourceStorageModeShared) return nullptr;
+            void* base = [buf contents];
+            return base ? static_cast<std::uint8_t*>(base) + off : nullptr;
+        }
+    } catch (...) {
+        return nullptr;
+    }
+}
+
 } // namespace
 
 void register_metal_interop_backend() {
     interop::detail::register_metal_interop_hooks(mtl_interop_available, mtl_interop_dispatch_msl);
+    interop::detail::register_metal_uma_hook(mtl_interop_uma_ptr);
 }
 
 } // namespace brotensor::detail::metal

@@ -14,10 +14,22 @@ namespace {
 std::atomic<detail::VulkanAvailableHook> g_vk_avail{nullptr};
 std::atomic<detail::VulkanDispatchHook> g_vk_dispatch{nullptr};
 std::atomic<detail::VulkanFloat64Hook> g_vk_f64{nullptr};
+std::atomic<detail::UmaHostPtrHook> g_vk_uma{nullptr};
+std::atomic<detail::ExternalCanImportHook> g_vk_ext_can{nullptr};
+std::atomic<detail::ExternalCopyToTensorHook> g_vk_ext_to_tensor{nullptr};
+std::atomic<detail::ExternalCopyFromTensorHook> g_vk_ext_from_tensor{nullptr};
+std::atomic<detail::ExternalReleaseHook> g_vk_ext_release{nullptr};
+
 std::atomic<detail::CudaAvailableHook> g_cuda_avail{nullptr};
 std::atomic<detail::CudaDispatchHook> g_cuda_dispatch{nullptr};
+std::atomic<detail::ExternalCanImportHook> g_cuda_ext_can{nullptr};
+std::atomic<detail::ExternalCopyToTensorHook> g_cuda_ext_to_tensor{nullptr};
+std::atomic<detail::ExternalCopyFromTensorHook> g_cuda_ext_from_tensor{nullptr};
+std::atomic<detail::ExternalReleaseHook> g_cuda_ext_release{nullptr};
+
 std::atomic<detail::MetalAvailableHook> g_mtl_avail{nullptr};
 std::atomic<detail::MetalDispatchHook> g_mtl_dispatch{nullptr};
+std::atomic<detail::UmaHostPtrHook> g_mtl_uma{nullptr};
 
 } // namespace
 
@@ -32,14 +44,37 @@ void register_vulkan_float64_hook(VulkanFloat64Hook f64_fn) {
     g_vk_f64.store(f64_fn, std::memory_order_release);
 }
 
+void register_vulkan_external_hooks(UmaHostPtrHook uma_fn, ExternalCanImportHook can_fn,
+                                    ExternalCopyToTensorHook to_tensor_fn,
+                                    ExternalCopyFromTensorHook from_tensor_fn,
+                                    ExternalReleaseHook release_fn) {
+    g_vk_uma.store(uma_fn, std::memory_order_release);
+    g_vk_ext_can.store(can_fn, std::memory_order_release);
+    g_vk_ext_to_tensor.store(to_tensor_fn, std::memory_order_release);
+    g_vk_ext_from_tensor.store(from_tensor_fn, std::memory_order_release);
+    g_vk_ext_release.store(release_fn, std::memory_order_release);
+}
+
 void register_cuda_interop_hooks(CudaAvailableHook avail_fn, CudaDispatchHook dispatch_fn) {
     g_cuda_avail.store(avail_fn, std::memory_order_release);
     g_cuda_dispatch.store(dispatch_fn, std::memory_order_release);
 }
 
+void register_cuda_external_hooks(ExternalCanImportHook can_fn, ExternalCopyToTensorHook to_tensor_fn,
+                                  ExternalCopyFromTensorHook from_tensor_fn, ExternalReleaseHook release_fn) {
+    g_cuda_ext_can.store(can_fn, std::memory_order_release);
+    g_cuda_ext_to_tensor.store(to_tensor_fn, std::memory_order_release);
+    g_cuda_ext_from_tensor.store(from_tensor_fn, std::memory_order_release);
+    g_cuda_ext_release.store(release_fn, std::memory_order_release);
+}
+
 void register_metal_interop_hooks(MetalAvailableHook avail_fn, MetalDispatchHook dispatch_fn) {
     g_mtl_avail.store(avail_fn, std::memory_order_release);
     g_mtl_dispatch.store(dispatch_fn, std::memory_order_release);
+}
+
+void register_metal_uma_hook(UmaHostPtrHook uma_fn) {
+    g_mtl_uma.store(uma_fn, std::memory_order_release);
 }
 
 } // namespace detail
@@ -64,8 +99,21 @@ TensorBufferView view(const Tensor& t) {
     out.device = t.device;
     if (t.device.is_cpu()) {
         out.host_ptr = t.data;
+        out.uma_host_ptr = t.data;
     } else if (t.device.is_vulkan() || t.device.is_cuda() || t.device.is_metal()) {
         out.device_address = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(t.data));
+        if (t.data && out.bytes > 0) {
+            const Device resolved = brotensor::detail::resolve_device_alias(t.device);
+            if (resolved.is_vulkan()) {
+                if (auto fn = g_vk_uma.load(std::memory_order_acquire)) {
+                    out.uma_host_ptr = fn(resolved.index, t.data, out.bytes);
+                }
+            } else if (resolved.is_metal()) {
+                if (auto fn = g_mtl_uma.load(std::memory_order_acquire)) {
+                    out.uma_host_ptr = fn(resolved.index, t.data, out.bytes);
+                }
+            }
+        }
     }
     return out;
 }
@@ -136,6 +184,64 @@ bool copy_bytes_from_tensor(const Tensor& src, void* dst_host, std::size_t nbyte
         if (err) *err = ex.what();
         return false;
     }
+}
+
+bool can_import_external_buffer(Device dev, const std::uint8_t device_uuid[16]) {
+    if (!device_uuid) return false;
+    const Device resolved = brotensor::detail::resolve_device_alias(dev);
+    if (resolved.is_vulkan()) {
+        auto fn = g_vk_ext_can.load(std::memory_order_acquire);
+        return fn ? fn(resolved.index, device_uuid) : false;
+    }
+    if (resolved.is_cuda()) {
+        auto fn = g_cuda_ext_can.load(std::memory_order_acquire);
+        return fn ? fn(resolved.index, device_uuid) : false;
+    }
+    return false;
+}
+
+bool copy_external_to_tensor(const ExternalBufferHandle& ext, std::size_t src_offset,
+                             Tensor& dst, std::size_t nbytes, std::string* err) {
+    if (nbytes == 0) return true;
+    if (!dst.data || nbytes > dst.bytes() || src_offset > ext.size_bytes || nbytes > ext.size_bytes - src_offset) {
+        if (err) *err = "copy_external_to_tensor: invalid buffer bounds";
+        return false;
+    }
+    const Device resolved = brotensor::detail::resolve_device_alias(dst.device);
+    if (resolved.is_vulkan()) {
+        auto fn = g_vk_ext_to_tensor.load(std::memory_order_acquire);
+        return fn ? fn(resolved.index, ext, src_offset, dst, nbytes, err) : false;
+    }
+    if (resolved.is_cuda()) {
+        auto fn = g_cuda_ext_to_tensor.load(std::memory_order_acquire);
+        return fn ? fn(resolved.index, ext, src_offset, dst, nbytes, err) : false;
+    }
+    return false;
+}
+
+bool copy_tensor_to_external(const Tensor& src, const ExternalBufferHandle& ext,
+                             std::size_t dst_offset, std::size_t nbytes, std::string* err) {
+    if (nbytes == 0) return true;
+    if (!src.data || nbytes > src.bytes() || dst_offset > ext.size_bytes || nbytes > ext.size_bytes - dst_offset) {
+        if (err) *err = "copy_tensor_to_external: invalid buffer bounds";
+        return false;
+    }
+    const Device resolved = brotensor::detail::resolve_device_alias(src.device);
+    if (resolved.is_vulkan()) {
+        auto fn = g_vk_ext_from_tensor.load(std::memory_order_acquire);
+        return fn ? fn(resolved.index, src, ext, dst_offset, nbytes, err) : false;
+    }
+    if (resolved.is_cuda()) {
+        auto fn = g_cuda_ext_from_tensor.load(std::memory_order_acquire);
+        return fn ? fn(resolved.index, src, ext, dst_offset, nbytes, err) : false;
+    }
+    return false;
+}
+
+void release_external_buffer(std::uint64_t id) {
+    if (id == 0) return;
+    if (auto fn = g_vk_ext_release.load(std::memory_order_acquire)) fn(id);
+    if (auto fn = g_cuda_ext_release.load(std::memory_order_acquire)) fn(id);
 }
 
 bool vulkan_spirv_dispatch_available(Device dev) {

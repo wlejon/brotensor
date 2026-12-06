@@ -170,11 +170,37 @@ void test_vulkan_interop() {
 #endif
 }
 
+void test_external_and_uma_interop() {
+    auto cpu = brotensor::Tensor::empty_on(brotensor::Device::CPU, 4, 4);
+    auto vcpu = brotensor::interop::view(cpu);
+    CHECK(vcpu.host_ptr != nullptr);
+    CHECK(vcpu.uma_host_ptr == vcpu.host_ptr);
+
+    const std::uint8_t bogus_uuid[16] = {
+        0xde, 0xad, 0xbe, 0xef, 0x01, 0x23, 0x45, 0x67,
+        0x89, 0xab, 0xcd, 0xef, 0x10, 0x32, 0x54, 0x76,
+    };
+    CHECK(!brotensor::interop::can_import_external_buffer(brotensor::Device::CPU, bogus_uuid));
+    CHECK(!brotensor::interop::can_import_external_buffer(brotensor::Device::vulkan(0), bogus_uuid));
+    CHECK(!brotensor::interop::can_import_external_buffer(brotensor::Device::cuda(0), bogus_uuid));
+
+    brotensor::interop::ExternalBufferHandle bad_ext{};
+    bad_ext.id = 999999;
+    std::memcpy(bad_ext.device_uuid, bogus_uuid, 16);
+    bad_ext.size_bytes = 64;
+    bad_ext.fd = -1;
+    std::string err;
+    CHECK(!brotensor::interop::copy_external_to_tensor(bad_ext, 0, cpu, 64, &err));
+    CHECK(!brotensor::interop::copy_tensor_to_external(cpu, bad_ext, 0, 64, &err));
+    brotensor::interop::release_external_buffer(bad_ext.id);
+}
+
 } // namespace
 
 int main() {
     test_cpu_interop();
     test_vulkan_interop();
+    test_external_and_uma_interop();
     brotensor::shutdown();
     return 0;
 }

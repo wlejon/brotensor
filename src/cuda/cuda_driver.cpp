@@ -28,6 +28,7 @@ using FnCuGetErrorName            = CUresult(BROTENSOR_CUDAAPI*)(CUresult, const
 using FnCuDeviceGetCount          = CUresult(BROTENSOR_CUDAAPI*)(int*);
 using FnCuDeviceGet               = CUresult(BROTENSOR_CUDAAPI*)(CUdevice*, int);
 using FnCuDeviceGetName           = CUresult(BROTENSOR_CUDAAPI*)(char*, int, CUdevice);
+using FnCuDeviceGetUuid           = CUresult(BROTENSOR_CUDAAPI*)(CUuuid*, CUdevice);
 using FnCuDeviceGetAttribute      = CUresult(BROTENSOR_CUDAAPI*)(int*, CUdevice_attribute, CUdevice);
 using FnCuDeviceCanAccessPeer     = CUresult(BROTENSOR_CUDAAPI*)(int*, CUdevice, CUdevice);
 using FnCuDevicePrimaryCtxRetain  = CUresult(BROTENSOR_CUDAAPI*)(CUcontext*, CUdevice);
@@ -56,6 +57,11 @@ using FnCuMemcpyPeerAsync         = CUresult(BROTENSOR_CUDAAPI*)(CUdeviceptr, CU
 using FnCuMemcpy2DAsync           = CUresult(BROTENSOR_CUDAAPI*)(const CUDA_MEMCPY2D*, CUstream);
 using FnCuMemsetD8Async           = CUresult(BROTENSOR_CUDAAPI*)(CUdeviceptr, unsigned char, std::size_t, CUstream);
 using FnCuPointerGetAttribute     = CUresult(BROTENSOR_CUDAAPI*)(void*, CUpointer_attribute, CUdeviceptr);
+using FnCuImportExternalMemory    = CUresult(BROTENSOR_CUDAAPI*)(CUexternalMemory*,
+                                                                 const CUDA_EXTERNAL_MEMORY_HANDLE_DESC*);
+using FnCuExtMemGetMappedBuffer   = CUresult(BROTENSOR_CUDAAPI*)(CUdeviceptr*, CUexternalMemory,
+                                                                 const CUDA_EXTERNAL_MEMORY_BUFFER_DESC*);
+using FnCuDestroyExternalMemory   = CUresult(BROTENSOR_CUDAAPI*)(CUexternalMemory);
 
 using FnCuStreamCreate            = CUresult(BROTENSOR_CUDAAPI*)(CUstream*, unsigned int);
 using FnCuStreamDestroy           = CUresult(BROTENSOR_CUDAAPI*)(CUstream);
@@ -102,6 +108,7 @@ struct Table {
     FnCuDeviceGetCount          cuDeviceGetCount          = nullptr;
     FnCuDeviceGet               cuDeviceGet               = nullptr;
     FnCuDeviceGetName           cuDeviceGetName           = nullptr;
+    FnCuDeviceGetUuid           cuDeviceGetUuid           = nullptr;
     FnCuDeviceGetAttribute      cuDeviceGetAttribute      = nullptr;
     FnCuDeviceCanAccessPeer     cuDeviceCanAccessPeer     = nullptr;
     FnCuDevicePrimaryCtxRetain  cuDevicePrimaryCtxRetain  = nullptr;
@@ -129,6 +136,9 @@ struct Table {
     FnCuMemcpy2DAsync           cuMemcpy2DAsync           = nullptr;
     FnCuMemsetD8Async           cuMemsetD8Async           = nullptr;
     FnCuPointerGetAttribute     cuPointerGetAttribute     = nullptr;
+    FnCuImportExternalMemory    cuImportExternalMemory    = nullptr;
+    FnCuExtMemGetMappedBuffer   cuExtMemGetMappedBuffer   = nullptr;
+    FnCuDestroyExternalMemory   cuDestroyExternalMemory   = nullptr;
 
     FnCuStreamCreate            cuStreamCreate            = nullptr;
     FnCuStreamDestroy           cuStreamDestroy           = nullptr;
@@ -202,6 +212,8 @@ const Table& table() {
         resolve(lib, "cuDeviceGetCount", t.cuDeviceGetCount);
         resolve(lib, "cuDeviceGet", t.cuDeviceGet);
         resolve(lib, "cuDeviceGetName", t.cuDeviceGetName);
+        resolve(lib, "cuDeviceGetUuid_v2", t.cuDeviceGetUuid);
+        if (!t.cuDeviceGetUuid) resolve(lib, "cuDeviceGetUuid", t.cuDeviceGetUuid);
         resolve(lib, "cuDeviceGetAttribute", t.cuDeviceGetAttribute);
         resolve(lib, "cuDeviceCanAccessPeer", t.cuDeviceCanAccessPeer);
         resolve(lib, "cuDevicePrimaryCtxRetain", t.cuDevicePrimaryCtxRetain);
@@ -229,6 +241,9 @@ const Table& table() {
         resolve(lib, "cuMemcpy2DAsync_v2", t.cuMemcpy2DAsync);
         resolve(lib, "cuMemsetD8Async", t.cuMemsetD8Async);
         resolve(lib, "cuPointerGetAttribute", t.cuPointerGetAttribute);
+        resolve(lib, "cuImportExternalMemory", t.cuImportExternalMemory);
+        resolve(lib, "cuExternalMemoryGetMappedBuffer", t.cuExtMemGetMappedBuffer);
+        resolve(lib, "cuDestroyExternalMemory", t.cuDestroyExternalMemory);
 
         resolve(lib, "cuStreamCreate", t.cuStreamCreate);
         resolve(lib, "cuStreamDestroy_v2", t.cuStreamDestroy);
@@ -299,6 +314,9 @@ CUresult cuDeviceGetCount(int* count) { return call_drv(table().cuDeviceGetCount
 CUresult cuDeviceGet(CUdevice* device, int ordinal) { return call_drv(table().cuDeviceGet, device, ordinal); }
 CUresult cuDeviceGetName(char* name, int len, CUdevice dev) {
     return call_drv(table().cuDeviceGetName, name, len, dev);
+}
+CUresult cuDeviceGetUuid(CUuuid* uuid, CUdevice dev) {
+    return call_drv(table().cuDeviceGetUuid, uuid, dev);
 }
 CUresult cuDeviceGetAttribute(int* pi, CUdevice_attribute attrib, CUdevice dev) {
     return call_drv(table().cuDeviceGetAttribute, pi, attrib, dev);
@@ -383,6 +401,21 @@ CUresult cuMemsetD8Async(CUdeviceptr dstDevice, unsigned char uc, std::size_t N,
 }
 CUresult cuPointerGetAttribute(void* data, CUpointer_attribute attribute, CUdeviceptr ptr) {
     return call_drv(table().cuPointerGetAttribute, data, attribute, ptr);
+}
+bool has_external_memory() {
+    const Table& t = table();
+    return t.cuDeviceGetUuid && t.cuImportExternalMemory && t.cuExtMemGetMappedBuffer &&
+           t.cuDestroyExternalMemory;
+}
+CUresult cuImportExternalMemory(CUexternalMemory* extMem_out, const CUDA_EXTERNAL_MEMORY_HANDLE_DESC* memHandleDesc) {
+    return call_drv(table().cuImportExternalMemory, extMem_out, memHandleDesc);
+}
+CUresult cuExternalMemoryGetMappedBuffer(CUdeviceptr* devPtr, CUexternalMemory extMem,
+                                         const CUDA_EXTERNAL_MEMORY_BUFFER_DESC* bufferDesc) {
+    return call_drv(table().cuExtMemGetMappedBuffer, devPtr, extMem, bufferDesc);
+}
+CUresult cuDestroyExternalMemory(CUexternalMemory extMem) {
+    return call_drv(table().cuDestroyExternalMemory, extMem);
 }
 
 CUresult cuStreamCreate(CUstream* phStream, unsigned int Flags) {

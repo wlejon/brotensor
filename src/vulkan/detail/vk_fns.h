@@ -18,7 +18,19 @@
 #ifndef VK_NO_PROTOTYPES
 #define VK_NO_PROTOTYPES
 #endif
-#include <vulkan/vulkan.h>
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#  include <vulkan/vulkan.h>
+#  include <vulkan/vulkan_win32.h>
+#else
+#  include <vulkan/vulkan.h>
+#endif
 
 #define BT_VK_GLOBAL_FNS(X)                     \
     X(vkCreateInstance)                         \

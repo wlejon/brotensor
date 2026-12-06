@@ -56,6 +56,7 @@ bool probe_physical(const LoaderFns& f, VkPhysicalDevice pd, PhysInfo& info, std
     VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
     p2.pNext = &p11;
     f.vkGetPhysicalDeviceProperties2(pd, &p2);
+    std::memcpy(info.device_uuid, p11.deviceUUID, sizeof(info.device_uuid));
     info.driver = std::string(drv.driverName) + " " + drv.driverInfo;
     info.subgroup_size = p11.subgroupSize;
     info.subgroup_ops = p11.subgroupSupportedOperations;
@@ -123,6 +124,13 @@ bool probe_physical(const LoaderFns& f, VkPhysicalDevice pd, PhysInfo& info, std
     info.memory_budget = has_extension(exts, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     info.portability_subset = has_extension(exts, "VK_KHR_portability_subset");
     info.cooperative_matrix = has_extension(exts, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
+#if defined(_WIN32)
+    info.external_memory = has_extension(exts, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME) &&
+                           has_extension(exts, VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME);
+#elif !defined(__APPLE__)
+    info.external_memory = has_extension(exts, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME) &&
+                           has_extension(exts, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+#endif
     info.memory_model = f12.vulkanMemoryModel == VK_TRUE && f12.vulkanMemoryModelDeviceScope == VK_TRUE;
 
     // The GEMM kernels use 16x16x16 FP16 x FP16 -> FP32 subgroup fragments
@@ -279,6 +287,14 @@ DeviceCtx::DeviceCtx(int index, const PhysInfo& info) : index_(index), info_(inf
     if (info.memory_budget) exts.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     if (info.cooperative_matrix) exts.push_back(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
     if (info.portability_subset) exts.push_back("VK_KHR_portability_subset");
+    if (info.external_memory) {
+        exts.push_back(VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME);
+#if defined(_WIN32)
+        exts.push_back(VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME);
+#elif !defined(__APPLE__)
+        exts.push_back(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+#endif
+    }
 
     const float prio = 1.0f;
     VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};

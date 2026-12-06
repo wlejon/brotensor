@@ -52,6 +52,8 @@ struct PhysInfo {
     bool integer_dot_product = false;    // shaderIntegerDotProduct (VK 1.3), enabled when present
     bool coopmat_f16 = false;            // 16x16x16 FP16 -> FP32 fragments at subgroup 32: the
                                          // GEMM kernels' tensor-core path (BROTENSOR_VK_NO_COOPMAT=1 off)
+    bool external_memory = false;        // VK_KHR_external_memory + platform OPAQUE_FD / OPAQUE_WIN32
+    std::uint8_t device_uuid[16]{};      // VkPhysicalDeviceVulkan11Properties::deviceUUID
     std::string name;
     std::string driver;
 };

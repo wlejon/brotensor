@@ -32,7 +32,39 @@ struct CUarray_st;     using CUarray      = CUarray_st*;
 struct CUlinkState_st; using CUlinkState  = CUlinkState_st*;
 struct CUgraph_st;     using CUgraph      = CUgraph_st*;
 struct CUgraphExec_st; using CUgraphExec  = CUgraphExec_st*;
-struct CUmemPool_st;   using CUmemoryPool = CUmemPool_st*;
+struct CUmemPool_st;   using CUmemoryPool     = CUmemPool_st*;
+struct CUextMemory_st; using CUexternalMemory = CUextMemory_st*;
+
+struct CUuuid {
+    char bytes[16];
+};
+
+enum CUexternalMemoryHandleType : int {
+    CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD    = 1,
+    CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32 = 2,
+};
+
+struct CUDA_EXTERNAL_MEMORY_HANDLE_DESC {
+    CUexternalMemoryHandleType type;
+    union {
+        int fd;
+        struct {
+            void* handle;
+            const void* name;
+        } win32;
+        const void* nvSciBufObject;
+    } handle;
+    unsigned long long size;
+    unsigned int flags;
+    unsigned int reserved[16];
+};
+
+struct CUDA_EXTERNAL_MEMORY_BUFFER_DESC {
+    unsigned long long offset;
+    unsigned long long size;
+    unsigned int flags;
+    unsigned int reserved[16];
+};
 
 enum : CUresult {
     CUDA_SUCCESS                              = 0,
@@ -185,6 +217,7 @@ CUresult cuGetErrorName(CUresult error, const char** pStr);
 CUresult cuDeviceGetCount(int* count);
 CUresult cuDeviceGet(CUdevice* device, int ordinal);
 CUresult cuDeviceGetName(char* name, int len, CUdevice dev);
+CUresult cuDeviceGetUuid(CUuuid* uuid, CUdevice dev);
 CUresult cuDeviceGetAttribute(int* pi, CUdevice_attribute attrib, CUdevice dev);
 CUresult cuDeviceCanAccessPeer(int* canAccessPeer, CUdevice dev, CUdevice peerDev);
 CUresult cuDevicePrimaryCtxRetain(CUcontext* pctx, CUdevice dev);
@@ -219,6 +252,11 @@ CUresult cuMemcpy2DAsync(const CUDA_MEMCPY2D* pCopy, CUstream hStream);
 CUresult cuMemsetD8Async(CUdeviceptr dstDevice, unsigned char uc,
                          std::size_t N, CUstream hStream);
 CUresult cuPointerGetAttribute(void* data, CUpointer_attribute attribute, CUdeviceptr ptr);
+bool has_external_memory();
+CUresult cuImportExternalMemory(CUexternalMemory* extMem_out, const CUDA_EXTERNAL_MEMORY_HANDLE_DESC* memHandleDesc);
+CUresult cuExternalMemoryGetMappedBuffer(CUdeviceptr* devPtr, CUexternalMemory extMem,
+                                         const CUDA_EXTERNAL_MEMORY_BUFFER_DESC* bufferDesc);
+CUresult cuDestroyExternalMemory(CUexternalMemory extMem);
 
 // ─── Streams, events & graphs ──────────────────────────────────────────────
 CUresult cuStreamCreate(CUstream* phStream, unsigned int Flags);

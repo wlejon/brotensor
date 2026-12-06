@@ -16,6 +16,9 @@ namespace brotensor::interop {
 
 struct TensorBufferView {
     void* host_ptr = nullptr;
+    /// Non-null on Unified Memory architectures (Apple Metal shared buffers or
+    /// host-coherent Vulkan UMA tensors) after syncing the owning device stream.
+    void* uma_host_ptr = nullptr;
     std::uint64_t device_address = 0;
     std::size_t bytes = 0;
     std::size_t numel = 0;
@@ -43,6 +46,36 @@ bool copy_bytes_to_tensor(const void* src_host, std::size_t nbytes, Tensor& dst,
 
 /// Copies `nbytes` from `src` (CPU or GPU, synced) into host memory `dst_host`.
 bool copy_bytes_from_tensor(const Tensor& src, void* dst_host, std::size_t nbytes, std::string* err = nullptr);
+
+/// Exported external GPU memory buffer handle (Vulkan OPAQUE_FD / OPAQUE_WIN32)
+/// used for device-to-device transfers between an external Vulkan engine and
+/// brotensor's Vulkan or CUDA backend without CPU staging.
+struct ExternalBufferHandle {
+    std::uint64_t id = 0;
+    std::uint8_t device_uuid[16]{};
+    std::size_t size_bytes = 0;
+    int fd = -1;
+    void* win32_handle = nullptr;
+};
+
+/// Returns true when `dev` (Vulkan or CUDA) matches `device_uuid` and supports
+/// external memory import for device-to-device copies.
+bool can_import_external_buffer(Device dev, const std::uint8_t device_uuid[16]);
+
+/// Device-to-device copy from an exported external buffer into `dst` (syncs
+/// the backend stream before returning). Returns false if import is unsupported
+/// or fails so the caller can fall back cleanly.
+bool copy_external_to_tensor(const ExternalBufferHandle& ext, std::size_t src_offset,
+                             Tensor& dst, std::size_t nbytes, std::string* err = nullptr);
+
+/// Device-to-device copy from `src` into an exported external buffer (syncs
+/// the backend stream before returning). Returns false if import is unsupported
+/// or fails so the caller can fall back cleanly.
+bool copy_tensor_to_external(const Tensor& src, const ExternalBufferHandle& ext,
+                             std::size_t dst_offset, std::size_t nbytes, std::string* err = nullptr);
+
+/// Releases any cached imported Vulkan/CUDA handles associated with `id`.
+void release_external_buffer(std::uint64_t id);
 
 struct SpirvDispatchDesc {
     const std::uint32_t* words = nullptr;
@@ -112,16 +145,31 @@ namespace detail {
 using VulkanDispatchHook = bool (*)(int device_index, const SpirvDispatchDesc& desc, std::string* err);
 using VulkanAvailableHook = bool (*)(int device_index);
 using VulkanFloat64Hook = bool (*)(int device_index);
+using UmaHostPtrHook = void* (*)(int device_index, const void* data, std::size_t nbytes);
+using ExternalCanImportHook = bool (*)(int device_index, const std::uint8_t device_uuid[16]);
+using ExternalCopyToTensorHook = bool (*)(int device_index, const ExternalBufferHandle& ext, std::size_t src_offset,
+                                          Tensor& dst, std::size_t nbytes, std::string* err);
+using ExternalCopyFromTensorHook = bool (*)(int device_index, const Tensor& src, const ExternalBufferHandle& ext,
+                                            std::size_t dst_offset, std::size_t nbytes, std::string* err);
+using ExternalReleaseHook = void (*)(std::uint64_t id);
+
 void register_vulkan_interop_hooks(VulkanAvailableHook avail_fn, VulkanDispatchHook dispatch_fn);
 void register_vulkan_float64_hook(VulkanFloat64Hook f64_fn);
+void register_vulkan_external_hooks(UmaHostPtrHook uma_fn, ExternalCanImportHook can_fn,
+                                    ExternalCopyToTensorHook to_tensor_fn,
+                                    ExternalCopyFromTensorHook from_tensor_fn,
+                                    ExternalReleaseHook release_fn);
 
 using CudaDispatchHook = bool (*)(int device_index, const PtxDispatchDesc& desc, std::string* err);
 using CudaAvailableHook = bool (*)(int device_index);
 void register_cuda_interop_hooks(CudaAvailableHook avail_fn, CudaDispatchHook dispatch_fn);
+void register_cuda_external_hooks(ExternalCanImportHook can_fn, ExternalCopyToTensorHook to_tensor_fn,
+                                  ExternalCopyFromTensorHook from_tensor_fn, ExternalReleaseHook release_fn);
 
 using MetalDispatchHook = bool (*)(int device_index, const MslDispatchDesc& desc, std::string* err);
 using MetalAvailableHook = bool (*)(int device_index);
 void register_metal_interop_hooks(MetalAvailableHook avail_fn, MetalDispatchHook dispatch_fn);
+void register_metal_uma_hook(UmaHostPtrHook uma_fn);
 } // namespace detail
 
 } // namespace brotensor::interop

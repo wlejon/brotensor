@@ -12,6 +12,10 @@
 #include <unordered_map>
 #include <vector>
 
+#if !defined(_WIN32) && !defined(__APPLE__)
+#include <unistd.h>
+#endif
+
 namespace brotensor::detail::vulkan {
 
 namespace {
@@ -140,10 +144,217 @@ bool vk_interop_float64(int device_index) {
            inst.phys(device_index).shader_float64;
 }
 
+void* vk_interop_uma_ptr(int device_index, const void* data, std::size_t nbytes) {
+    if (!data || nbytes == 0) return nullptr;
+    try {
+        DeviceCtx* ctx = device_if_created(device_index);
+        if (!ctx || !ctx->allocator().host_mapped()) return nullptr;
+        ctx->stream().sync();
+        const Span sp = ctx->allocator().resolve(addr(data), nbytes);
+        return (sp.host && sp.coherent) ? sp.host : nullptr;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+struct ImportedVkBuffer {
+    int device_index = -1;
+    std::size_t size_bytes = 0;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+};
+
+struct VkExternalCache {
+    std::mutex mu;
+    std::unordered_map<std::uint64_t, ImportedVkBuffer> by_id;
+};
+
+VkExternalCache& vk_external_cache() {
+    static auto* cache = new VkExternalCache();
+    return *cache;
+}
+
+int pick_import_mem_type(const VkPhysicalDeviceMemoryProperties& mp, std::uint32_t bits) {
+    for (std::uint32_t i = 0; i < mp.memoryTypeCount; ++i) {
+        if ((bits & (1u << i)) &&
+            (mp.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+            return static_cast<int>(i);
+        }
+    }
+    for (std::uint32_t i = 0; i < mp.memoryTypeCount; ++i) {
+        if (bits & (1u << i)) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+bool vk_ext_can_import(int device_index, const std::uint8_t device_uuid[16]) {
+    const Instance& inst = Instance::get();
+    if (!device_uuid || device_index < 0 || device_index >= inst.count()) return false;
+    const PhysInfo& pi = inst.phys(device_index);
+    return pi.external_memory && std::memcmp(pi.device_uuid, device_uuid, 16) == 0;
+}
+
+bool get_or_import_vk_buffer(int device_index, const brotensor::interop::ExternalBufferHandle& ext,
+                             VkBuffer& out_buf, std::string* err) {
+    if (ext.id == 0 || ext.size_bytes == 0 || !vk_ext_can_import(device_index, ext.device_uuid)) {
+        return false;
+    }
+    VkExternalCache& cache = vk_external_cache();
+    {
+        std::lock_guard<std::mutex> lk(cache.mu);
+        auto it = cache.by_id.find(ext.id);
+        if (it != cache.by_id.end()) {
+            if (it->second.device_index == device_index && it->second.size_bytes == ext.size_bytes) {
+                out_buf = it->second.buffer;
+                return true;
+            }
+            return false;
+        }
+    }
+
+#if defined(__APPLE__)
+    (void)err;
+    return false;
+#else
+    try {
+        DeviceCtx& ctx = device(device_index);
+        if (!ctx.info().external_memory) return false;
+
+        VkExternalMemoryBufferCreateInfo extInfo{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
+#if defined(_WIN32)
+        if (!ext.win32_handle) return false;
+        extInfo.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+#else
+        if (ext.fd < 0) return false;
+        extInfo.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+#endif
+        VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bci.pNext = &extInfo;
+        bci.size = static_cast<VkDeviceSize>(ext.size_bytes);
+        bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+
+        VkBuffer buf = VK_NULL_HANDLE;
+        if (ctx.fn().vkCreateBuffer(ctx.device(), &bci, nullptr, &buf) != VK_SUCCESS) return false;
+
+        VkMemoryRequirements req{};
+        ctx.fn().vkGetBufferMemoryRequirements(ctx.device(), buf, &req);
+        const int memType = pick_import_mem_type(ctx.info().mem, req.memoryTypeBits);
+        if (memType < 0 || req.size > static_cast<VkDeviceSize>(ext.size_bytes)) {
+            ctx.fn().vkDestroyBuffer(ctx.device(), buf, nullptr);
+            return false;
+        }
+
+        VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        mai.allocationSize = static_cast<VkDeviceSize>(ext.size_bytes);
+        mai.memoryTypeIndex = static_cast<std::uint32_t>(memType);
+
+#if defined(_WIN32)
+        VkImportMemoryWin32HandleInfoKHR impInfo{VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR};
+        impInfo.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+        impInfo.handle = ext.win32_handle;
+        mai.pNext = &impInfo;
+#else
+        const int dupFd = ::dup(ext.fd);
+        if (dupFd < 0) {
+            ctx.fn().vkDestroyBuffer(ctx.device(), buf, nullptr);
+            return false;
+        }
+        VkImportMemoryFdInfoKHR impInfo{VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR};
+        impInfo.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+        impInfo.fd = dupFd;
+        mai.pNext = &impInfo;
+#endif
+        VkDeviceMemory mem = VK_NULL_HANDLE;
+        const VkResult ar = ctx.fn().vkAllocateMemory(ctx.device(), &mai, nullptr, &mem);
+        if (ar != VK_SUCCESS) {
+#if !defined(_WIN32)
+            ::close(dupFd);
+#endif
+            ctx.fn().vkDestroyBuffer(ctx.device(), buf, nullptr);
+            return false;
+        }
+        if (ctx.fn().vkBindBufferMemory(ctx.device(), buf, mem, 0) != VK_SUCCESS) {
+            ctx.fn().vkFreeMemory(ctx.device(), mem, nullptr);
+            ctx.fn().vkDestroyBuffer(ctx.device(), buf, nullptr);
+            return false;
+        }
+
+        std::lock_guard<std::mutex> lk(cache.mu);
+        auto [it, inserted] = cache.by_id.emplace(
+            ext.id, ImportedVkBuffer{device_index, ext.size_bytes, buf, mem});
+        if (!inserted) {
+            ctx.fn().vkDestroyBuffer(ctx.device(), buf, nullptr);
+            ctx.fn().vkFreeMemory(ctx.device(), mem, nullptr);
+        }
+        out_buf = it->second.buffer;
+        return true;
+    } catch (const std::exception& ex) {
+        if (err) *err = ex.what();
+        return false;
+    }
+#endif
+}
+
+bool vk_ext_copy_to_tensor(int device_index, const brotensor::interop::ExternalBufferHandle& ext,
+                           std::size_t src_offset, Tensor& dst, std::size_t nbytes, std::string* err) {
+    VkBuffer extBuf = VK_NULL_HANDLE;
+    if (!get_or_import_vk_buffer(device_index, ext, extBuf, err)) return false;
+    try {
+        DeviceCtx& ctx = device(device_index);
+        const Span dstSpan = ctx.allocator().resolve(addr(dst.data), nbytes);
+        ctx.stream().copy(extBuf, static_cast<VkDeviceSize>(src_offset), dstSpan.buf, dstSpan.offset,
+                          static_cast<VkDeviceSize>(nbytes));
+        ctx.stream().sync();
+        return true;
+    } catch (const std::exception& ex) {
+        if (err) *err = ex.what();
+        return false;
+    }
+}
+
+bool vk_ext_copy_from_tensor(int device_index, const Tensor& src,
+                             const brotensor::interop::ExternalBufferHandle& ext,
+                             std::size_t dst_offset, std::size_t nbytes, std::string* err) {
+    VkBuffer extBuf = VK_NULL_HANDLE;
+    if (!get_or_import_vk_buffer(device_index, ext, extBuf, err)) return false;
+    try {
+        DeviceCtx& ctx = device(device_index);
+        const Span srcSpan = ctx.allocator().resolve(addr(src.data), nbytes);
+        ctx.stream().copy(srcSpan.buf, srcSpan.offset, extBuf, static_cast<VkDeviceSize>(dst_offset),
+                          static_cast<VkDeviceSize>(nbytes));
+        ctx.stream().sync();
+        return true;
+    } catch (const std::exception& ex) {
+        if (err) *err = ex.what();
+        return false;
+    }
+}
+
+void vk_ext_release(std::uint64_t id) {
+    ImportedVkBuffer rec{};
+    {
+        VkExternalCache& cache = vk_external_cache();
+        std::lock_guard<std::mutex> lk(cache.mu);
+        auto it = cache.by_id.find(id);
+        if (it == cache.by_id.end()) return;
+        rec = it->second;
+        cache.by_id.erase(it);
+    }
+    DeviceCtx* ctx = device_if_created(rec.device_index);
+    if (!ctx) return;
+    ctx->stream().sync();
+    if (rec.buffer) ctx->fn().vkDestroyBuffer(ctx->device(), rec.buffer, nullptr);
+    if (rec.memory) ctx->fn().vkFreeMemory(ctx->device(), rec.memory, nullptr);
+}
+
 struct VulkanInteropRegistrar {
     VulkanInteropRegistrar() {
         brotensor::interop::detail::register_vulkan_interop_hooks(vk_interop_available, vk_interop_dispatch);
         brotensor::interop::detail::register_vulkan_float64_hook(vk_interop_float64);
+        brotensor::interop::detail::register_vulkan_external_hooks(
+            vk_interop_uma_ptr, vk_ext_can_import, vk_ext_copy_to_tensor, vk_ext_copy_from_tensor, vk_ext_release);
     }
 } g_vulkan_interop_registrar;
 
