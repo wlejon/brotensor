@@ -5,7 +5,7 @@
 //
 // DTYPE DECISIONS
 //   The CUDA resblock runs FP16 internally (GroupNorm/SiLU/conv2d all FP16,
-//   FP32 accumulators). The CPU backend is FP32-only (per CLAUDE.md). Both
+//   FP32 accumulators). The CPU backend is FP32-only (per AGENTS.md). Both
 //   CPU impls run the FP32 scalar math; the parity test quantises inputs
 //   through FP16 so both backends start identical and compares with a loose
 //   FP16-scale tolerance (the test_resblock.cpp smoke-test envelope:

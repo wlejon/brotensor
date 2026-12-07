@@ -1,7 +1,7 @@
 // ─── CPU self-attention with additive pre-softmax bias ─────────────────────
 //
 // FP32 scalar host implementation. Ports src/cuda/self_attention_bias.cu —
-// FP32 path only (the CPU backend is FP32-only per CLAUDE.md).
+// FP32 path only (the CPU backend is FP32-only per AGENTS.md).
 //
 // Multi-head self-attention with an optional per-head (L, L) additive bias:
 //   S[h,q,k] = scale * (Q_h[q] . K_h[k]) + attn_bias[h*L+q, k]

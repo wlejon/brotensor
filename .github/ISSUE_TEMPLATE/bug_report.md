@@ -20,5 +20,5 @@ it):
 **Environment:**
 - OS:
 - Backend (CPU / CUDA / Metal / Vulkan) and GPU + driver version:
-- Compiler / toolchain (MSVC / GCC / Clang, nvcc version for CUDA):
+- Compiler / toolchain (MSVC / GCC / Clang):
 - brotensor commit:

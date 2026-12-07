@@ -6,10 +6,17 @@ The portable public surface lives in six headers:
 |---|---|
 | `<brotensor/tensor.h>` | `Tensor`, `Dtype`, `Device`, factories, migration, host accessors, dtype + bit-conversion helpers |
 | `<brotensor/runtime.h>` | `init()` / `shutdown()`, device policy, `compute_dtype()`, device memory, `sync` |
-| `<brotensor/ops.h>` | The device-neutral op surface — an umbrella over the per-category headers in `<brotensor/ops/>` (see [op-coverage.md](op-coverage.md)) |
+| `<brotensor/ops.h>` | The device-neutral op surface — an umbrella over the per-category headers in `<brotensor/ops/>` (incl. `ops/fused.h`; see [op-coverage.md](op-coverage.md)) |
 | `<brotensor/kernel_interop.h>` | Zero-copy tensor buffer views (`TensorBufferView`), byte H2D/D2H helpers, `device_has_float64()`, and stream-ordered kernel dispatch (`dispatch_spirv`, `dispatch_ptx`, `dispatch_msl`) |
 | `<brotensor/safetensors.h>` | safetensors reader + writer |
 | `<brotensor/gguf.h>` | GGUF reader |
+| `<brotensor/json.h>` | lightweight JSON parser used by loaders and siblings |
+| `<brotensor/profile.h>` | GPU timeline / per-op profiler (`profile_begin` / `profile_end`) |
+| `<brotensor/trace.h>` / `trace_*.h` | Trace JIT recording, graph IR, and fused execution (`begin_trace` / `end_trace`) |
+| `<brotensor/kernel_cache.h>` | Persistent on-disk SPIR-V / PTX compiled kernel cache (`KernelDiskCache`) |
+| `<brotensor/multi_gpu.h>` | Multi-GPU device partitioning and collective helpers |
+| `<brotensor/backward_verify.h>` | Numerical gradient / backward verification helpers |
+| `<brotensor/api.h>` | `brotensor_api` Bronze JS bindings registration entry point |
 
 Three further headers expose backend-specific extensions:
 
@@ -28,7 +35,7 @@ A row-major `(rows, cols)` buffer with runtime `Dtype` + `Device` tags. Copyable
 ```cpp
 enum class DeviceType { CPU, CUDA, Metal, VULKAN };
 struct Device { DeviceType type; int index; };   // Device::cuda(i), ::metal(i), ::vulkan(i), ...
-enum class Dtype  { FP32, FP16, INT8, INT32, BF16, F64,
+enum class Dtype  { FP32, FP16, INT8, INT32, BF16, F64, FP8_E4M3,
                     Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q8_1,        // GGUF legacy blocks
                     Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, Q8_K };       // GGUF K-quant superblocks
 ```

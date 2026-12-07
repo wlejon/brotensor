@@ -15,10 +15,10 @@ Backend code treats `data` as whatever its runtime needs: the CUDA backend reads
 
 ## Dtypes
 
-`Dtype` is `FP32 / FP16 / BF16 / INT8 / INT32 / F64` plus the opaque GGUF block-quant carriers (`Q4_0 … Q8_K`).
+`Dtype` is `FP32 / FP16 / BF16 / FP8_E4M3 / INT8 / INT32 / F64` plus the opaque GGUF block-quant carriers (`Q4_0 … Q8_K`).
 
 - **FP32 / FP16 / BF16** are the arithmetic dtypes ops dispatch on. BF16 is GPU-only; FP16/BF16 are stored as `uint16_t` bit patterns on the host.
-- **INT8 / INT32 / F64** are pure storage carriers: INT8 backs weight-only quantized matmul/conv (W8A16) and byte masks, INT32 carries device-resident index/offset buffers (e.g. `cu_seqlens`, pool indices), F64 is a reserved 8-byte carrier. No general arithmetic op dispatches on them.
+- **FP8_E4M3 / INT8 / INT32 / F64** are storage carriers: `FP8_E4M3` and `INT8` back weight-only quantized matmul/conv (W8A16 / row-quantized) and byte masks, `INT32` carries device-resident index/offset buffers (e.g. `cu_seqlens`, pool indices), and `F64` carries double-precision buffers (e.g. FP64 direct DFT). No general arithmetic op dispatches on them.
 - **GGUF quant dtypes** (`Q4_0…Q8_K`) are non-element-addressable block carriers — 32-element legacy blocks or 256-element K-quant superblocks — consumed only by the GGUF dequant / fused-matmul ops.
 
 Element/block sizing goes through `dtype_size_bytes` / `dtype_block_size` / `dtype_block_bytes` / `dtype_storage_bytes` / `dtype_is_quant`. Quant dtypes return 0 from `dtype_size_bytes` — use `dtype_storage_bytes` for buffer sizes.
@@ -52,7 +52,7 @@ The vtable slot signature *is* the public signature: same argument order, same s
 - **CPU** — scalar FP32, always compiled. It implements essentially the entire FP32 surface, forward *and* backward — including the diffusion samplers, flash attention, the audio family, and the vision primitives. It is the simple, correct, autovectorize-friendly reference that the parity tests measure the GPU backends against. By design it leaves the FP16 / BF16 / INT8-W8A16 / GGUF-quant slots null.
 - **CUDA** (`BROTENSOR_WITH_CUDA=ON`) — mirrors the FP32 surface and adds FP16/BF16/INT8-W8A16/GGUF-quant paths via single-source Brass MIR kernels (`src/kernels/`, `cu_mir_cache` -> `PtxTarget`) alongside native TensorCore WMMA/MMA GEMM & FlashAttention fast paths.
 - **Metal** (`BROTENSOR_WITH_METAL=ON`) — same role as CUDA on Apple GPUs, via `src/kernels/` Brass MIR (`mtl_mir_cache` -> `MslTarget`) alongside native `simdgroup_matrix` GEMM, quantized prefill GEMM, and dense FlashAttention fast paths. Every Metal vtable slot is populated, leaving only `filtered_lrelu` to fall back when outside its fused Metal config. See [op-coverage.md](op-coverage.md#backend-coverage).
-- **Vulkan** (`BROTENSOR_WITH_VULKAN=ON`) — runs 100% of production GPU kernels from single-source Brass MIR (`src/kernels/`, `vk_mir_cache` -> `SpirvTarget`, `0` production GLSL shaders, with persistent SPIR-V disk caching via `KernelDiskCache`), including `VK_KHR_cooperative_matrix` GEMM, implicit-GEMM Conv2D, FlashAttention forward/backward, and FP64 DFT. It fills 270 of 274 op-table slots (the 4 null slots are host-only or composite by design) and is the default device when no CUDA or Metal backend is present. See [vulkan.md](vulkan.md).
+- **Vulkan** (`BROTENSOR_WITH_VULKAN=ON`) — runs 100% of production GPU kernels from single-source Brass MIR (`src/kernels/`, `vk_mir_cache` -> `SpirvTarget`, `0` production GLSL shaders, with persistent SPIR-V disk caching via `KernelDiskCache`), including `VK_KHR_cooperative_matrix` GEMM, implicit-GEMM Conv2D, FlashAttention forward/backward, and FP64 DFT. It fills 274 of 278 op-table slots (the 4 null slots are host-only or composite by design) and is the default device when no CUDA or Metal backend is present. See [vulkan.md](vulkan.md).
 
 Downstream libraries and apps can also compile and launch their own Brass MIR (or raw SPIR-V / PTX / MSL) kernels in pure C++20 via `<brotensor/kernel_interop.h>` without enabling CUDA, Objective-C++, or `glslc`.
 
@@ -88,10 +88,11 @@ Static libraries plus one interface target:
 | `brotensor_metal` | Metal backend (`BROTENSOR_WITH_METAL=ON`) |
 | `brotensor_vulkan` | Vulkan backend (`BROTENSOR_WITH_VULKAN=ON`) |
 | `brotensor::brotensor` | The INTERFACE target consumers link |
+| `brotensor_api` | Bronze JS bindings (`BROTENSOR_ENABLE_API=ON`, `include/brotensor/api.h`) |
 
 The interface target **whole-archives** the backend libraries so their self-registration translation units survive the link — don't link the backend libs directly.
 
-`BROTENSOR_WITH_CUDA`, `_METAL` and `_VULKAN` are options (all default OFF); CUDA / Metal stay exclusive in practice because the nvcc and Apple toolchains don't coexist on one host, and Vulkan sits beside any of them. Per-backend preprocessor defines: `BROTENSOR_HAS_CUDA` / `BROTENSOR_HAS_METAL` / `BROTENSOR_HAS_VULKAN`, with `BROTENSOR_HAS_GPU` as the umbrella. Most code never needs them — the unified `Tensor` and op surface compile identically regardless of backend; reach for the defines only to gate a path that genuinely needs a GPU present, and prefer `BROTENSOR_HAS_GPU` unless you need backend identity.
+`BROTENSOR_WITH_CUDA`, `_METAL` and `_VULKAN` are options (all default OFF); CUDA uses a pure-C++ driver loader + Brass PTX (no `nvcc` required) and can sit beside Vulkan, while Metal is macOS-only. Per-backend preprocessor defines: `BROTENSOR_HAS_CUDA` / `BROTENSOR_HAS_METAL` / `BROTENSOR_HAS_VULKAN`, with `BROTENSOR_HAS_GPU` as the umbrella. Most code never needs them — the unified `Tensor` and op surface compile identically regardless of backend; reach for the defines only to gate a path that genuinely needs a GPU present, and prefer `BROTENSOR_HAS_GPU` unless you need backend identity.
 
 `BROTENSOR_TESTS` (default ON when built standalone) enables the test suite.
 
@@ -102,7 +103,7 @@ The interface target **whole-archives** the backend libraries so their self-regi
 1. Declare it in the matching `include/brotensor/ops/<category>.h` (the umbrella `ops.h` re-includes every category header — don't add declarations to `ops.h` directly).
 2. Add one row to `BROTENSOR_FOR_EACH_OP` in `include/brotensor/detail/op_table.h`.
 3. Implement CPU in `src/cpu/`, and implement GPU paths as single-source Brass MIR builders under `src/kernels/mir_*.{h,cpp}` wired into `vk_mir_cache`, `cu_mir_cache`, and `mtl_mir_cache` (keeping native backend code only when hardware-specific intrinsics require it). Match the shape contract across all backends; a backend that genuinely can't support the op registers a null slot.
-4. Register the slot in each backend's registration file (`src/cpu/register.cpp`, `src/cuda/register.cu`, `src/metal/register.mm`, `src/vulkan/register.cpp`).
+4. Register the slot in each backend's registration file (`src/cpu/register.cpp`, `src/cuda/register.cpp`, `src/metal/register.mm`, `src/vulkan/register.cpp`).
 5. List any new source file under that backend's target in `CMakeLists.txt`, and add a test (parity test if the op exists on CPU and GPU).
 
 FP32 ops should land on CPU too — it's the parity reference. FP16/BF16/INT8/GGUF-quant variants are GPU-only by design.

@@ -125,6 +125,9 @@ void test_end_to_end_4gate_integration() {
     auto ev = evaluate_hotloop_candidate(*base, *cand, sp.abi, &bt, cegis, cfg);
     std::printf("  [utf8_ascii_prefix_scan] proven=%d speedup=%.3fx (N64=%.3fx N4096=%.3fx)\n",
                 ev.fully_proven ? 1 : 0, ev.geomean_speedup, ev.speedup_n64, ev.speedup_n4096);
+    if (!ev.fully_proven) {
+        std::fprintf(stderr, "  [utf8_ascii_prefix_scan] diagnostic: %s\n", ev.diagnostic.c_str());
+    }
     CHECK_TRUE(ev.fully_proven);
     CHECK_TRUE(ev.geomean_speedup > 1.2);
 }

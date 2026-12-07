@@ -1,5 +1,5 @@
 // The CUDA trace JIT's row-norm PTX, checked as text: LayerNorm's variance
-// must be the two-pass sum of squared deviations from the mean (CLAUDE.md's
+// must be the two-pass sum of squared deviations from the mean (AGENTS.md's
 // numerical rule), never E[x^2] - E[x]^2. The emitter is plain C++ writing
 // PTX, so this runs everywhere; whether ptxas accepts the result and the
 // device agrees needs a CUDA build on an NVIDIA GPU (test_cuda_jit.cpp).

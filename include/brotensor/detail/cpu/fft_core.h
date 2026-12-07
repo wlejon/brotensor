@@ -72,7 +72,7 @@ inline std::vector<Cd> make_twiddles(int N, int sign) {
 // call. Cache the tables keyed on (N, sign) instead of rebuilding them.
 //
 // The cache is `thread_local` rather than behind a mutex: this codebase's
-// convention (see CLAUDE.md — "no mutexes") is single-owner/thread-local
+// convention (see AGENTS.md — "no mutexes") is single-owner/thread-local
 // state, and the CPU backend already uses exactly this
 // `thread_local static` reusable-scratch pattern elsewhere (mirrored from
 // src/cuda/resblock.cu and src/metal/resblock.mm, which cache per-thread

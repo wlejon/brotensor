@@ -32,14 +32,15 @@ All ops are device-neutral and declared in the per-category headers under `<brot
 | `codec.h` | VQ encode (RVQ codeword search) + FSQ quantize (NanoCodec), straight-through bwd |
 | `quant.h` | W8A16 host quantizer + matmul, GGUF Q4_K / Q6_K / Q8_0 dequant + fused GEMV + batched matmul |
 | `image.h` | per-channel image normalize, uint8 HWC → FP32 NCHW |
+| `fused.h` | fused multi-op kernels (e.g. fused residual/norm/MLP and epilogue compositions) |
 
 ## Backend coverage
 
 The **CPU backend** implements essentially the entire FP32 surface — forward *and* backward, including the diffusion samplers, flash attention, the audio family, the vision primitives, LSTM, and the StyleGAN family — as the simple, correct, autovectorize-friendly reference. CPU is **FP32-only by design**: it leaves the FP16 / BF16 / INT8-W8A16 / GGUF-quant vtable slots null, and the dispatcher throws `"brotensor: <op>: not implemented on CPU"` if you call one.
 
-The **CUDA and Metal backends** add the FP16 (and BF16) precision paths, batched-inference variants, the W8A16 and GGUF block-quant kernels, and a handful of GPU-only fused kernels. The [audio op family](#audio-op-family) is FP32 on **all three** backends with per-family CPU↔GPU parity tests.
+The **CUDA and Metal backends** add the FP16 (and BF16 / FP8_E4M3) precision paths, batched-inference variants, the W8A16 and GGUF block-quant kernels, and a handful of GPU-only fused kernels. The [audio op family](#audio-op-family) is FP32 on **all four** backends with per-family CPU↔GPU parity tests.
 
-**Vulkan** (the AMD GPU path) fills 270 of 274 slots (the 4 null slots are host-only or composite by design; every inference and training op runs via single-source Brass MIR — see [vulkan.md](vulkan.md)).
+**Vulkan** (the AMD GPU path) fills 274 of 278 slots (the 4 null slots are host-only or composite by design; every inference and training op runs via single-source Brass MIR — see [vulkan.md](vulkan.md)).
 
 **Metal is at near-total parity with CUDA.** Every Metal vtable slot is registered. CUDA leaves one null — `filtered_lrelu_backward`, where CUDA takes the composite; Metal has a fused backward (FP32, no dB) as well as the fused forward. Everything else in the table below is registered on both GPU backends.
 
@@ -80,13 +81,13 @@ FP32 fwd/bwd columns below mirror the CPU surface; the FP16 column is the GPU-on
 | self_attention | ✓ | ✓ | ✓ | FP32 = training (caches exposed via `_train`); FP16 = flash inference |
 | cross_attention | ✓ | ✓ | ✓ | FP32 = training (caches exposed via `_train`, rectangular Wk/Wv); FP16 = flash inference |
 | flash_attention | — | ✓ | ✓ | tiled online-softmax, Lk-unbounded, optional causal; FP16 backward via recompute returns dQ/dK/dV (no fwd-time caches). Bare-core bwd enables LoRA training when projections live outside the attention call. |
-| flash_attention_gqa | ✓ | — | ✓ | grouped-query self-attention over pre-projected Q/K/V, **causal or bidirectional**. Q carries `num_q_heads`, K/V carry `num_kv_heads` (must divide; equal == plain MHA). `causal=false` is full bidirectional attention over all Lk keys — the encoder prefill a bidirectional-ified decoder needs (LLM2Vec); `causal=true` reproduces `flash_attention_forward`'s mask with GQA. Tiled online softmax, FP32/FP16/BF16, FP32 accumulation; optional length-Lk key mask. Forward-only, all three backends |
+| flash_attention_gqa | ✓ | — | ✓ | grouped-query self-attention over pre-projected Q/K/V, **causal or bidirectional**. Q carries `num_q_heads`, K/V carry `num_kv_heads` (must divide; equal == plain MHA). `causal=false` is full bidirectional attention over all Lk keys — the encoder prefill a bidirectional-ified decoder needs (LLM2Vec); `causal=true` reproduces `flash_attention_forward`'s mask with GQA. Tiled online softmax, FP32/FP16/BF16, FP32 accumulation; optional length-Lk key mask. Forward-only, all four backends |
 | flash_attention_qkvo | — | — | ✓ (fwd) / ✓ (bwd) | fused Q/K/V/O projections + biases; rectangular Wk/Wv for cross-attn; optional causal; verified at SD1.5 U-Net head_dims (40/80/160) and CLIP head_dim 64. FP16 backward via recompute (no fwd-time caches); registered on CUDA **and** Metal (and the FP32 path on CPU). **W8A16 variant** (`flash_attention_qkvo_int8w_fp16`) routes all four projections through `linear_forward_batched_int8w_fp16`; attention core stays FP16 |
 | flash_attention_varlen | — | ✓ (bwd) | ✓ | packed variable-length MHA (Qwen-VL window attn); per-sequence boundaries from `cu_seqlens` INT32 prefix-sum buffers; optional per-sequence causal; recompute-based backward returns dQ/dK/dV |
 | flash_attention_windowed | ✓ | — | — | sliding-window causal self-attention (streaming codecs / decode); window ≤ 0 is unbounded causal; FP32 (CPU + GPU) |
 | flash_attention_project_kv | — | — | ✓ | pre-project ctx → K/V for cached cross-attention (SD timesteps reuse). W8A16 variant available |
 | flash_attention_q_with_kv_cached | — | — | ✓ | forward against pre-projected K/V; bitwise-equivalent to `flash_attention_qkvo`'s cached path. W8A16 variant available |
-| flash_attention_decode | — | — | ✓ | causal-aware decode against a partially-filled K/V cache; supports `L_q ≥ 1` (token-by-token or chunked). Masked variant `flash_attention_decode_masked` (per-key FP32 validity mask, `L_q == 1`) on all three backends |
+| flash_attention_decode | — | — | ✓ | causal-aware decode against a partially-filled K/V cache; supports `L_q ≥ 1` (token-by-token or chunked). Masked variant `flash_attention_decode_masked` (per-key FP32 validity mask, `L_q == 1`) on all four backends |
 | kv_cache_append | — | — | ✓ | append `L_new` projected K/V rows into a pre-allocated `L_max` cache at `cur_len` |
 | rope | ✓ | ✓ | ✓ | rotary position embedding; pair-wise rotation per head_dim chunk, `seq_offset` for KV-cache decode |
 | resblock | — | ✓ (bwd) | ✓ | fused diffusion ResBlock (GN→SiLU→conv ×2 + skip); FP16 backward via composition of public ops (recomputes h1/h2/h3; no fwd-time caches) |
@@ -97,7 +98,7 @@ FP32 fwd/bwd columns below mirror the CPU surface; the FP16 column is the GPU-on
 | upfirdn2d | ✓ | ✓ | ✓ | upsample → pad/crop → 2D FIR → downsample (StyleGAN3, incl. non-separable config-R radial filters); backward is upfirdn2d with up/down swapped; GPU FP32/FP16/BF16, FP32 filter math |
 | bias_act | ✓ | ✓ | ✓ | fused per-channel bias + activation (linear/lrelu) + gain + clamp; GPU FP32/FP16/BF16 (FP32 math, FP32-scratch dB) |
 | filtered_lrelu | ✓ | ✓ | ✓ | alias-free nonlinearity (bias → upsample → lrelu → downsample). Forward: fused CUDA / Metal kernel where the config is covered and no up_buf/act_buf cache is requested, otherwise the device-agnostic composite over bias_act/upfirdn2d (always the path on CPU). Backward: fused on Metal (FP32, dB not requested; recomputes the pre-activation, so it needs no cache), the composite elsewhere |
-| lstm | ✓ | ✓ | — | single-layer training LSTM + full BPTT (PyTorch `nn.LSTM` weight layout, gate order i\|f\|g\|o); FP32 on all three backends |
+| lstm | ✓ | ✓ | — | single-layer training LSTM + full BPTT (PyTorch `nn.LSTM` weight layout, gate order i\|f\|g\|o); FP32 on all four backends |
 | upsample_nearest_2x | ✓ | ✓ | ✓ | backward dtype-dispatched (FP32+FP16) |
 | upsample_bilinear_2x | ✓ | ✓ | ✓ | align_corners=False; backward dtype-dispatched (FP32+FP16; FP16 uses FP32 scratch + fold) |
 | downsample_avg_2x | ✓ | ✓ | ✓ | stride 2, kernel 2; backward dtype-dispatched (FP32+FP16) |
@@ -114,7 +115,7 @@ FP32 fwd/bwd columns below mirror the CPU surface; the FP16 column is the GPU-on
 | euler_step | — | n/a | ✓ | fused Euler-discrete step (ε-prediction, σ convention; matches diffusers `EulerDiscreteScheduler`) |
 | dpmpp_2m_step | — | n/a | ✓ | fused DPM-Solver++ 2M multistep update; caller supplies linear-combo coefficients and x0 cache. First step falls back to `euler_step` |
 | timestep_embedding | ✓ | n/a | — | sinusoidal embedding (FP32) for diffusion timesteps and SDXL added-cond micro-conditioning; diffusers default (flip_sin_to_cos=True) |
-| copy_d2d | ✓ | n/a | ✓ | flat-buffer device-to-device chunk copy. Strided variant `copy_d2d_strided` (pitched 2D copy, e.g. NCHW W-axis pad/unpad) on all three backends |
+| copy_d2d | ✓ | n/a | ✓ | flat-buffer device-to-device chunk copy. Strided variant `copy_d2d_strided` (pitched 2D copy, e.g. NCHW W-axis pad/unpad) on all four backends |
 | build_causal_mask_row | n/a | n/a | ✓ | length-L FP32 mask, CLIP text |
 | sgd / adam | ✓ | n/a | — | optimizer steps |
 | mse / softmax-xent / bce | ✓ | ✓ | — | per-sample + batched (BCE-with-logits fused-batched added) |

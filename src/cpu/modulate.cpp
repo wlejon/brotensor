@@ -2,7 +2,7 @@
 //
 // FP32 scalar host implementations of the DiT / SD3 / Flux broadcast-affine
 // primitives. Ports src/cuda/modulate.cu — FP32 path only (the CPU backend is
-// FP32-only per CLAUDE.md).
+// FP32-only per AGENTS.md).
 //
 // ── modulate ──      Y[l, d] = X[l, d] * (1 + scale[d]) + shift[d]
 // ── broadcast_mul ── Y[l, d] = X[l, d] * v[d]

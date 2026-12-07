@@ -15,7 +15,7 @@ Static formal verification (`brotensor_test_backward_index_proofs` and `brotenso
 
 ## Op Coverage
 
-Vulkan populates **270 of 274** vtable slots in `OpsVTable`. The **4 null slots** are intentionally omitted by design and never fail a public call:
+Vulkan populates **274 of 278** vtable slots in `OpsVTable`. The **4 null slots** are intentionally omitted by design and never fail a public call:
 
 | Slot | Why null on Vulkan |
 |---|---|
@@ -30,7 +30,7 @@ All inference, training (including dense/MHA/cross/flash attention backward, Gro
 
 On hardware exposing `VK_KHR_cooperative_matrix` (`16×16×16` FP16 → FP32 at pinned subgroup size 32, `PhysInfo::coopmat_f16`), four Brass MIR cooperative-matrix engines handle compute-heavy workloads (backed by `coop_*` intrinsics in `src/kernels/mir_coop_common.{h,cpp}`):
 
-- **GEMM (`mir_gemm_cm.cpp`, `MirKind::GemmCm`)**: double-buffered shared tiles (`128×128`, `64×64`, `64×128`, `128×64`), FP16/BF16/INT8/FP8/GGUF (`Q8_0`/`Q4_K`/`Q6_K`) `B`-tile decode, per-row power-of-two scaling for wide BF16/FP32 `A` operands ([vulkan-bf16.md](vulkan-bf16.md)), and fused bias + activations + `ACCUM` epilogues.
+- **GEMM (`mir_gemm_cm.cpp`, `MirKind::GemmCm`)**: double-buffered shared tiles (`128×128`, `64×64`, `64×128`, `128×64`), FP16/BF16/INT8/FP8/GGUF (`Q8_0`/`Q4_K`/`Q6_K`) `B`-tile decode, per-row power-of-two `SCALE_A` staging for wide BF16/FP32 `A` operands (see [Range-Safe BF16/FP32 Cooperative-Matrix Staging](#range-safe-bf16fp32-cooperative-matrix-staging)), and fused bias + activations + `ACCUM` epilogues.
 - **Convolution (`mir_conv_cm.cpp`, `MirKind::ConvCm`)**: `128×128` implicit-GEMM 2D convolution (`FP16`/`BF16`, grouped/strided/dilated, fused bias + activation). Small/depthwise/3D/transpose convolutions route through `mir_conv_simt` or `mir_conv_direct`.
 - **FlashAttention Forward (`mir_fa_cm.cpp`, `MirKind::FaCm`)**: `64×64` tiled attention (`FP16`/`BF16`, causal/varlen/windowed/GQA/softcap/mask/split-K); FP32, wide heads, and decode route through `mir_fa_rows`.
 - **FlashAttention Backward (`mir_fa_bwd_cm.cpp`, `MirKind::FaBwdCm`)**: deterministic 3-pass recompute backward (`PASS 0` logsumexp/D statistics, `PASS 1` `dK`/`dV`, `PASS 2` `dQ`) with uniform shared control broadcast and in-register online scaling (`hd <= 128`); FP32 and `hd > 128` route through `mir_fa_bwd`.
@@ -54,7 +54,11 @@ On hardware exposing `VK_KHR_cooperative_matrix` (`16×16×16` FP16 → FP32 at 
 
 - **FP32**: native.
 - **FP16**: native 16-bit storage, FP32 accumulation and RNE store.
-- **BF16**: stored as `uint16` bits and converted in registers (`RNE`, quiet NaN preservation); matrix-core GEMMs stage BF16 `A` operands with exact power-of-two per-row scaling into FP16 fragments ([vulkan-bf16.md](vulkan-bf16.md)), while `compute_dtype()` converts BF16 model weights to FP16 on upload.
+- **BF16**: stored as `uint16` bits and converted in registers (`RNE`, quiet NaN preservation); matrix-core GEMMs stage BF16 `A` operands with exact power-of-two per-row scaling (`SCALE_A`) into FP16 fragments, while `compute_dtype()` converts BF16 model weights to FP16 on upload.
+
+### Range-Safe BF16/FP32 Cooperative-Matrix Staging (`SCALE_A`)
+
+Because `VK_KHR_cooperative_matrix` exposes 16×16×16 FP16→FP32 fragments by default (without requiring experimental `VK_KHR_shader_bfloat16`), staging wide BF16 activations (beyond FP16's ±65504) directly to FP16 would saturate to `inf`. Before any cooperative-matrix GEMM with a BF16 `A` (or opt-in `GemmArgs::round_a` FP32 `A`, used for attention head-output projections into `Wo`), `build_gemm_rowscale_mir` (`src/kernels/mir_quant_helpers.cpp`) computes one `int32` exponent `e(m) = E - 141` per row of `A` (clamped to `[-100, 100]`, zero for all-zero rows, ignoring `inf`/`NaN`) so `max_k |A(m, k)| * 2^-e` lies in `[2^14, 2^15)`. `mir_gemm_cm.cpp` scales `A` by `2^-e` when staging into shared FP16 tiles and multiplies each row's FP32 accumulator by `2^e` in the epilogue before bias/activation/accumulate. Both scalings are exact powers of two: an 8-bit-significand BF16 value reaches the 11-bit-significand FP16 fragment unrounded across a `2^31` per-row dynamic range, matching native BF16×BF16→FP32 accumulation while preserving `inf`/`NaN` (`B` must lie in FP16 range, and public FP32-activation ops keep SIMT unless `round_a` is opted in; verified by `brotensor_test_vulkan --only=gemm` in `tests/test_vulkan_gemm_range.cpp`).
 - **INT8 / FP8 / INT32 / GGUF (`Q8_0`, `Q4_K`, `Q6_K`)**: storage carriers decoded in registers/shared memory by quantized kernels (`mir_gemv_q`, `mir_gemm_cm`, `mir_quant_helpers`).
 - **FP64**: used when `PhysInfo::shader_float64` is true (e.g., `mir_dft64` direct DFT and `brovisionml` DSINE geometry via `brotensor::interop::device_has_float64`).
 
@@ -73,7 +77,7 @@ The Vulkan loader (`libvulkan`) is `dlopen`ed at runtime, so Vulkan-enabled bina
 ```text
 include/brotensor/kernel_interop.h  Pure-C++20 dispatch_spirv / TensorBufferView / device_has_float64
 include/brotensor/vulkan.h          flush, Event, VulkanGraph(Capture), stats, device_info
-src/kernels/mir_*.{h,cpp}           71 single-source Brass MIR files (shared across Vulkan/CUDA/Metal)
+src/kernels/mir_*.{h,cpp}           105 single-source Brass MIR files (shared across Vulkan/CUDA/Metal)
 src/vulkan/
   vk_mir_cache.{h,cpp}              SpirvTarget compiler cache + KernelDiskCache integration
   kernel_interop_vk.cpp             dispatch_spirv & shader_float64 interop hooks

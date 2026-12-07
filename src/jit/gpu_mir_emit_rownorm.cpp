@@ -14,7 +14,7 @@
 //
 // LayerNorm's variance is the two-pass sum of squared deviations, never
 // E[x^2] - E[x]^2 (which cancels catastrophically once a row's mean dwarfs
-// its spread — the rule in CLAUDE.md, the recipe of brass's own fused
+// its spread — the rule in AGENTS.md, the recipe of brass's own fused
 // LayerNorm kernels). The extra pass re-reads a row the workgroup just
 // touched, out of cache.
 //

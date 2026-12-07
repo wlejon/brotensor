@@ -2,7 +2,7 @@
 //
 // FP32 scalar host implementation of conv3d_forward. Mirrors src/cpu/conv2d.cpp
 // — direct convolution loop, FP32 accumulator. CPU is FP32-only per the
-// brotensor convention (CLAUDE.md); conv3d_int8w_fp16_forward is GPU-only and
+// brotensor convention (AGENTS.md); conv3d_int8w_fp16_forward is GPU-only and
 // has no CPU registration (its vtable slot stays null and the dispatcher
 // throws "not implemented on CPU").
 //

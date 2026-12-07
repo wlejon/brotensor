@@ -14,7 +14,7 @@
 //
 // DTYPE DECISIONS
 //   Every CUDA op in this family runs FP16 internally (Q/K/V/weights all FP16,
-//   attention core in FP16). The CPU backend is FP32-only (per CLAUDE.md), so
+//   attention core in FP16). The CPU backend is FP32-only (per AGENTS.md), so
 //   all six CPU impls run the straightforward FP32 scalar math that produces
 //   the SAME mathematical result as the GPU's tiled flash kernels — flash
 //   tiling is a memory optimisation, not a different result, so a plain

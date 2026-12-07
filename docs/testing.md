@@ -18,7 +18,7 @@ ctest --test-dir build -C Release
 cmake -S . -B build-cov -DCMAKE_BUILD_TYPE=Debug -DBROTENSOR_COVERAGE=ON -DBROTENSOR_WITH_CUDA=ON
 cmake --build build-cov
 ctest --test-dir build-cov
-gcovr --root . --filter src/ --exclude src/cuda/ --exclude src/metal/ --print-summary
+gcovr --root . --filter src/ --exclude src/cuda/ --exclude src/metal/ --exclude src/vulkan/ --print-summary
 ```
 
 - **Enable a GPU backend when measuring coverage:** most of `src/cpu/` is exercised through the parity suite (every parity test invokes the CPU op as its reference), and that suite does not build without a GPU backend enabled. A CPU-only coverage run omits the majority of tests exercising `src/cpu/`.

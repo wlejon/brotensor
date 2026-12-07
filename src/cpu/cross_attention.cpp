@@ -12,7 +12,7 @@
 //
 // DTYPE DECISIONS
 //   The op_table groups these as "FP16 inference + FP32 train". The CPU
-//   backend is FP32-only (per CLAUDE.md). All four CPU impls run the FP32
+//   backend is FP32-only (per AGENTS.md). All four CPU impls run the FP32
 //   scalar math identical to cross_attention.cu's FP32 train-core kernels.
 //     - cross_attention_forward:  the CUDA op delegates to the FP16 flash
 //       path for FP16 inputs and to the FP32 train-core for FP32 inputs. The
