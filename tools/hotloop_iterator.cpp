@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -129,7 +130,7 @@ int create_root_node(std::vector<SearchNode>& tree,
     root.depth = 0;
     root.legal_mask = brass::superopt::compute_legal_hotloop_actions(*fn, 0);
     auto mir_f = brass::superopt::extract_hotloop_features(*fn);
-    uint32_t legal_cnt = static_cast<uint32_t>(__builtin_popcount(root.legal_mask));
+    uint32_t legal_cnt = static_cast<uint32_t>(std::popcount(root.legal_mask));
     root.state = encode_hotloop_state(mir_f, root.action_counts, 0, max_depth, 1.0f, legal_cnt, false);
     root.prior = net.predict(root.state, root.legal_mask);
     root.evaluated = true;
@@ -362,7 +363,7 @@ int main(int argc, char** argv) {
                                 ? static_cast<float>(child.eval.candidate_code_bytes) /
                                       static_cast<float>(kc.baseline.code_bytes)
                                 : 1.0f;
-                            uint32_t lcnt = static_cast<uint32_t>(__builtin_popcount(child.legal_mask));
+                            uint32_t lcnt = static_cast<uint32_t>(std::popcount(child.legal_mask));
                             child.state = encode_hotloop_state(
                                 cf, child.action_counts, child.depth, cfg.max_depth, ratio, lcnt,
                                 child.empirical_value > node.empirical_value + 0.02f);
