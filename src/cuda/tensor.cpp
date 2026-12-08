@@ -231,7 +231,17 @@ void cuda_memcpy_d2h(void* dst, const void* src, std::size_t n, int dev) {
     dev = resolve_device_index(dev);
     DeviceScopeGuard guard(dev);
     ensure_context(dev);
-    BROTENSOR_CUDA_CHECK(drv::cuMemcpyDtoH(dst, as_devptr(src), n));
+    // Ordered on this thread's current stream and waited for there: a
+    // thread on a SideStream (runtime.h) reads its own results, and does not
+    // wait for other threads' work queued on the legacy stream. On the legacy
+    // stream this is the synchronous copy it always was.
+    auto s = reinterpret_cast<CUstream>(::brotensor::cuda_current_stream(dev));
+    if (!s) {
+        BROTENSOR_CUDA_CHECK(drv::cuMemcpyDtoH(dst, as_devptr(src), n));
+        return;
+    }
+    BROTENSOR_CUDA_CHECK(drv::cuMemcpyDtoHAsync(dst, as_devptr(src), n, s));
+    BROTENSOR_CUDA_CHECK(drv::cuStreamSynchronize(s));
 }
 
 void cuda_memcpy_d2d(void* dst, const void* src, std::size_t n, int dev) {

@@ -159,6 +159,7 @@ add_library(brotensor_core STATIC
     src/safetensors.cpp
     src/gguf.cpp
     src/graph.cpp
+    src/side_stream.cpp
     src/kernel_interop.cpp
     "${_brotensor_kernel_fp_cpp}"
 )
@@ -390,6 +391,7 @@ if(BROTENSOR_WITH_CUDA)
         src/cuda/runtime.cpp
         src/cuda/tensor.cpp
         src/cuda/cuda_graph.cpp
+        src/cuda/side_stream_cuda.cpp
         src/cuda/gemm.cpp
         src/cuda/fp16_matmul.cpp
         src/cuda/cu_mir_cache.cpp

@@ -64,6 +64,8 @@ using FnCuExtMemGetMappedBuffer   = CUresult(BROTENSOR_CUDAAPI*)(CUdeviceptr*, C
 using FnCuDestroyExternalMemory   = CUresult(BROTENSOR_CUDAAPI*)(CUexternalMemory);
 
 using FnCuStreamCreate            = CUresult(BROTENSOR_CUDAAPI*)(CUstream*, unsigned int);
+using FnCuStreamCreateWithPriority = CUresult(BROTENSOR_CUDAAPI*)(CUstream*, unsigned int, int);
+using FnCuCtxGetStreamPriorityRange = CUresult(BROTENSOR_CUDAAPI*)(int*, int*);
 using FnCuStreamDestroy           = CUresult(BROTENSOR_CUDAAPI*)(CUstream);
 using FnCuStreamSynchronize       = CUresult(BROTENSOR_CUDAAPI*)(CUstream);
 using FnCuStreamQuery             = CUresult(BROTENSOR_CUDAAPI*)(CUstream);
@@ -141,6 +143,8 @@ struct Table {
     FnCuDestroyExternalMemory   cuDestroyExternalMemory   = nullptr;
 
     FnCuStreamCreate            cuStreamCreate            = nullptr;
+    FnCuStreamCreateWithPriority cuStreamCreateWithPriority = nullptr;
+    FnCuCtxGetStreamPriorityRange cuCtxGetStreamPriorityRange = nullptr;
     FnCuStreamDestroy           cuStreamDestroy           = nullptr;
     FnCuStreamSynchronize       cuStreamSynchronize       = nullptr;
     FnCuStreamQuery             cuStreamQuery             = nullptr;
@@ -246,6 +250,8 @@ const Table& table() {
         resolve(lib, "cuDestroyExternalMemory", t.cuDestroyExternalMemory);
 
         resolve(lib, "cuStreamCreate", t.cuStreamCreate);
+        resolve(lib, "cuStreamCreateWithPriority", t.cuStreamCreateWithPriority);
+        resolve(lib, "cuCtxGetStreamPriorityRange", t.cuCtxGetStreamPriorityRange);
         resolve(lib, "cuStreamDestroy_v2", t.cuStreamDestroy);
         resolve(lib, "cuStreamSynchronize", t.cuStreamSynchronize);
         resolve(lib, "cuStreamQuery", t.cuStreamQuery);
@@ -420,6 +426,12 @@ CUresult cuDestroyExternalMemory(CUexternalMemory extMem) {
 
 CUresult cuStreamCreate(CUstream* phStream, unsigned int Flags) {
     return call_drv(table().cuStreamCreate, phStream, Flags);
+}
+CUresult cuStreamCreateWithPriority(CUstream* phStream, unsigned int Flags, int priority) {
+    return call_drv(table().cuStreamCreateWithPriority, phStream, Flags, priority);
+}
+CUresult cuCtxGetStreamPriorityRange(int* leastPriority, int* greatestPriority) {
+    return call_drv(table().cuCtxGetStreamPriorityRange, leastPriority, greatestPriority);
 }
 CUresult cuStreamDestroy(CUstream hStream) { return call_drv(table().cuStreamDestroy, hStream); }
 CUresult cuStreamSynchronize(CUstream hStream) { return call_drv(table().cuStreamSynchronize, hStream); }

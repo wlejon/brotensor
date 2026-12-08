@@ -260,6 +260,9 @@ CUresult cuDestroyExternalMemory(CUexternalMemory extMem);
 
 // ─── Streams, events & graphs ──────────────────────────────────────────────
 CUresult cuStreamCreate(CUstream* phStream, unsigned int Flags);
+CUresult cuStreamCreateWithPriority(CUstream* phStream, unsigned int Flags, int priority);
+// Lower numbers are higher priority: least is the default (0), greatest < 0.
+CUresult cuCtxGetStreamPriorityRange(int* leastPriority, int* greatestPriority);
 CUresult cuStreamDestroy(CUstream hStream);
 CUresult cuStreamSynchronize(CUstream hStream);
 CUresult cuStreamQuery(CUstream hStream);

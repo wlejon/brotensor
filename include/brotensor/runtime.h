@@ -103,6 +103,30 @@ void sync_all();
 // backend that cannot ask syncs and answers true; CPU is always idle.
 bool idle(Device d);
 
+// ─── Side streams ──────────────────────────────────────────────────────────
+//
+// While a SideStream lives, the calling thread's GPU work on `d` runs on a
+// stream of its own, at the backend's lowest priority, that neither waits for
+// other threads' work nor holds it up. Without one, every thread's work on a
+// CUDA device shares the legacy default stream and runs strictly in order, so
+// a long background job (stem separation) stalls a real-time one (a music
+// stream) until it ends. Reads to the host wait for this thread's own work
+// only. The destructor waits for the side stream's work and puts the
+// thread's previous stream back. A no-op on backends without streams (CPU,
+// Metal, Vulkan).
+class SideStream {
+    void* state_ = nullptr;
+    DeviceType type_ = DeviceType::CPU;
+public:
+    explicit SideStream(Device d);
+    ~SideStream();
+
+    SideStream(const SideStream&) = delete;
+    SideStream& operator=(const SideStream&) = delete;
+    SideStream(SideStream&&) = delete;
+    SideStream& operator=(SideStream&&) = delete;
+};
+
 // ─── Memory ────────────────────────────────────────────────────────────────
 //
 // Device-wide free/total memory in bytes for `d` (e.g. cudaMemGetInfo).
