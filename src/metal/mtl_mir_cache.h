@@ -185,10 +185,9 @@ void mir_dispatch_mtl_3d(const MirKernel& mk, std::uint32_t gx, std::uint32_t gy
                          std::span<const std::int32_t> ints,
                          std::span<const float> flts);
 
-// gpu::flash and gpu::flash_backward on the Metal device
-// (flash_attention.mm, flash_attention_backward.mm).
+// gpu::flash on the Metal device (flash_attention.mm); the backward is the
+// shared gpu::flash_backward_fma.
 void flash_entry(const gpu::AttnProblem& p);
-void flash_bwd_entry(const gpu::FlashBwd& p);
 
 // The backend's gpu::conv2d kernels (conv2d.mm).
 bool conv_entry(const gpu::Conv2d& p);

@@ -49,14 +49,18 @@ bool igemm_ok(const Conv2d& p) {
 // implicit GEMM is bound by gathering B, so the winners are the tiles with
 // the fewest B chunks per thread: 256x128 when M fills 256-row tiles, there
 // are >= 48 of them and the device's shared memory holds it; 128x64 when M
-// fills 128-row tiles and there are >= 24; else 64x64. A tile row more than
-// 10% empty loses more than the bigger tile gains.
+// fills 128-row tiles and there are enough to give every resident workgroup
+// slot one (24 where the device does not say); else 64x64. A tile row more
+// than 10% empty loses more than the bigger tile gains.
 std::uint32_t pick_cm(Device dev, std::uint64_t m, std::uint64_t n, std::uint64_t z) {
-    const std::uint32_t shared = caps(dev).shared_bytes;
+    const Caps c = caps(dev);
+    const std::uint64_t enough = std::max<std::uint64_t>(24u, c.resident_groups);
     auto fill = [&](std::uint64_t bm) { return double(m) / double(cdiv(m, bm) * bm); };
-    auto fits = [&](std::uint32_t idx) { return kernels::conv_cm_shared_bytes(idx) <= shared; };
-    if (fits(0) && m >= 256 && fill(256) >= 0.9 && cdiv(m, 256) * cdiv(n, 128) * z >= 48) return 0u;
-    if (fits(2) && m >= 128 && fill(128) >= 0.9 && cdiv(m, 128) * cdiv(n, 64) * z >= 24) return 2u;
+    auto fits = [&](std::uint32_t idx) { return kernels::conv_cm_shared_bytes(idx) <= c.shared_bytes; };
+    if (fits(0) && m >= 256 && fill(256) >= 0.9 && cdiv(m, 256) * cdiv(n, 128) * z >= std::max<std::uint64_t>(48u, enough)) {
+        return 0u;
+    }
+    if (fits(2) && m >= 128 && fill(128) >= 0.9 && cdiv(m, 128) * cdiv(n, 64) * z >= enough) return 2u;
     return 3u;
 }
 

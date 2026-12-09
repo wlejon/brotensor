@@ -5,26 +5,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <numeric>
 #include <stdexcept>
-#include <utility>
 
 namespace brotensor::detail::cuda {
 
 namespace {
 
 constexpr std::uint64_t kMaxStaticSmemBytes = 49152u;
-constexpr float kLog2e = 1.44269504088896340736f;
-
-struct BwdCfg {
-    std::uint32_t nt, br, bc;
-};
-
-std::uint64_t bwd_shared_bytes(Dtype dt, std::uint32_t hdp, const BwdCfg& c) {
-    const std::uint64_t esz = (dt == Dtype::FP32) ? 4u : 2u;
-    return 2u * (c.br + c.bc) * hdp * esz + 8u * c.br * c.bc + 4u * c.bc +
-           4u * (c.nt * 2u + c.br * 4u);
-}
 
 std::uintptr_t addr(const void* p) noexcept {
     return reinterpret_cast<std::uintptr_t>(p);
@@ -45,29 +32,6 @@ std::uint32_t pick_fa_rows_g(int hq, int hkv, int hd) {
         if (smem <= kMaxStaticSmemBytes) return g;
     }
     throw std::runtime_error("dispatch_fa_rows: head_dim exceeds MIR shared/register budget");
-}
-
-std::uint32_t pad_hd_for_cfg(std::uint32_t hd, const BwdCfg& cfg) {
-    const std::uint32_t gq = cfg.nt / std::gcd(cfg.nt, cfg.br);
-    const std::uint32_t gk = cfg.nt / std::gcd(cfg.nt, cfg.bc);
-    const std::uint32_t mult = std::lcm(gq, gk);
-    return ((hd + mult - 1u) / mult) * mult;
-}
-
-std::pair<BwdCfg, std::uint32_t> pick_fa_bwd_cfg(Dtype dt, std::uint32_t hd) {
-    constexpr BwdCfg kCfgs[] = {
-        {128u, 32u, 32u},
-        {128u, 32u, 16u},
-        {32u, 16u, 8u},
-        {8u, 8u, 4u},
-    };
-    for (const BwdCfg& cfg : kCfgs) {
-        const std::uint32_t hdp = pad_hd_for_cfg(hd, cfg);
-        if (bwd_shared_bytes(dt, hdp, cfg) <= kMaxStaticSmemBytes) {
-            return {cfg, hdp};
-        }
-    }
-    throw std::runtime_error("dispatch_fa_bwd: head_dim exceeds 48 KB static shared memory limit");
 }
 
 }  // namespace
@@ -148,56 +112,6 @@ void dispatch_fa_rows(FaMode mode, Dtype dt, const Device& dev,
         };
         const std::uint32_t cgx = std::max<std::uint32_t>(1u, std::min<std::uint32_t>(entries, 65535u));
         mir_dispatch_args_3d(cfn, cgx, 1u, 1u, 256u, cptrs, cints, {});
-    }
-}
-
-void dispatch_fa_bwd(FaMode mode, Dtype dt, const Device& dev,
-                     const void* q, const void* k, const void* v, const void* g,
-                     const float* mask, const std::int32_t* aux, const std::int32_t* aux2,
-                     void* dq, void* dk, void* dv,
-                     int lq, int lk, int ldq, int ldk, int ldg, int ldo,
-                     int heads, int hd, int window, bool causal, int nseq) {
-    if (heads <= 0 || hd <= 0 || (lq <= 0 && lk <= 0)) return;
-
-    const auto [cfg, hdp] = pick_fa_bwd_cfg(dt, static_cast<std::uint32_t>(hd));
-    const std::uint32_t op = (static_cast<std::uint32_t>(hd) & 0xffffu) |
-                             ((hdp & 0xffffu) << 16);
-    const std::uint64_t kaux = (static_cast<std::uint64_t>(cfg.br) & 0xffffu) |
-                               ((static_cast<std::uint64_t>(cfg.bc) & 0xffffu) << 16);
-    const std::uint8_t base_flags = static_cast<std::uint8_t>(
-        (static_cast<std::uint32_t>(mode) & 0xfu) | (mask ? 0x10u : 0u));
-
-    const int stats_rows = std::max(1, heads * std::max(1, lq));
-    Tensor stats = Tensor::empty_on(dev, stats_rows, 2, Dtype::FP32);
-
-    const float inv_s = 1.0f / std::sqrt(static_cast<float>(hd));
-    const float flts[] = {kLog2e * inv_s, inv_s};
-    const std::int32_t ints[] = {lq, lk, ldq, ldk, ldg, ldo, window, causal ? 1 : 0, nseq};
-
-    if (lq > 0) {
-        CUfunction fn0 = mir_function({MirKind::FaBwd, op, dt, Dtype::FP32,
-                                       static_cast<std::uint8_t>(cfg.nt), Dtype::FP32,
-                                       base_flags, kaux});
-        const std::uintptr_t ptrs0[] = {
-            addr(q), addr(k), addr(v), addr(g),
-            mask ? addr(mask) : 0u, aux ? addr(aux) : 0u, aux2 ? addr(aux2) : 0u,
-            addr(stats.data), addr(dq), 0u,
-        };
-        mir_dispatch_args_3d(fn0, static_cast<std::uint32_t>(cdiv64(lq, cfg.br)),
-                             static_cast<std::uint32_t>(heads), 1u, cfg.nt, ptrs0, ints, flts);
-    }
-
-    if (lk > 0) {
-        CUfunction fn1 = mir_function({MirKind::FaBwd, op, dt, Dtype::FP32,
-                                       static_cast<std::uint8_t>(cfg.nt), Dtype::FP32,
-                                       static_cast<std::uint8_t>(base_flags | 0x20u), kaux});
-        const std::uintptr_t ptrs1[] = {
-            addr(q), addr(k), addr(v), addr(g),
-            mask ? addr(mask) : 0u, aux ? addr(aux) : 0u, aux2 ? addr(aux2) : 0u,
-            addr(stats.data), addr(dk), addr(dv),
-        };
-        mir_dispatch_args_3d(fn1, static_cast<std::uint32_t>(cdiv64(lk, cfg.bc)),
-                             static_cast<std::uint32_t>(heads), 1u, cfg.nt, ptrs1, ints, flts);
     }
 }
 

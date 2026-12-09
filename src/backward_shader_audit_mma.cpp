@@ -195,11 +195,10 @@ void audit_mma_and_aux_mir_kernels(
         return kernels::build_decode_gqa_mir(m, 1u, Dtype::FP16, 0u);
     });
 
-    for (std::uint32_t op = 0u; op <= 8u; ++op) {
-        const Dtype dt = (op == 6u || op == 7u) ? Dtype::FP32 : Dtype::FP16;
+    for (std::uint32_t op = 0u; op <= 4u; ++op) {
         const std::string n = "fa_aux_op" + std::to_string(op);
-        run_mir(n.c_str(), wg256, [op, dt](brass::Module& m) {
-            return kernels::build_fa_aux_mir(m, op, dt, 1u);
+        run_mir(n.c_str(), wg256, [op](brass::Module& m) {
+            return kernels::build_fa_aux_mir(m, op, Dtype::FP16, 1u);
         });
     }
 

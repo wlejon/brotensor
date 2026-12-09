@@ -69,6 +69,15 @@ void register_flash(DeviceType type, FlashFn fwd, FlashBwdFn bwd);
 void flash(const AttnProblem& p);
 void flash_backward(const FlashBwd& p);
 
+// The backward kernels a backend's entry hands a FlashBwd to
+// (flash_bwd_kernels.cpp). flash_backward_cm runs the cooperative-matrix
+// kernel (FP16 / BF16, head width up to 128, 32-lane subgroups) and returns
+// false for anything else; clustered = false turns off its clustered-layout
+// fast path (a test hook). flash_backward_fma runs the FMA kernel for any
+// dtype and head width up to 256.
+bool flash_backward_cm(const FlashBwd& p, bool clustered = true);
+void flash_backward_fma(const FlashBwd& p);
+
 // The dense path: per pass of heads (and, for very long rows, of query rows)
 //   S = Q_h K_h^T                  gpu::gemm, FP32 whatever the operands
 //   P = softmax(scale S [+ bias])  MirKind::AttnSoftmax, P in the operands' dtype

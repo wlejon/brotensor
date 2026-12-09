@@ -23,13 +23,5 @@ void dispatch_fa_rows(FaMode mode, Dtype dt, const Device& dev,
                       int window, bool causal, bool maskpos, int nseq, int q_offset,
                       float softcap);
 
-// Dispatch 2-pass flash-attention backward (pass 0: stats + dQ; pass 1: dK + dV)
-// via MirKind::FaBwd.
-void dispatch_fa_bwd(FaMode mode, Dtype dt, const Device& dev,
-                     const void* q, const void* k, const void* v, const void* g,
-                     const float* mask, const std::int32_t* aux, const std::int32_t* aux2,
-                     void* dq, void* dk, void* dv,
-                     int lq, int lk, int ldq, int ldk, int ldg, int ldo,
-                     int heads, int hd, int window, bool causal, int nseq);
 
 }  // namespace brotensor::detail::cuda

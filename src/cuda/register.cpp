@@ -18,12 +18,17 @@ void register_cuda_graph_backend();
 void register_cuda_interop_backend();
 void register_cuda_side_stream_backend();
 void flash_entry(const ::brotensor::gpu::AttnProblem& p);
-void flash_bwd_entry(const ::brotensor::gpu::FlashBwd& p);
 bool conv_entry(const ::brotensor::gpu::Conv2d& p);
 bool quant_entry(const ::brotensor::gpu::QuantLinear& q);
 
 const ::brotensor::detail::AllocVTable& cuda_alloc_table();
 void init_async_pool_for_device(int dev);
+
+// gpu::flash_backward on CUDA: the shared wmma backward for FP16 / BF16 heads
+// up to 128 wide, else the shared FMA backward.
+inline void flash_bwd_entry(const ::brotensor::gpu::FlashBwd& p) {
+    if (!::brotensor::gpu::flash_backward_cm(p)) ::brotensor::gpu::flash_backward_fma(p);
+}
 
 }  // namespace brotensor::detail::cuda
 

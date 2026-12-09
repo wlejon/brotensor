@@ -336,6 +336,7 @@ elseif(TARGET brass)
         src/gpu/ops_diffusion.cpp
         src/gpu/ops_conv.cpp
         src/gpu/conv_igemm.cpp
+        src/gpu/flash_bwd_kernels.cpp
         src/gpu/ops_vision.cpp
         src/gpu/ops_quant.cpp
         src/gpu/ops_audio.cpp
@@ -429,7 +430,6 @@ if(BROTENSOR_WITH_CUDA)
         src/cuda/conv2d_igemm_f32.cpp
         src/cuda/flash_attention.cpp
         src/cuda/flash_attention_fused.cpp
-        src/cuda/flash_attention_backward.cpp
         src/cuda/gemm_mma.cpp
         src/cuda/gemm_skinny.cpp
         src/cuda/decode_gqa.cpp
@@ -475,7 +475,6 @@ if(BROTENSOR_WITH_METAL)
         src/metal/gemm_fp32.mm
         src/metal/conv2d.mm
         src/metal/flash_attention.mm
-        src/metal/flash_attention_backward.mm
         src/metal/kernel_interop_mtl.mm
         src/metal/register.mm
     )

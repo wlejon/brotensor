@@ -96,7 +96,8 @@ extern "C" void brotensor_probe_and_register_metal() {
 
     ::brotensor::gpu::register_launcher(::brotensor::DeviceType::Metal, &dm::launch_mir);
     ::brotensor::gpu::register_gemm(::brotensor::DeviceType::Metal, &dm::gemm_entry);
-    ::brotensor::gpu::register_flash(::brotensor::DeviceType::Metal, &dm::flash_entry, &dm::flash_bwd_entry);
+    ::brotensor::gpu::register_flash(::brotensor::DeviceType::Metal, &dm::flash_entry,
+                                     &::brotensor::gpu::flash_backward_fma);
     ::brotensor::gpu::register_conv(::brotensor::DeviceType::Metal, &dm::conv_entry);
     ::brotensor::gpu::register_quant(::brotensor::DeviceType::Metal, &dm::quant_entry);
     ::brotensor::gpu::fill_vtable(ops);
