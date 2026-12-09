@@ -31,6 +31,7 @@ void fill_vtable_rope(detail::OpsVTable& v);
 void fill_vtable_misc(detail::OpsVTable& v);
 void fill_vtable_sampling(detail::OpsVTable& v);
 void fill_vtable_gnorm(detail::OpsVTable& v);
+void fill_vtable_spatial(detail::OpsVTable& v);
 
 // Shared ops the backends' own op files call directly.
 void add_inplace(Tensor& y, const Tensor& x);
@@ -54,6 +55,10 @@ void group_norm_silu_forward(const Tensor& X, const Tensor& gamma, const Tensor&
                              int num_groups, float eps, Tensor& Y);
 void group_norm_forward(const Tensor& X, const Tensor& gamma, const Tensor& beta, int N, int C, int H, int W,
                         int num_groups, float eps, Tensor& Y);
+void gather_rows(const Tensor& X, const Tensor& Idx, Tensor& Y);
+void slice2d_forward(const Tensor& X, int N, int C, int H, int W, int h0, int w0, int H_out, int W_out, Tensor& Y);
+void pad2d_forward(const Tensor& X, int N, int C, int H, int W, int pad_top, int pad_bottom, int pad_left,
+                   int pad_right, int mode, Tensor& Y);
 void group_norm_backward(const Tensor& X, const Tensor& gamma, const Tensor& dY, int N, int C, int H, int W,
                          int num_groups, float eps, Tensor& dX, Tensor& dGamma, Tensor& dBeta);
 

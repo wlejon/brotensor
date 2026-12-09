@@ -98,10 +98,8 @@ function(brotensor_vulkan_add_backend)
         ${_src}/ops_attention_proj.cpp
         ${_src}/ops_attention_bwd.cpp
         ${_src}/ops_fa_bwd.cpp
-        ${_src}/ops_spatial_bwd.cpp
         ${_src}/ops_lstm.cpp
         ${_src}/ops_conv.cpp
-        ${_src}/ops_spatial.cpp
         ${_src}/ops_diffusion.cpp
         ${_src}/ops_quant.cpp
         ${_src}/ops_quant_attention.cpp

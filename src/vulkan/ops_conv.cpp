@@ -497,8 +497,6 @@ void conv_transpose2d_backward_bias(const Tensor& dY, int N, int C_out, int H_ou
 void conv2d_backward_weight(const Tensor& X, const Tensor& dY, int N, int C_in, int H, int W, int C_out, int kH,
                             int kW, int stride_h, int stride_w, int pad_h, int pad_w, int dil_h, int dil_w, int groups,
                             Tensor& dWt);   // ops_vision.cpp
-void slice2d_forward(const Tensor& X, int N, int C, int H, int W, int h0, int w0, int H_out, int W_out,
-                     Tensor& Y);   // ops_spatial.cpp
 
 namespace {
 
@@ -550,7 +548,7 @@ void conv_transpose2d_backward_input(const Tensor& Wt, const Tensor& dY, int N, 
     full.device = dY.device;
     conv2d_forward(dY, Wt, nullptr, N, C_out, g.Ho, g.Wo, C_in, kH, kW, stride_h, stride_w, pad_h, pad_w, dil_h, dil_w,
                    groups, full);
-    vulkan::slice2d_forward(full, N, C_in, Hc, Wc, 0, 0, H, W, dX);
+    ::brotensor::gpu::slice2d_forward(full, N, C_in, Hc, Wc, 0, 0, H, W, dX);
 }
 
 void conv_transpose2d_backward_weight(const Tensor& X, const Tensor& dY, int N, int C_in, int H, int W, int C_out,

@@ -24,10 +24,10 @@ namespace brotensor::detail::cuda {
 using ::brotensor::Dtype;
 using ::brotensor::Tensor;
 
-// Defined in batched_ops.cu / gemm.cu / matmul.cu / concat.cu / ops_spatial.cpp.
+// Defined in the other CUDA op files.
 void linear_forward_batched(const Tensor& W, const Tensor& bias, const Tensor& X_BD, Tensor& Y_BD);
 void linear_forward_batched_fp16(const Tensor& W, const Tensor* bias, const Tensor& X_BD, Tensor& Y_BD);
-void gather_rows(const Tensor& X, const Tensor& Idx, Tensor& Y);
+using ::brotensor::gpu::gather_rows;
 
 namespace {
 

@@ -261,24 +261,11 @@ void conv2d_backward_bias(const ::brotensor::Tensor& dY,
     mir_dispatch_args_3d(fn, static_cast<std::uint32_t>(C_out), 1u, 1u, 256u, ptrs, ints, {});
 }
 
-void upsample_nearest_2x(const ::brotensor::Tensor& X, int N, int C, int H, int W, ::brotensor::Tensor& Y);
-void upsample_bilinear_2x(const ::brotensor::Tensor& X, int N, int C, int H, int W, ::brotensor::Tensor& Y);
-void downsample_avg_2x(const ::brotensor::Tensor& X, int N, int C, int H, int W, ::brotensor::Tensor& Y);
-void upsample_nearest_2x_backward(const ::brotensor::Tensor& dY, int N, int C, int H, int W, ::brotensor::Tensor& dX);
-void upsample_bilinear_2x_backward(const ::brotensor::Tensor& dY, int N, int C, int H, int W, ::brotensor::Tensor& dX);
-void downsample_avg_2x_backward(const ::brotensor::Tensor& dY, int N, int C, int H, int W, ::brotensor::Tensor& dX);
-
 void fill_cuda_vtable_conv(::brotensor::detail::OpsVTable& v) {
     v.conv2d_forward                = &conv2d_forward;
     v.conv2d_backward_input         = &conv2d_backward_input;
     v.conv2d_backward_weight        = &conv2d_backward_weight;
     v.conv2d_backward_bias          = &conv2d_backward_bias;
-    v.upsample_nearest_2x           = &upsample_nearest_2x;
-    v.upsample_bilinear_2x          = &upsample_bilinear_2x;
-    v.downsample_avg_2x             = &downsample_avg_2x;
-    v.upsample_nearest_2x_backward  = &upsample_nearest_2x_backward;
-    v.upsample_bilinear_2x_backward = &upsample_bilinear_2x_backward;
-    v.downsample_avg_2x_backward    = &downsample_avg_2x_backward;
 }
 
 }  // namespace detail::cuda

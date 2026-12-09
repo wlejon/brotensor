@@ -46,7 +46,6 @@ namespace brotensor::detail::vulkan {
 using ::brotensor::Dtype;
 using ::brotensor::Tensor;
 
-void gather_rows(const Tensor& X, const Tensor& Idx, Tensor& Y);              // ops_spatial.cpp
 void conv2d_backward_input(const Tensor& Wt, const Tensor& dY, int N, int C_in, int H, int W, int C_out, int kH,
                            int kW, int stride_h, int stride_w, int pad_h, int pad_w, int dil_h, int dil_w, int groups,
                            Tensor& dX);                                       // ops_conv.cpp
@@ -148,7 +147,7 @@ void sam_attention(const char* op, const Tensor& X, const Tensor& Wq, const Tens
                                                          fwd.size() * sizeof(std::int32_t));
         back = Tensor::from_raw_bytes_on(dev, inv.data(), L, 1, Dtype::INT32, inv.size() * sizeof(std::int32_t));
         Xw = Tensor::empty_on(dev, U * Lu, D, dt);
-        vulkan::gather_rows(Xp, fi, Xw);
+        ::brotensor::gpu::gather_rows(Xp, fi, Xw);
     }
     const Tensor& Xu = window > 0 ? Xw : X;
     const int R = U * Lu;
@@ -196,7 +195,7 @@ void sam_attention(const char* op, const Tensor& X, const Tensor& Wq, const Tens
     if (window > 0) {
         Tensor Ow = Tensor::empty_on(dev, R, D, dt);
         project(d, op, addr(Yc.data), R, Wo, opt(bo), addr(Ow.data), dt);
-        vulkan::gather_rows(Ow, back, O);
+        ::brotensor::gpu::gather_rows(Ow, back, O);
     } else {
         project(d, op, addr(Yc.data), R, Wo, opt(bo), addr(O.data), dt);
     }

@@ -13,6 +13,7 @@ void fill_vtable(detail::OpsVTable& v) {
     fill_vtable_misc(v);
     fill_vtable_sampling(v);
     fill_vtable_gnorm(v);
+    fill_vtable_spatial(v);
 }
 
 }  // namespace brotensor::gpu

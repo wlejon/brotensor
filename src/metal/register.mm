@@ -47,6 +47,7 @@ void group_norm_backward(const Tensor& X, const Tensor& gamma, const Tensor& dY,
                          int num_groups, float eps, Tensor& dX, Tensor& dGamma, Tensor& dBeta) {
     ::brotensor::gpu::group_norm_backward(X, gamma, dY, N, C, H, W, num_groups, eps, dX, dGamma, dBeta);
 }
+void gather_rows(const Tensor& X, const Tensor& Idx, Tensor& Y) { ::brotensor::gpu::gather_rows(X, Idx, Y); }
 void silu_forward(const Tensor& x, Tensor& y) { ::brotensor::gpu::silu_forward(x, y); }
 void silu_backward(const Tensor& x, const Tensor& dY, Tensor& dX) { ::brotensor::gpu::silu_backward(x, dY, dX); }
 void copy_d2d(const Tensor& src, int src_off, Tensor& dst, int dst_off, int n) {
@@ -91,8 +92,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.quantize_rows                               = &dm::quantize_rows;
     ops.dequantize_rows                             = &dm::dequantize_rows;
     ops.linear_forward_batched_wq_ex                = &dm::linear_forward_batched_wq_ex;
-    ops.adaptive_avg_pool2d_backward                = &dm::adaptive_avg_pool2d_backward;
-    ops.adaptive_avg_pool2d_forward                 = &dm::adaptive_avg_pool2d_forward;
     ops.attention_backward                          = &dm::attention_backward;
     ops.attention_forward                           = &dm::attention_forward;
     ops.causal_conv1d_update                        = &dm::causal_conv1d_update;
@@ -117,14 +116,11 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.conv_transpose2d_backward_input             = &dm::conv_transpose2d_backward_input;
     ops.conv_transpose2d_backward_weight            = &dm::conv_transpose2d_backward_weight;
     ops.conv_transpose2d_forward                    = &dm::conv_transpose2d_forward;
-    ops.convex_upsample_forward                     = &dm::convex_upsample_forward;
     ops.cross_attention_backward                    = &dm::cross_attention_backward;
     ops.cross_attention_forward                     = &dm::cross_attention_forward;
     ops.cross_attention_forward_train               = &dm::cross_attention_forward_train;
     ops.cross_attention_forward_with_attn           = &dm::cross_attention_forward_with_attn;
     ops.ddim_step                                   = &dm::ddim_step;
-    ops.downsample_avg_2x                           = &dm::downsample_avg_2x;
-    ops.downsample_avg_2x_backward                  = &dm::downsample_avg_2x_backward;
     ops.dequant_q4k_to_fp16                         = &dm::dequant_q4k_to_fp16;
     ops.dequant_q6k_to_fp16                         = &dm::dequant_q6k_to_fp16;
     ops.dequant_q8_0_to_fp16                        = &dm::dequant_q8_0_to_fp16;
@@ -149,7 +145,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.flash_attention_windowed_forward            = &dm::flash_attention_windowed_forward;
     ops.fsq_quantize_backward                       = &dm::fsq_quantize_backward;
     ops.fsq_quantize_forward                        = &dm::fsq_quantize_forward;
-    ops.gather_rows                                 = &dm::gather_rows;
     ops.ifft                                        = &dm::ifft;
     ops.image_normalize                             = &dm::image_normalize;
     ops.image_u8_to_f32_nhwc_to_nchw                = &dm::image_u8_to_f32_nhwc_to_nchw;
@@ -157,9 +152,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.irfft_backward                              = &dm::irfft_backward;
     ops.istft                                       = &dm::istft;
     ops.istft_backward                              = &dm::istft_backward;
-    ops.interp2d_align_corners_forward              = &dm::interp2d_align_corners_forward;
-    ops.interp2d_backward                           = &dm::interp2d_backward;
-    ops.interp2d_forward                            = &dm::interp2d_forward;
     ops.kv_cache_append                             = &dm::kv_cache_append;
     ops.linear_backward                             = &dm::linear_backward;
     ops.linear_backward_batched                     = &dm::linear_backward_batched;
@@ -177,14 +169,10 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.matmul_abt                                  = &dm::matmul_abt;
     ops.matmul_backward                             = &dm::matmul_backward;
     ops.matmul_int8w_fp16                           = &dm::matmul_int8w_fp16;
-    ops.max_pool2d_backward                         = &dm::max_pool2d_backward;
-    ops.max_pool2d_forward                          = &dm::max_pool2d_forward;
     ops.mha_backward                                = &dm::mha_backward;
     ops.mha_forward                                 = &dm::mha_forward;
     ops.pad1d_backward                              = &dm::pad1d_backward;
     ops.pad1d_forward                               = &dm::pad1d_forward;
-    ops.pad2d_backward                              = &dm::pad2d_backward;
-    ops.pad2d_forward                               = &dm::pad2d_forward;
     ops.rand_bernoulli                              = &dm::rand_bernoulli;
     ops.rand_uniform                                = &dm::rand_uniform;
     ops.randn                                       = &dm::randn;
@@ -197,7 +185,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.resblock_forward_int8w_fp16                 = &dm::resblock_forward_int8w_fp16;
     ops.rfft                                        = &dm::rfft;
     ops.rfft_backward                               = &dm::rfft_backward;
-    ops.scatter_rows                                = &dm::scatter_rows;
     ops.self_attention_backward                     = &dm::self_attention_backward;
     ops.self_attention_bias_forward                 = &dm::self_attention_bias_forward;
     ops.self_attention_bias_int8w_fp16              = &dm::self_attention_bias_int8w_fp16;
@@ -205,26 +192,14 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.self_attention_decomposed_rel_pos_windowed_forward = &dm::self_attention_decomposed_rel_pos_windowed_forward;
     ops.self_attention_forward                      = &dm::self_attention_forward;
     ops.self_attention_forward_train                = &dm::self_attention_forward_train;
-    ops.spatial_merge_2x2_forward                   = &dm::spatial_merge_2x2_forward;
-    ops.patch_unpack_forward                        = &dm::patch_unpack_forward;
-    ops.pixel_shuffle_upsample_2x_forward            = &dm::pixel_shuffle_upsample_2x_forward;
-    ops.slice2d_backward                            = &dm::slice2d_backward;
-    ops.slice2d_forward                             = &dm::slice2d_forward;
     ops.snake_backward                              = &dm::snake_backward;
     ops.snake_forward                               = &dm::snake_forward;
     ops.sine_source_forward                         = &dm::sine_source_forward;
     ops.stft                                        = &dm::stft;
     ops.stft_backward                               = &dm::stft_backward;
     ops.timestep_embedding                          = &dm::timestep_embedding;
-    ops.unfold2d_forward                            = &dm::unfold2d_forward;
-    ops.upsample_bilinear_2x                        = &dm::upsample_bilinear_2x;
-    ops.upsample_bilinear_2x_backward               = &dm::upsample_bilinear_2x_backward;
-    ops.upsample_nearest_2x                         = &dm::upsample_nearest_2x;
-    ops.upsample_nearest_2x_backward                = &dm::upsample_nearest_2x_backward;
     ops.vq_encode_backward                          = &dm::vq_encode_backward;
     ops.vq_encode_forward                           = &dm::vq_encode_forward;
-    ops.window_partition_forward                    = &dm::window_partition_forward;
-    ops.window_reverse_forward                      = &dm::window_reverse_forward;
     // StyleGAN3-R synthesis surface.
     ops.filtered_lrelu_forward                      = &dm::filtered_lrelu_forward;
     ops.filtered_lrelu_backward                     = &dm::filtered_lrelu_backward;

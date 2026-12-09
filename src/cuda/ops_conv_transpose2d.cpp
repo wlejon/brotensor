@@ -110,12 +110,8 @@ void conv2d_backward_bias(const ::brotensor::Tensor& dY,
                           int N, int C_out, int H_out, int W_out,
                           ::brotensor::Tensor& dB);
 
-void pad2d_forward(const ::brotensor::Tensor& X, int N, int C, int H, int W,
-                   int pad_top, int pad_bottom, int pad_left, int pad_right,
-                   int mode, ::brotensor::Tensor& Y);
-
-void slice2d_forward(const ::brotensor::Tensor& X, int N, int C, int H, int W,
-                     int h0, int w0, int H_out, int W_out, ::brotensor::Tensor& Y);
+using ::brotensor::gpu::pad2d_forward;
+using ::brotensor::gpu::slice2d_forward;
 
 namespace {
 
