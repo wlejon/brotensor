@@ -227,9 +227,14 @@ brass::Function* build_moe_mir(brass::Module& mod, std::uint32_t op, Dtype dt0, 
         case MOE_QUANT_Q8_0:
             params = {Type::ptr(), Type::ptr(), Type::i32()};
             break;
-        case MOE_PLAN:
-            params = {Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(), Type::i32(),
-                      Type::i32(), Type::i32(), Type::i32(), Type::i32()};
+        case MOE_PLAN_COUNT:
+            params = {Type::ptr(), Type::ptr(), Type::i32(), Type::i32()};
+            break;
+        case MOE_PLAN_SCAN:
+            params = {Type::ptr(), Type::ptr(), Type::i32(), Type::i32(), Type::i32(), Type::i32()};
+            break;
+        case MOE_PLAN_PLACE:
+            params = {Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(), Type::i32(), Type::i32(), Type::i32()};
             break;
         case MOE_UNSORT:
             params = {Type::ptr(), Type::ptr(), Type::ptr(), Type::i32(), Type::i32(), Type::i32(), Type::i32()};
@@ -254,7 +259,9 @@ brass::Function* build_moe_mir(brass::Module& mod, std::uint32_t op, Dtype dt0, 
         case MOE_ATTN_INDEXED: build_attn_indexed(c, p, dt0); break;
         case MOE_QUANT_Q4K: build_quant_q4k(c, p, dt0); break;
         case MOE_QUANT_Q8_0: build_quant_q8_0(c, p, dt0); break;
-        case MOE_PLAN: build_moe_plan(c, p, dt0); break;
+        case MOE_PLAN_COUNT: build_moe_plan_count(c, p, dt0); break;
+        case MOE_PLAN_SCAN: build_moe_plan_scan(c, p, dt0); break;
+        case MOE_PLAN_PLACE: build_moe_plan_place(c, p, dt0); break;
         case MOE_UNSORT: build_moe_unsort(c, p, dt0); break;
         default: break;
     }

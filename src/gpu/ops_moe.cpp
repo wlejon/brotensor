@@ -154,8 +154,14 @@ bool moe_linear_grouped(QuantLinear q, int experts, const Tensor& Idx, const Ten
     Tensor xrow = Tensor::empty_on(dev, i32(pairs, op), 1, Dtype::INT32);
     Tensor inv = Tensor::empty_on(dev, i32(pairs, op), 1, Dtype::INT32);
     Tensor table = Tensor::empty_on(dev, tiles, 3, Dtype::INT32);
-    launch_args(launch_1d(op, dev, key(MOE_PLAN, Dtype::INT32), 1), {Idx.data, xrow.data, inv.data, table.data},
-                {i32(pairs, op), experts, xdiv, kGroupedTileRows, tiles});
+    const int segs = static_cast<int>((pairs + kernels::kMoeBlock - 1) / kernels::kMoeBlock);
+    Tensor cnt = Tensor::empty_on(dev, segs, experts, Dtype::INT32);
+    launch_args(launch_1d(op, dev, key(MOE_PLAN_COUNT, Dtype::INT32), rows_grid(segs)), {Idx.data, cnt.data},
+                {i32(pairs, op), experts});
+    launch_args(launch_1d(op, dev, key(MOE_PLAN_SCAN, Dtype::INT32), 1), {cnt.data, table.data},
+                {segs, experts, kGroupedTileRows, tiles});
+    launch_args(launch_1d(op, dev, key(MOE_PLAN_PLACE, Dtype::INT32), rows_grid(segs)),
+                {Idx.data, cnt.data, xrow.data, inv.data}, {i32(pairs, op), experts, xdiv});
     Tensor Xs = Tensor::empty_on(dev, i32(pairs, op), X.cols, X.dtype);
     gather_rows(X, xrow, Xs);
     Tensor Ys = Tensor::empty_on(dev, i32(pairs, op), N, X.dtype);

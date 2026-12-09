@@ -23,8 +23,9 @@ void build_quant_q8_0(Ctx& c, const std::vector<Value*>& p, Dtype dt);
 // The grouped expert linear's plan and unsort (mir_moe_plan.cpp); the plan
 // takes at most kMoePlanMaxExperts experts.
 inline constexpr std::uint32_t kMoePlanMaxExperts = 1024;
-inline constexpr std::uint32_t kMoePlanChunk = 4096;  // routing indices staged in shared memory at a time
-void build_moe_plan(Ctx& c, const std::vector<Value*>& p, Dtype dt);
+void build_moe_plan_count(Ctx& c, const std::vector<Value*>& p, Dtype dt);
+void build_moe_plan_scan(Ctx& c, const std::vector<Value*>& p, Dtype dt);
+void build_moe_plan_place(Ctx& c, const std::vector<Value*>& p, Dtype dt);
 void build_moe_unsort(Ctx& c, const std::vector<Value*>& p, Dtype dt);
 
 }  // namespace brotensor::kernels

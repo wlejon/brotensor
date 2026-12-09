@@ -202,8 +202,10 @@
 #define MOE_ATTN_INDEXED    7    // attention over a query's listed cache rows (mir_qsa)
 #define MOE_QUANT_Q4K       8    // rows to Q4_K blocks (mir_quantize)
 #define MOE_QUANT_Q8_0      9    // rows to Q8_0 blocks (mir_quantize)
-#define MOE_PLAN            10   // pairs sorted by expert, row tiles (mir_moe_plan)
+#define MOE_PLAN_COUNT      10   // each segment's pairs per expert (mir_moe_plan)
 #define MOE_UNSORT          11   // grouped rows back to pair order, SwiGLU (mir_moe_plan)
+#define MOE_PLAN_SCAN       12   // segment starts per expert, the row tiles (mir_moe_plan)
+#define MOE_PLAN_PLACE      13   // pairs to their slots sorted by expert (mir_moe_plan)
 
 // Audio (mir_audio)
 #define AU_SNAKE            0
