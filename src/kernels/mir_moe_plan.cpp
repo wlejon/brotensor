@@ -20,15 +20,35 @@ void build_moe_plan(Ctx& c, const std::vector<Value*>& p, Dtype) {
     Value* s_cnt = kb.shared_alloc_i32(kMoePlanMaxExperts);
     Value* s_off = kb.shared_alloc_i32(kMoePlanMaxExperts);
     Value* s_toff = kb.shared_alloc_i32(kMoePlanMaxExperts + 1);
+    Value* s_idx = kb.shared_alloc_i32(kMoePlanChunk);
     Value *pairs = p[4], *E = p[5], *xdiv = p[6], *bm = p[7], *max_tiles = p[8];
-    auto id_at = [&](Value* i) { return kb.load_i32(ptr_at(c, p[0], i, 4)); };
+    Value* chunk = c.i32(static_cast<int>(kMoePlanChunk));
     auto tiles_of = [&](Value* n) { return c.b.build_udiv(c.b.build_add(n, c.b.build_sub(bm, c.i32(1))), bm); };
-
-    kb.for_range(tid, E, block, [&](Value* e) {
-        Value* n = kb.for_range_reduce(c.i32(0), pairs, c.i32(1), c.i32(0), [&](Value* i, Value* cur) {
-            return c.b.build_add(cur, c.b.build_select(c.b.build_eq(id_at(i), e), c.i32(1), c.i32(0)));
+    // Idx a chunk at a time through shared memory; body(c0, n) per chunk,
+    // each thread then scanning s_idx[0, n) for its experts
+    auto chunks = [&](const std::function<void(Value*, Value*)>& body) {
+        kb.for_range(c.i32(0), pairs, chunk, [&](Value* c0) {
+            Value* rest = c.b.build_sub(pairs, c0);
+            Value* n = c.b.build_select(c.b.build_slt(rest, chunk), rest, chunk);
+            kb.sync();
+            kb.for_range(tid, n, block, [&](Value* i) {
+                kb.shared_store_i32_indexed(s_idx, i, kb.load_i32(ptr_at(c, p[0], c.b.build_add(c0, i), 4)));
+            });
+            kb.sync();
+            body(c0, n);
         });
-        kb.shared_store_i32_indexed(s_cnt, e, n);
+    };
+
+    kb.for_range(tid, E, block, [&](Value* e) { kb.shared_store_i32_indexed(s_cnt, e, c.i32(0)); });
+    chunks([&](Value*, Value* n) {
+        kb.for_range(tid, E, block, [&](Value* e) {
+            Value* k = kb.for_range_reduce(c.i32(0), n, c.i32(1), kb.shared_load_i32_indexed(s_cnt, e),
+                                           [&](Value* i, Value* cur) {
+                Value* hit = c.b.build_eq(kb.shared_load_i32_indexed(s_idx, i), e);
+                return c.b.build_add(cur, c.b.build_select(hit, c.i32(1), c.i32(0)));
+            });
+            kb.shared_store_i32_indexed(s_cnt, e, k);
+        });
     });
     kb.sync();
     kb.if_then(c.b.build_eq(tid, c.i32(0)), [&] {
@@ -42,18 +62,27 @@ void build_moe_plan(Ctx& c, const std::vector<Value*>& p, Dtype) {
         kb.shared_store_i32_indexed(s_toff, E, tot[1]);
     });
     kb.sync();
-    kb.for_range(tid, E, block, [&](Value* e) {
-        Value* off = kb.shared_load_i32_indexed(s_off, e);
-        Value* n = kb.shared_load_i32_indexed(s_cnt, e);
-        kb.for_range_reduce(c.i32(0), pairs, c.i32(1), c.i32(0), [&](Value* i, Value* k) {
-            Value* hit = c.b.build_eq(id_at(i), e);
-            kb.if_then(hit, [&] {
-                Value* s = c.b.build_add(off, k);
-                kb.store_i32(ptr_at(c, p[1], s, 4), c.b.build_udiv(i, xdiv));
-                kb.store_i32(ptr_at(c, p[2], i, 4), s);
+    // the slots: s_off[e] advances past each pair placed, ending at the
+    // expert's end, so the tile pass takes the start back off it
+    chunks([&](Value* c0, Value* n) {
+        kb.for_range(tid, E, block, [&](Value* e) {
+            Value* s1 = kb.for_range_reduce(c.i32(0), n, c.i32(1), kb.shared_load_i32_indexed(s_off, e),
+                                            [&](Value* i, Value* s) {
+                Value* hit = c.b.build_eq(kb.shared_load_i32_indexed(s_idx, i), e);
+                kb.if_then(hit, [&] {
+                    Value* q = c.b.build_add(c0, i);
+                    kb.store_i32(ptr_at(c, p[1], s, 4), c.b.build_udiv(q, xdiv));
+                    kb.store_i32(ptr_at(c, p[2], q, 4), s);
+                });
+                return c.b.build_add(s, c.b.build_select(hit, c.i32(1), c.i32(0)));
             });
-            return c.b.build_add(k, c.b.build_select(hit, c.i32(1), c.i32(0)));
+            kb.shared_store_i32_indexed(s_off, e, s1);
         });
+    });
+    kb.sync();
+    kb.for_range(tid, E, block, [&](Value* e) {
+        Value* n = kb.shared_load_i32_indexed(s_cnt, e);
+        Value* off = c.b.build_sub(kb.shared_load_i32_indexed(s_off, e), n);
         Value* t0 = kb.shared_load_i32_indexed(s_toff, e);
         kb.for_range(c.i32(0), tiles_of(n), c.i32(1), [&](Value* j) {
             Value* t3 = c.b.build_mul(c.b.build_add(t0, j), c.i32(3));
