@@ -323,6 +323,7 @@ elseif(TARGET brass)
         src/gpu/ops_delta.cpp
         src/gpu/ops_loss.cpp
         src/gpu/ops_copy.cpp
+        src/gpu/ops_rope.cpp
         src/gpu/ops_norm.cpp
         src/kernels/mir_build.cpp
         src/kernels/mir_math.cpp
@@ -417,7 +418,6 @@ if(BROTENSOR_WITH_CUDA)
         src/cuda/ops_gemm_mir.cpp
         src/cuda/ops_gemm_mma_mir.cpp
         src/cuda/ops_fa_mir.cpp
-        src/cuda/ops_rope.cpp
         src/cuda/ops_sampling.cpp
         src/cuda/ops_spatial.cpp
         src/cuda/ops_spatial_bwd.cpp
@@ -512,7 +512,6 @@ if(BROTENSOR_WITH_METAL)
         src/metal/resblock.mm
         src/metal/matmul.mm
         src/metal/matmul_backward.mm
-        src/metal/rope.mm
         src/metal/kv_cache.mm
         src/metal/int8_quant.mm
         src/metal/audio.mm

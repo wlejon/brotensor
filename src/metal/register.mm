@@ -81,7 +81,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.quantize_rows                               = &dm::quantize_rows;
     ops.dequantize_rows                             = &dm::dequantize_rows;
     ops.linear_forward_batched_wq_ex                = &dm::linear_forward_batched_wq_ex;
-    ops.rope_qkv_packed_inplace                     = &dm::rope_qkv_packed_inplace;
     ops.adaptive_avg_pool2d_backward                = &dm::adaptive_avg_pool2d_backward;
     ops.batch_norm_backward                         = &dm::batch_norm_backward;
     ops.batch_norm_forward                          = &dm::batch_norm_forward;
@@ -204,12 +203,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.rows_count_above                            = &dm::rows_count_above;
     ops.rfft                                        = &dm::rfft;
     ops.rfft_backward                               = &dm::rfft_backward;
-    ops.rope_apply                                  = &dm::rope_apply;
-    ops.rope_apply_perhead                          = &dm::rope_apply_perhead;
-    ops.rope_apply_backward                         = &dm::rope_apply_backward;
-    ops.rope_apply_mrope                            = &dm::rope_apply_mrope;
-    ops.rope_backward                               = &dm::rope_backward;
-    ops.rope_forward                                = &dm::rope_forward;
     ops.sample_logits                               = &dm::sample_logits;
     ops.sample_logits_into                          = &dm::sample_logits_into;
     ops.masked_diffusion_scores                     = &dm::masked_diffusion_scores;

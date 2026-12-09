@@ -451,6 +451,9 @@ void fill_cuda_vtable_convex_upsample(::brotensor::detail::OpsVTable& v) {
 void fill_cuda_vtable_window_partition(::brotensor::detail::OpsVTable& v) {
     v.window_partition_forward = &window_partition_forward;
     v.window_reverse_forward = &window_reverse_forward;
+    v.spatial_merge_2x2_forward = &spatial_merge_2x2_forward;
+    v.pixel_shuffle_upsample_2x_forward = &pixel_shuffle_upsample_2x_forward;
+    v.patch_unpack_forward = &patch_unpack_forward;
 }
 
 void fill_cuda_vtable_gather_scatter(::brotensor::detail::OpsVTable& v) {

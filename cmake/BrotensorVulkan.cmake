@@ -93,7 +93,6 @@ function(brotensor_vulkan_add_backend)
         ${_src}/gemm.cpp
         ${_src}/vk_autotune.cpp
         ${_src}/ops_linear.cpp
-        ${_src}/ops_rope.cpp
         ${_src}/ops_attention.cpp
         ${_src}/ops_attention_dense.cpp
         ${_src}/ops_attention_proj.cpp

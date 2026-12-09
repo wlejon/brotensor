@@ -232,20 +232,6 @@ void matmul_int8w_fp16(const ::brotensor::Tensor& W_int8,
 void matmul_backward(const ::brotensor::Tensor& A, const ::brotensor::Tensor& B,
                      const ::brotensor::Tensor& dC,
                      ::brotensor::Tensor& dA, ::brotensor::Tensor& dB);
-void rope_forward(const ::brotensor::Tensor& X, int head_dim, int num_heads,
-                  int seq_offset, float theta_base, ::brotensor::Tensor& Y);
-void rope_backward(const ::brotensor::Tensor& dY, int head_dim, int num_heads,
-                   int seq_offset, float theta_base, ::brotensor::Tensor& dX);
-void rope_apply(const ::brotensor::Tensor& X, const ::brotensor::Tensor& cos_tbl,
-                const ::brotensor::Tensor& sin_tbl, int head_dim, int num_heads,
-                ::brotensor::Tensor& Y);
-void rope_apply_perhead(const ::brotensor::Tensor& X, const ::brotensor::Tensor& cos_tbl,
-                        const ::brotensor::Tensor& sin_tbl, int head_dim, int num_heads,
-                        ::brotensor::Tensor& Y);
-void rope_apply_backward(const ::brotensor::Tensor& dY,
-                         const ::brotensor::Tensor& cos_tbl,
-                         const ::brotensor::Tensor& sin_tbl,
-                         int head_dim, int num_heads, ::brotensor::Tensor& dX);
 void sgd_step(::brotensor::Tensor& param, ::brotensor::Tensor& grad,
               ::brotensor::Tensor& velocity, float lr, float momentum);
 void adam_step(::brotensor::Tensor& param, const ::brotensor::Tensor& grad,
@@ -284,11 +270,6 @@ void fill_cuda_vtable_utils(::brotensor::detail::OpsVTable& v) {
     v.linear_forward_batched_fp16_act     = &linear_forward_batched_fp16_act;
     v.linear_forward_batched_int8w_fp16   = &linear_forward_batched_int8w_fp16;
     v.matmul_int8w_fp16                   = &matmul_int8w_fp16;
-    v.rope_forward                        = &rope_forward;
-    v.rope_backward                       = &rope_backward;
-    v.rope_apply                          = &rope_apply;
-    v.rope_apply_perhead                  = &rope_apply_perhead;
-    v.rope_apply_backward                 = &rope_apply_backward;
     v.sgd_step                           = &sgd_step;
     v.adam_step                           = &adam_step;
     v.rows_count_above                    = &rows_count_above;
