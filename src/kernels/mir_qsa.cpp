@@ -121,13 +121,12 @@ void build_qsa_select(Ctx& c, const std::vector<Value*>& p) {
 }
 
 // Params: q, k, v, idx (INT32), o | R, n, nq, nkv, hd, ldq, ldk | scale.
-// Scores and cache rows of a (row, head) staged in shared memory (n <= 4096).
+// A (row, head)'s scores, then weights, staged in shared memory (n <= 4096).
 void build_attn_indexed(Ctx& c, const std::vector<Value*>& p, Dtype dt) {
     auto& kb = c.kb;
     Value* tid = kb.tid_x();
     Value* block = c.i32(static_cast<int>(kMoeBlock));
     Value* s_p = kb.shared_alloc_f32(kQsaMaxKeys);
-    Value* s_id = kb.shared_alloc_i32(kQsaMaxKeys);
     Value* s_red = kb.shared_alloc_f32(8);
     Value* n = p[6];
     Value* nq = p[7];
@@ -141,8 +140,9 @@ void build_attn_indexed(Ctx& c, const std::vector<Value*>& p, Dtype dt) {
         Value* qb = c.b.build_add(c.b.build_mul(r, ldq), c.b.build_mul(h, hd));
         Value* kof = c.b.build_mul(c.b.build_udiv(h, grp), hd);
         Value* ib = c.b.build_mul(r, n);
+        auto id_at = [&](Value* j) { return kb.load_i32(ptr_at(c, p[3], c.b.build_add(ib, j), 4)); };
         Value* mloc = kb.for_range_reduce(tid, n, block, c.f32(kNegMax), [&](Value* j, Value* cur) {
-            Value* id = kb.load_i32(ptr_at(c, p[3], c.b.build_add(ib, j), 4));
+            Value* id = id_at(j);
             Value* ok = c.b.build_sge(id, c.i32(0));
             Value* kb0 = c.b.build_add(c.b.build_mul(c.b.build_select(ok, id, c.i32(0)), ldk), kof);
             Value* d = kb.for_range_reduce(c.i32(0), hd, c.i32(1), c.f32(0.0f), [&](Value* e, Value* acc) {
@@ -151,12 +151,11 @@ void build_attn_indexed(Ctx& c, const std::vector<Value*>& p, Dtype dt) {
             });
             Value* s = c.b.build_select(ok, c.b.build_mul(d, p[12]), c.f32(kNegMax));
             kb.shared_store_f32_indexed(s_p, j, s);
-            kb.shared_store_i32_indexed(s_id, j, id);
             return kb.fmax(cur, s);
         });
         Value* m = emit_block_max_f32(c, s_red, mloc);
         Value* lpart = kb.for_range_reduce(tid, n, block, c.f32(0.0f), [&](Value* j, Value* cur) {
-            Value* ok = c.b.build_sge(kb.shared_load_i32_indexed(s_id, j), c.i32(0));
+            Value* ok = c.b.build_sge(id_at(j), c.i32(0));
             Value* e = c.b.build_select(ok, emit_exp(c, c.b.build_sub(kb.shared_load_f32_indexed(s_p, j), m)),
                                         c.f32(0.0f));
             kb.shared_store_f32_indexed(s_p, j, e);
@@ -166,7 +165,7 @@ void build_attn_indexed(Ctx& c, const std::vector<Value*>& p, Dtype dt) {
         kb.for_range(tid, hd, block, [&](Value* d) {
             Value* col = c.b.build_add(kof, d);
             Value* acc = kb.for_range_reduce(c.i32(0), n, c.i32(1), c.f32(0.0f), [&](Value* j, Value* cur) {
-                Value* id = kb.shared_load_i32_indexed(s_id, j);
+                Value* id = id_at(j);
                 Value* row = c.b.build_select(c.b.build_sge(id, c.i32(0)), id, c.i32(0));
                 Value* v = load_elem_dt(c, dt, p[2], c.b.build_add(c.b.build_mul(row, ldk), col));
                 return c.b.build_fma_f32(kb.shared_load_f32_indexed(s_p, j), v, cur);
