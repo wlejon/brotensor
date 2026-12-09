@@ -25,10 +25,30 @@ struct NormCtx {
     Value* d_f;
     Value* eps_safe;
     Value* s_red;
+    // NORM_RES_*: x += r first (r in p[4], x's dtype), x written back.
+    bool res = false;
+    // NORM_LN_MOD: y * (1 + s0[col]) + s1[col] after the affine (s0, s1 in g's dtype).
+    bool mod = false;
 };
 
 Value* norm_rsqrt(Ctx& c, Value* arg) {
     return emit_rsqrt(c, c.kb.fmax(arg, c.f32(1e-12f)));
+}
+
+// The row's x values at idx. A residual mode adds r and stores the sum back
+// to x, so the later passes of the same thread read the summed row.
+std::vector<Value*> load_x(NormCtx& n, Value* idx) {
+    Ctx& c = n.c;
+    Value* xp = ptr_at(c, n.p[0], idx, n.esz_x);
+    auto xs = load_lanes(c, n.dt_x, n.lanes, xp);
+    if (n.res) {
+        auto rs = load_lanes(c, n.dt_x, n.lanes, ptr_at(c, n.p[4], idx, n.esz_x));
+        for (std::size_t j = 0; j < xs.size(); ++j) xs[j] = c.b.build_add(xs[j], rs[j]);
+        store_lanes(c, n.dt_x, n.lanes, xp, xs);
+        // A 16-bit row reduces the stored (rounded) sum, as its later passes read it.
+        if (n.dt_x != Dtype::FP32) xs = load_lanes(c, n.dt_x, n.lanes, xp);
+    }
+    return xs;
 }
 
 void build_norm_columns(NormCtx& n) {
@@ -93,7 +113,7 @@ void build_norm_ln(NormCtx& n, Value* row, Value* base) {
     const auto& p = n.p;
     Value* sum = c.kb.for_range_reduce(n.tid, n.n_vecs, n.block, c.f32(0.0f), [&](Value* k, Value* a) {
         Value* col = col_elem_idx(c, k, n.lanes);
-        for (Value* v : load_lanes(c, n.dt_x, n.lanes, ptr_at(c, p[0], c.b.build_add(base, col), n.esz_x))) {
+        for (Value* v : load_x(n, c.b.build_add(base, col))) {
             a = c.b.build_add(a, v);
         }
         return a;
@@ -109,7 +129,7 @@ void build_norm_ln(NormCtx& n, Value* row, Value* base) {
     });
     Value* var = c.b.build_mul(emit_block_sum_f32(c, n.s_red, sq), n.invd);
     Value* rstd = norm_rsqrt(c, c.b.build_add(var, n.eps_safe));
-    if (n.flags.has_s0 || n.flags.has_s1) {
+    if (!n.mod && (n.flags.has_s0 || n.flags.has_s1)) {
         c.kb.if_then(c.b.build_eq(n.tid, c.i32(0)), [&] {
             if (n.flags.has_s0) c.kb.store_f32(ptr_at(c, p[5], row, 4), mean);
             if (n.flags.has_s1) c.kb.store_f32(ptr_at(c, p[6], row, 4), rstd);
@@ -119,9 +139,13 @@ void build_norm_ln(NormCtx& n, Value* row, Value* base) {
         Value* col = col_elem_idx(c, k, n.lanes);
         Value* idx = c.b.build_add(base, col);
         auto xs = load_lanes(c, n.dt_x, n.lanes, ptr_at(c, p[0], idx, n.esz_x));
-        std::vector<Value*> gs, bs;
+        std::vector<Value*> gs, bs, sc, sh;
         if (n.flags.has_g) gs = load_lanes(c, n.dt_g, n.lanes, ptr_at(c, p[2], col, n.esz_g));
         if (n.flags.has_b) bs = load_lanes(c, n.dt_g, n.lanes, ptr_at(c, p[3], col, n.esz_g));
+        if (n.mod) {
+            sc = load_lanes(c, n.dt_g, n.lanes, ptr_at(c, p[5], col, n.esz_g));
+            sh = load_lanes(c, n.dt_g, n.lanes, ptr_at(c, p[6], col, n.esz_g));
+        }
         std::vector<Value*> xhs(static_cast<std::size_t>(n.lanes));
         std::vector<Value*> ys(static_cast<std::size_t>(n.lanes));
         for (int j = 0; j < n.lanes; ++j) {
@@ -129,8 +153,9 @@ void build_norm_ln(NormCtx& n, Value* row, Value* base) {
             xhs[js] = c.b.build_mul(c.b.build_sub(xs[js], mean), rstd);
             Value* scaled = gs.empty() ? xhs[js] : c.b.build_mul(gs[js], xhs[js]);
             ys[js] = bs.empty() ? scaled : c.b.build_add(scaled, bs[js]);
+            if (n.mod) ys[js] = c.b.build_fma_f32(ys[js], c.b.build_add(sc[js], c.f32(1.0f)), sh[js]);
         }
-        if (n.flags.has_xh) store_lanes(c, n.dt_x, n.lanes, ptr_at(c, p[4], idx, n.esz_x), xhs);
+        if (n.flags.has_xh && !n.res) store_lanes(c, n.dt_x, n.lanes, ptr_at(c, p[4], idx, n.esz_x), xhs);
         store_lanes(c, n.dt_y, n.lanes, ptr_at(c, p[1], idx, n.esz_y), ys);
     });
 }
@@ -138,17 +163,18 @@ void build_norm_ln(NormCtx& n, Value* row, Value* base) {
 void build_norm_rms_l2(NormCtx& n, Value* row, Value* base) {
     Ctx& c = n.c;
     const auto& p = n.p;
+    const bool rms = (n.mode == NORM_RMS || n.mode == NORM_RES_RMS);
     Value* sq = c.kb.for_range_reduce(n.tid, n.n_vecs, n.block, c.f32(0.0f), [&](Value* k, Value* a) {
         Value* col = col_elem_idx(c, k, n.lanes);
-        for (Value* v : load_lanes(c, n.dt_x, n.lanes, ptr_at(c, p[0], c.b.build_add(base, col), n.esz_x))) {
+        for (Value* v : load_x(n, c.b.build_add(base, col))) {
             a = c.b.build_fma_f32(v, v, a);
         }
         return a;
     });
     Value* q = emit_block_sum_f32(c, n.s_red, sq);
-    Value* arg = (n.mode == NORM_RMS) ? c.b.build_fma_f32(q, n.invd, n.eps_safe) : c.b.build_add(q, n.eps_safe);
+    Value* arg = rms ? c.b.build_fma_f32(q, n.invd, n.eps_safe) : c.b.build_add(q, n.eps_safe);
     Value* r = norm_rsqrt(c, arg);
-    if (n.mode == NORM_RMS && n.flags.has_s1) {
+    if (rms && n.flags.has_s1) {
         c.kb.if_then(c.b.build_eq(n.tid, c.i32(0)), [&] { c.kb.store_f32(ptr_at(c, p[6], row, 4), r); });
     }
     c.kb.for_range(n.tid, n.n_vecs, n.block, [&](Value* k) {
@@ -156,7 +182,7 @@ void build_norm_rms_l2(NormCtx& n, Value* row, Value* base) {
         Value* idx = c.b.build_add(base, col);
         auto xs = load_lanes(c, n.dt_x, n.lanes, ptr_at(c, p[0], idx, n.esz_x));
         std::vector<Value*> gs;
-        if (n.mode == NORM_RMS && n.flags.has_g) {
+        if (rms && n.flags.has_g) {
             gs = load_lanes(c, n.dt_g, n.lanes, ptr_at(c, p[2], col, n.esz_g));
         }
         std::vector<Value*> ys(static_cast<std::size_t>(n.lanes));
@@ -357,18 +383,27 @@ Function* build_norm_mir(Module& mod, std::uint32_t mode, Dtype dt_x, Dtype dt_y
         d_f,
         kb.fmax(p[9], c.f32(1e-12f)),
         (mode < NORM_COL_LN) ? kb.shared_alloc_f32(8) : nullptr};
+    n.res = (mode == NORM_RES_LN || mode == NORM_RES_RMS);
+    n.mod = (mode == NORM_LN_MOD);
 
     if (mode >= NORM_COL_LN) {
         build_norm_columns(n);
     } else {
         kb.for_range(kb.ctaid_x(), p[7], kb.nctaid_x(), [&](Value* row) {
             Value* base = c.b.build_mul(row, p[8]);
-            if (mode == NORM_LN)                              build_norm_ln(n, row, base);
-            else if (mode == NORM_RMS || mode == NORM_L2)     build_norm_rms_l2(n, row, base);
-            else if (mode == NORM_LN_BWD)                     build_norm_ln_bwd(n, row, base);
-            else if (mode == NORM_RMS_BWD || mode == NORM_L2_BWD) build_norm_rms_l2_bwd(n, row, base);
-            else if (mode == NORM_SOFTMAX)                    build_norm_softmax(n, base);
-            else                                              build_norm_sm_bwd(n, base);
+            if (mode == NORM_LN || mode == NORM_RES_LN || mode == NORM_LN_MOD) {
+                build_norm_ln(n, row, base);
+            } else if (mode == NORM_RMS || mode == NORM_RES_RMS || mode == NORM_L2) {
+                build_norm_rms_l2(n, row, base);
+            } else if (mode == NORM_LN_BWD) {
+                build_norm_ln_bwd(n, row, base);
+            } else if (mode == NORM_RMS_BWD || mode == NORM_L2_BWD) {
+                build_norm_rms_l2_bwd(n, row, base);
+            } else if (mode == NORM_SOFTMAX) {
+                build_norm_softmax(n, base);
+            } else {
+                build_norm_sm_bwd(n, base);
+            }
         });
     }
     c.b.build_ret_void();

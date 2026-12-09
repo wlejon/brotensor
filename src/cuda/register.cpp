@@ -1,7 +1,9 @@
 // CUDA backend master registration (pure C++ via dynamic Driver API).
 
+#include "cu_mir_cache.h"
 #include "cuda_driver.h"
 #include "detail/cuda_check.h"
+#include "../gpu/ops.h"
 
 #include <brotensor/detail/dispatch.h>
 #include <brotensor/tensor.h>
@@ -30,7 +32,6 @@ void fill_cuda_vtable_codec_quant    (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_resample1d     (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_sample_logits  (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_masked_diffusion(::brotensor::detail::OpsVTable&);
-void fill_cuda_vtable_l2_norm        (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_gated_delta_rule(::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_qwen3_vl_polish(::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_interp2d       (::brotensor::detail::OpsVTable&);
@@ -116,7 +117,6 @@ extern "C" void brotensor_probe_and_register_cuda() {
     dc::fill_cuda_vtable_resample1d(ops);
     dc::fill_cuda_vtable_sample_logits(ops);
     dc::fill_cuda_vtable_masked_diffusion(ops);
-    dc::fill_cuda_vtable_l2_norm(ops);
     dc::fill_cuda_vtable_gated_delta_rule(ops);
     dc::fill_cuda_vtable_qwen3_vl_polish(ops);
     dc::fill_cuda_vtable_interp2d(ops);
@@ -144,6 +144,8 @@ extern "C" void brotensor_probe_and_register_cuda() {
     dc::fill_cuda_vtable_packed_encoder(ops);
     dc::fill_cuda_vtable_linear_ex(ops);
     dc::fill_cuda_vtable_linear_wq(ops);
+    ::brotensor::gpu::register_launcher(DeviceType::CUDA, &dc::launch_mir);
+    ::brotensor::gpu::fill_vtable(ops);
 
     ::brotensor::detail::register_backend(DeviceType::CUDA, ops, dc::cuda_alloc_table());
     dc::register_cuda_graph_backend();

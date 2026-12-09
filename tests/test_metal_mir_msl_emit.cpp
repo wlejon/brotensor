@@ -5,7 +5,7 @@
 // balance, verifies simdgroup_matrix emission for coopmat kernels, and checks
 // static threadgroup allocation sizes against Metal's 32 KiB limit.
 
-#include "../src/metal/mtl_mir_builders.h"
+#include "../src/kernels/mir_key.h"
 #include "../src/vulkan/shaders/op_codes.h"
 
 #include <brass/mir/gpu_opt.hpp>
@@ -20,7 +20,9 @@
 #include <vector>
 
 using brotensor::Dtype;
-using namespace brotensor::detail::metal;
+using brotensor::kernels::MirKey;
+using brotensor::kernels::MirKind;
+using brotensor::kernels::NormMirFlags;
 
 namespace {
 
@@ -79,8 +81,8 @@ std::size_t static_threadgroup_bytes(const std::string& src) {
 
 std::string emit_verified_msl(const std::string& label, const MirKey& k) {
     brass::Module mod("mtl_mir_test");
-    brass::Function* fn = build_metal_mir_function(mod, k);
-    check(fn != nullptr, label + ": build_metal_mir_function returned null");
+    brass::Function* fn = brotensor::kernels::build_mir(mod, k);
+    check(fn != nullptr, label + ": build_mir returned null");
     if (!fn) return {};
 
     const bool tiled =
@@ -95,7 +97,7 @@ std::string emit_verified_msl(const std::string& label, const MirKey& k) {
     brass::optimize_gpu_function(*fn, mod, gopt);
 
     brass::target::MslOptions opts;
-    opts.workgroup_x = metal_mir_block_size(k);
+    opts.workgroup_x = brotensor::kernels::mir_block_size(k);
     brass::target::MslKernel msl = brass::target::MslTarget::compile(*fn, opts);
 
     check(msl.source.find("#include <metal_stdlib>") != std::string::npos,
@@ -138,7 +140,7 @@ int main() {
          "kernel void"},
         {"Norm col_sum f16",
          MirKey{MirKind::Norm, NORM_COL_SUM, Dtype::FP16, Dtype::FP16, 1, Dtype::FP16,
-                pack_norm_flags(true, false, false, false, false), 0},
+                NormMirFlags{.has_g = true}.pack(), 0},
          "threadgroup_barrier"},
         {"Gnorm apply silu bf16",
          MirKey{MirKind::Gnorm, GN_APPLY, Dtype::BF16, Dtype::BF16, 4, Dtype::FP32, 1, 0},

@@ -444,6 +444,13 @@
     X(rope_backward,                           void,  (const ::brotensor::Tensor& dY, int head_dim, int num_heads, int seq_offset, float theta_base,                    \
                                                        ::brotensor::Tensor& dX))                                                                                        \
     X(rms_norm_forward,                        void,  (const ::brotensor::Tensor& X, const ::brotensor::Tensor& gamma, float eps, ::brotensor::Tensor& Y))              \
+    X(residual_rms_norm_forward,               void,  (::brotensor::Tensor& h, const ::brotensor::Tensor& r, const ::brotensor::Tensor& gamma, float eps,              \
+                                                       ::brotensor::Tensor& Y))                                                                                         \
+    X(residual_layernorm_forward,              void,  (::brotensor::Tensor& x, const ::brotensor::Tensor& r, const ::brotensor::Tensor& gamma,                         \
+                                                       const ::brotensor::Tensor& beta, float eps, ::brotensor::Tensor& Y))                                             \
+    X(layernorm_modulate_forward,              void,  (const ::brotensor::Tensor& x, const ::brotensor::Tensor& gamma, const ::brotensor::Tensor& beta,                \
+                                                       const ::brotensor::Tensor& scale, const ::brotensor::Tensor& shift, float eps,                                   \
+                                                       ::brotensor::Tensor& Y))                                                                                         \
     X(rms_norm_backward,                       void,  (const ::brotensor::Tensor& X, const ::brotensor::Tensor& gamma, const ::brotensor::Tensor& dY, float eps,        \
                                                        ::brotensor::Tensor& dX, ::brotensor::Tensor& dGamma))                                                           \
     X(swiglu_forward,                          void,  (const ::brotensor::Tensor& X, ::brotensor::Tensor& Y))                                                           \

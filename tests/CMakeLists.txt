@@ -57,12 +57,7 @@ if(BROTENSOR_HAS_BRASS_JIT)
     brotensor_add_test(brotensor_test_trace_autodiff_jit test_trace_autodiff_jit.cpp)
     target_link_libraries(brotensor_test_trace_autodiff_jit PRIVATE ${BROTENSOR_BRASS_LIB})
 
-    if(TARGET brotensor_metal)
-        brotensor_add_test(brotensor_test_metal_mir_msl_emit test_metal_mir_msl_emit.cpp)
-    else()
-        brotensor_add_test(brotensor_test_metal_mir_msl_emit
-            test_metal_mir_msl_emit.cpp ../src/metal/mtl_mir_builders.cpp)
-    endif()
+    brotensor_add_test(brotensor_test_metal_mir_msl_emit test_metal_mir_msl_emit.cpp)
     target_link_libraries(brotensor_test_metal_mir_msl_emit PRIVATE ${BROTENSOR_BRASS_LIB})
 
     brotensor_add_executable(brotensor_train_inst_opt_model
@@ -368,19 +363,6 @@ if(BROTENSOR_HAS_GPU)
         # and the fused norm+chain kernels — the trace JIT surface the DiT and
         # VAE adoption depends on.
         brotensor_add_test(brotensor_test_jit_trace_dtypes test_jit_trace_dtypes.cpp)
-        # Per-pattern eager / hand-fused / JIT bandwidth comparison. Built but
-        # not a ctest: invoke ./tests/Release/brotensor_bench_jit_fusion.
-        brotensor_add_executable(brotensor_bench_jit_fusion bench_jit_fusion.cpp)
-        brotensor_add_test(brotensor_test_cuda_jit test_cuda_jit.cpp)
-
-        # Fused GEMV JIT benchmark & parity suite
-        brotensor_add_test(brotensor_test_cuda_jit_gemv test_cuda_jit_gemv.cpp)
-
-        # CUDA Graph Runner for JIT kernels suite
-        brotensor_add_test(brotensor_test_cuda_graph_jit test_cuda_graph_jit.cpp)
-
-        # Quantized GEMV (Q8_0 & Q4_K) JIT suite
-        brotensor_add_test(brotensor_test_cuda_jit_quant test_cuda_jit_quant.cpp)
 
         # Public Fused Ops (CPU & GPU) parity test suite
         brotensor_add_test(brotensor_test_ops_fused test_ops_fused.cpp)
@@ -430,8 +412,7 @@ if(BROTENSOR_WITH_VULKAN AND (BROTENSOR_WITH_CUDA OR BROTENSOR_WITH_METAL))
     set(_bt_no_vulkan_rerun
         brotensor_test_cuda_graph brotensor_test_idle brotensor_test_graph_capture_alloc brotensor_test_ops_fused
         brotensor_test_jit_trace_dtypes brotensor_test_streams brotensor_test_linear_rounding
-        brotensor_test_linear_rounding_wmma brotensor_test_multigpu brotensor_test_cuda_jit
-        brotensor_test_cuda_jit_gemv brotensor_test_cuda_graph_jit brotensor_test_cuda_jit_quant)
+        brotensor_test_linear_rounding_wmma brotensor_test_multigpu)
     foreach(_t IN LISTS _bt_tests_after_gpu)
         if(_t IN_LIST _bt_tests_before_gpu OR _t IN_LIST _bt_no_vulkan_rerun OR _t MATCHES "vulkan")
             continue()

@@ -16,6 +16,8 @@
 #include <brotensor/tensor.h>
 
 #import "internal.h"
+#include "mtl_mir_cache.h"
+#include "../gpu/ops.h"
 #include "../jit/kernel_disk_cache.h"
 
 namespace brotensor::detail::metal {
@@ -176,15 +178,7 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.interp2d_backward                           = &dm::interp2d_backward;
     ops.interp2d_forward                            = &dm::interp2d_forward;
     ops.kv_cache_append                             = &dm::kv_cache_append;
-    ops.l2_norm_backward                            = &dm::l2_norm_backward;
-    ops.l2_norm_forward                             = &dm::l2_norm_forward;
     ops.l2_normalize_nchw_forward                   = &dm::l2_normalize_nchw_forward;
-    ops.layernorm_backward                          = &dm::layernorm_backward;
-    ops.layernorm_forward                           = &dm::layernorm_forward;
-    ops.layernorm_forward_inference_batched         = &dm::layernorm_forward_inference_batched;
-    ops.layernorm_forward_inference_batched_fp16    = &dm::layernorm_forward_inference_batched_fp16;
-    ops.layernorm_forward_batched_with_caches       = &dm::layernorm_forward_batched_with_caches;
-    ops.layernorm_backward_batched_with_caches      = &dm::layernorm_backward_batched_with_caches;
     ops.leaky_relu_backward                         = &dm::leaky_relu_backward;
     ops.leaky_relu_forward                          = &dm::leaky_relu_forward;
     ops.linear_backward                             = &dm::linear_backward;
@@ -240,8 +234,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.rows_count_above                            = &dm::rows_count_above;
     ops.rfft                                        = &dm::rfft;
     ops.rfft_backward                               = &dm::rfft_backward;
-    ops.rms_norm_backward                           = &dm::rms_norm_backward;
-    ops.rms_norm_forward                            = &dm::rms_norm_forward;
     ops.rope_apply                                  = &dm::rope_apply;
     ops.rope_apply_perhead                          = &dm::rope_apply_perhead;
     ops.rope_apply_backward                         = &dm::rope_apply_backward;
@@ -278,9 +270,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.snake_backward                              = &dm::snake_backward;
     ops.snake_forward                               = &dm::snake_forward;
     ops.sine_source_forward                         = &dm::sine_source_forward;
-    ops.softmax_backward                            = &dm::softmax_backward;
-    ops.softmax_forward                             = &dm::softmax_forward;
-    ops.softmax_rows_forward                        = &dm::softmax_rows_forward;
     ops.softmax_xent_fused                          = &dm::softmax_xent_fused;
     ops.softmax_xent_fused_batched                  = &dm::softmax_xent_fused_batched;
     ops.bce_with_logits_fused_batched               = &dm::bce_with_logits_fused_batched;
@@ -314,8 +303,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.cos_backward                                = &dm::cos_backward;
     ops.rsqrt_forward                               = &dm::rsqrt_forward;
     ops.rsqrt_backward                              = &dm::rsqrt_backward;
-    ops.pixel_norm_forward                          = &dm::pixel_norm_forward;
-    ops.pixel_norm_backward                         = &dm::pixel_norm_backward;
     ops.bias_act_forward                            = &dm::bias_act_forward;
     ops.bias_act_backward                           = &dm::bias_act_backward;
     ops.upfirdn2d_forward                           = &dm::upfirdn2d_forward;
@@ -330,6 +317,9 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.lstm_forward_train                          = &dm::lstm_forward_train;
     ops.lstm_backward                               = &dm::lstm_backward;
     ops.linear_forward_batched_fp16_act             = &dm::linear_forward_batched_fp16_act;
+
+    ::brotensor::gpu::register_launcher(::brotensor::DeviceType::Metal, &dm::launch_mir);
+    ::brotensor::gpu::fill_vtable(ops);
 
     dm::register_metal_interop_backend();
     ::brotensor::jit::register_pipeline_flush_hook(::brotensor::DeviceType::Metal, [](int) {

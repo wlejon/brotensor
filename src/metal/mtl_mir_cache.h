@@ -2,7 +2,8 @@
 
 // Metal runtime pipeline cache for backend-neutral brass MIR kernels.
 
-#include "mtl_mir_builders.h"
+#include "../gpu/launch.h"
+#include "../kernels/mir_key.h"
 
 #include <brotensor/tensor.h>
 
@@ -11,6 +12,16 @@
 #include <span>
 
 namespace brotensor::detail::metal {
+
+using kernels::MirKey;
+using kernels::MirKind;
+
+// The output tile of cooperative-matrix GEMM config cfg_idx (kGemmCmTiles),
+// without the Objective-C++ op files including the kernel headers.
+struct MetalCmTile {
+    std::uint32_t bm, bn;
+};
+MetalCmTile metal_cm_tile(std::uint32_t cfg_idx) noexcept;
 
 struct MirEntry;
 
@@ -21,6 +32,9 @@ struct MirKernel {
 // Compiles on first use (per key) via brass::target::MslTarget and caches the
 // compiled MTLComputePipelineState.
 MirKernel mir_kernel(const MirKey& key);
+
+// gpu::launch for the Metal device.
+void launch_mir(const gpu::Launch& l, std::span<const gpu::Arg> args);
 
 // Chooses 128-bit (lanes=4 f32 / lanes=8 f16,bf16), 64-bit (lanes=4 f16,bf16),
 // or scalar (lanes=1) based on element count and device pointer alignment.

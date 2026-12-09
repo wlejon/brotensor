@@ -16,7 +16,6 @@
 
 #include "detail/gemm.h"
 
-#include <brotensor/ops/fused.h>
 #include <brotensor/ops/linear.h>
 #include <brotensor/vulkan.h>
 
@@ -253,26 +252,6 @@ void test_linear_ex() {
         }
     }
     dv::set_gemm_override(0);
-    // fused_gemv_swiglu over the two halves of one stacked [gate; up] weight
-    // (the fused GEMV), and over separate weights (the composite).
-    for (Dtype dt : kFloatTypes) {
-        const int K = 256, N = 72;
-        const auto wv = random_values(std::size_t(2 * N) * K, seed++, -1, 1, dt);
-        const auto xv = random_values(std::size_t(K), seed++, -1, 1, dt);
-        const std::vector<float> wg(wv.begin(), wv.begin() + N * K), wu(wv.begin() + N * K, wv.end());
-        const auto want = cpu_linear_ex(wv, nullptr, xv, 1, 2 * N, K, 0, brotensor::kLinearEpiSwiglu, nullptr);
-        Tensor W = upload(wv, 2 * N, K, dt);
-        const std::size_t es = dt == Dtype::FP32 ? 4 : 2;
-        Tensor Wg = Tensor::view(vk(), W.data, N, K, dt);
-        Tensor Wu = Tensor::view(vk(), static_cast<char*>(W.data) + std::size_t(N) * K * es, N, K, dt);
-        Tensor x = upload(xv, 1, K, dt), y, y2;
-        brotensor::fused_gemv_swiglu(x, Wg, Wu, y);
-        close_for(dt, download(y), want, k_atol(K) * 8.0f, 3e-5f, std::string("fused_gemv_swiglu stacked ") + dt_name(dt));
-        brotensor::fused_gemv_swiglu(x, upload(wg, N, K, dt), upload(wu, N, K, dt), y2);
-        // The composite rounds both projections to the dtype before gating.
-        close_for(dt, download(y2), want, k_atol(K) * 8.0f, 3e-5f + 4.0f * dtype_eps(dt),
-                  std::string("fused_gemv_swiglu separate ") + dt_name(dt));
-    }
 }
 
 void test_linear_batched() {

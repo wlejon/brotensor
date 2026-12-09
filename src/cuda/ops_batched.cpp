@@ -144,7 +144,7 @@ void linear_backward_batched(const Tensor& W, const Tensor& X_BD,
     }
 
     if (out_dim > 0) {
-        const std::uint8_t flags = pack_norm_flags(true, false, false, false, false);
+        const std::uint8_t flags = kernels::NormMirFlags{.has_g = true}.pack();
         CUfunction fn = mir_function(
             {MirKind::Norm, std::uint32_t(NORM_COL_SUM), dt, dt, 1, dt, flags});
         const std::uint32_t groups = std::min<std::uint32_t>(
@@ -266,7 +266,7 @@ void linear_backward_batched_amp(const Tensor& W, const Tensor& X_BD,
     }
 
     if (out_dim > 0) {
-        const std::uint8_t flags = pack_norm_flags(true, false, false, false, false);
+        const std::uint8_t flags = kernels::NormMirFlags{.has_g = true}.pack();
         CUfunction fn = mir_function(
             {MirKind::Norm, std::uint32_t(NORM_COL_SUM), Dtype::FP32, Dtype::FP32, 1, Dtype::FP32, flags});
         const std::uint32_t groups = std::min<std::uint32_t>(

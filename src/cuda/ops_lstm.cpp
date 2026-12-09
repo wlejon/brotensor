@@ -60,7 +60,7 @@ void col_sum_accum(const Tensor& X, Tensor& out) {
     const std::uint32_t rows = static_cast<std::uint32_t>(X.rows);
     const std::uint32_t cols = static_cast<std::uint32_t>(X.cols);
     if (rows == 0 || cols == 0) return;
-    const std::uint8_t flags = pack_norm_flags(true, false, false, false, false);
+    const std::uint8_t flags = kernels::NormMirFlags{.has_g = true}.pack();
     CUfunction fn = mir_function(
         {MirKind::Norm, std::uint32_t(NORM_COL_SUM), Dtype::FP32, Dtype::FP32, 1, Dtype::FP32, flags});
     const std::uint32_t groups = std::min((cols + 31u) / 32u, 65535u);

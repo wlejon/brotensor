@@ -7,8 +7,9 @@
 #if BROTENSOR_HAS_CUDA
 
 #include "../cuda/cuda_driver.h"
-#include "../cuda/cuda_jit.h"
 #include "../cuda/cuda_jit_engine.h"
+
+#include <brotensor/ops/fused.h>
 
 #include <algorithm>
 #include <chrono>
@@ -250,22 +251,24 @@ std::shared_ptr<TraceHandleImpl> compile_residual_rmsnorm(const TraceDAG& dag) {
         if (n.inputs.size() > 1) node_gamma = &nodes[static_cast<std::size_t>(n.inputs[1])];
         break;
     }
-    if (!node_rms || !node_add || !node_res) return nullptr;
+    if (!node_rms || !node_add || !node_res || !node_gamma) return nullptr;
 
     const int B = node_add->rows;
     const int D = node_add->cols;
     const float eps = node_rms->scalar > 0.0f ? node_rms->scalar : 1e-5f;
+    const Device dev = Device::cuda(detail::cuda::current_device());
 
-    auto bind = [B, D, eps](void* x, const void* res, const void* gamma, void* y) {
+    auto bind = [B, D, eps, dev](void* x, const void* res, const void* gamma, void* y) {
         auto h = std::make_shared<TraceHandleImpl>();
         h->is_cuda = true;
         h->launch_count = 1;
         h->fusion_name = "residual-rmsnorm";
-        h->execute_fn = [x, res, gamma, y, B, D, eps]() {
-            detail::cuda::jit::launch_fused_residual_rmsnorm_ptx(
-                static_cast<float*>(x), static_cast<const float*>(res),
-                static_cast<const float*>(gamma), static_cast<float*>(y), B, D, eps,
-                cuda_current_stream());
+        h->execute_fn = [x, res, gamma, y, B, D, eps, dev]() {
+            Tensor hx = Tensor::view(dev, x, B, D, Dtype::FP32);
+            const Tensor r = Tensor::view(dev, const_cast<void*>(res), B, D, Dtype::FP32);
+            const Tensor g = Tensor::view(dev, const_cast<void*>(gamma), 1, D, Dtype::FP32);
+            Tensor out = Tensor::view(dev, y, B, D, Dtype::FP32);
+            fused_residual_rmsnorm(hx, r, g, eps, out);
         };
         return h;
     };

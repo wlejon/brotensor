@@ -308,11 +308,6 @@ void broadcast_mul(const Tensor& X, const Tensor& v, Tensor& Y) {
 void threshold_u8(const Tensor& X, float t, Tensor& Y);
 void build_causal_mask_row(int L, int q, Tensor& mask);
 void build_slot_mask(const Tensor& x, int offset, int K, int stride, Tensor& mask);
-void rms_norm_forward(const Tensor& X, const Tensor& gamma, float eps, Tensor& Y);
-void rms_norm_backward(const Tensor& X, const Tensor& gamma, const Tensor& dY,
-                       float eps, Tensor& dX, Tensor& dGamma);
-void pixel_norm_forward(const Tensor& X, float eps, Tensor& Y);
-void pixel_norm_backward(const Tensor& X, const Tensor& dY, float eps, Tensor& dX);
 
 void fill_cuda_vtable_elementwise(::brotensor::detail::OpsVTable& v) {
     v.relu_forward             = &relu_forward;
@@ -347,9 +342,7 @@ void fill_cuda_vtable_elementwise(::brotensor::detail::OpsVTable& v) {
     v.geglu_exact_backward     = &geglu_exact_backward;
     v.build_slot_mask          = &build_slot_mask;
     v.build_causal_mask_row    = &build_causal_mask_row;
-    v.rms_norm_forward         = &rms_norm_forward;
-    v.rms_norm_backward        = &rms_norm_backward;
-    v.swiglu_forward           = &swiglu_forward;
+    v.swiglu_forward          = &swiglu_forward;
     v.swiglu_backward          = &swiglu_backward;
 }
 
@@ -369,8 +362,6 @@ void fill_cuda_vtable_stylegan_elementwise(::brotensor::detail::OpsVTable& v) {
     v.cos_backward        = &cos_backward;
     v.rsqrt_forward       = &rsqrt_forward;
     v.rsqrt_backward      = &rsqrt_backward;
-    v.pixel_norm_forward  = &pixel_norm_forward;
-    v.pixel_norm_backward = &pixel_norm_backward;
 }
 
 }  // namespace brotensor::detail::cuda

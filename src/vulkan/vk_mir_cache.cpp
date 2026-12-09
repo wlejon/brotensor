@@ -1,40 +1,6 @@
 #include "vk_mir_cache.h"
 
-#include "../kernels/mir_attn_small.h"
-#include "shaders/op_codes.h"
-#include "../kernels/mir_audio.h"
-#include "../kernels/mir_conv_cm.h"
-#include "../kernels/mir_conv_direct.h"
-#include "../kernels/mir_copy.h"
-#include "../kernels/mir_delta.h"
-#include "../kernels/mir_dft64.h"
-#include "../kernels/mir_diffusion.h"
 #include "../jit/kernel_disk_cache.h"
-#include "../kernels/mir_elementwise.h"
-#include "../kernels/mir_fa_bwd.h"
-#include "../kernels/mir_fa_bwd_cm.h"
-#include "../kernels/mir_fa_cm.h"
-#include "../kernels/mir_fa_rows.h"
-#include "../kernels/mir_gemm_cm.h"
-#include "../kernels/mir_gemm_simt.h"
-#include "../kernels/mir_gemv.h"
-#include "../kernels/mir_gemv_q.h"
-#include "../kernels/mir_gnorm.h"
-#include "../kernels/mir_lstm.h"
-#include "../kernels/mir_misc.h"
-#include "../kernels/mir_norm.h"
-#include "../kernels/mir_quant_helpers.h"
-#include "../kernels/mir_reduce.h"
-#include "../kernels/mir_remap.h"
-#include "../kernels/mir_resample.h"
-#include "../kernels/mir_resample_bwd.h"
-#include "../kernels/mir_rope.h"
-#include "../kernels/mir_scatter.h"
-#include "../kernels/mir_select.h"
-#include "../kernels/mir_spectral.h"
-#include "../kernels/mir_topk.h"
-#include "../kernels/mir_vision.h"
-#include "../kernels/mir_xent.h"
 
 #include <brass/mir/gpu_opt.hpp>
 #include <brass/mir/module.hpp>
@@ -48,6 +14,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 
@@ -55,35 +22,14 @@ namespace brotensor::detail::vulkan {
 
 namespace {
 
-struct MirKeyHash {
-    std::size_t operator()(const MirKey& k) const noexcept {
-        std::size_t h = static_cast<std::size_t>(k.kind);
-        h = (h * 1315423911u) ^ k.op;
-        h = (h * 1315423911u) ^ (static_cast<std::size_t>(k.dt0) << 16) ^
-            (static_cast<std::size_t>(k.dt1) << 8) ^ static_cast<std::size_t>(k.dt2);
-        h = (h * 1315423911u) ^ (static_cast<std::size_t>(k.lanes) << 8) ^ k.flags;
-        h = (h * 1315423911u) ^ static_cast<std::size_t>(k.aux ^ (k.aux >> 32));
-        return h;
-    }
-};
-
 struct MirCache {
     std::mutex mu;
-    std::unordered_map<MirKey, std::unique_ptr<brass::target::SpirvKernel>, MirKeyHash> map;
+    std::unordered_map<MirKey, std::unique_ptr<brass::target::SpirvKernel>, kernels::MirKeyHash> map;
 };
 
 MirCache& mir_cache() {
     static auto* c = new MirCache();
     return *c;
-}
-
-std::uint32_t block_for(const MirKey& k) {
-    if (k.kind == MirKind::FillBytes) return kernels::kFillBlock;
-    if (k.kind == MirKind::FaRows) return kernels::kFaRowsBlock;
-    if (k.kind == MirKind::FaBwd) return static_cast<std::uint32_t>(k.lanes);
-    if (k.kind == MirKind::GemmCm || k.kind == MirKind::ConvCm) return kernels::kGemmCmTiles[k.op & 3u].wg;
-    if (k.kind == MirKind::FaCm || k.kind == MirKind::FaBwdCm) return static_cast<std::uint32_t>(k.lanes) * 32u;
-    return kernels::kEwBlock;
 }
 
 std::string mir_disk_signature(const MirKey& k, std::uint32_t block) {
@@ -104,7 +50,7 @@ bool vk_mir_receipt_enabled() noexcept {
 }
 
 const brass::target::SpirvKernel* compile_mir(const MirKey& k) {
-    const std::uint32_t blk = block_for(k);
+    const std::uint32_t blk = kernels::mir_block_size(k);
 #if BROTENSOR_HAS_BRASS_JIT
     const std::string sig = mir_disk_signature(k, blk);
     const bool check_receipt = vk_mir_receipt_enabled();
@@ -132,232 +78,7 @@ const brass::target::SpirvKernel* compile_mir(const MirKey& k) {
     }
 #endif
     brass::Module mod("vk_mir");
-    brass::Function* fn = nullptr;
-    switch (k.kind) {
-        case MirKind::Unary:      fn = kernels::build_unary_mir(mod, k.op, k.dt0, k.lanes); break;
-        case MirKind::Binary:     fn = kernels::build_binary_mir(mod, k.op, k.dt0, k.dt1, k.lanes); break;
-        case MirKind::ActBwd:     fn = kernels::build_act_bwd_mir(mod, k.op, k.dt0, k.lanes); break;
-        case MirKind::Bias:       fn = kernels::build_bias_mir(mod, k.op, k.dt0, k.lanes); break;
-        case MirKind::Cast:       fn = kernels::build_cast_mir(mod, k.dt0, k.dt1, k.lanes); break;
-        case MirKind::Glu:        fn = kernels::build_glu_mir(mod, k.op, k.dt0, k.dt1, k.lanes); break;
-        case MirKind::Rowvec:     fn = kernels::build_rowvec_mir(mod, k.op, k.dt0, k.lanes); break;
-        case MirKind::SumRows:    fn = kernels::build_sum_rows_mir(mod, k.dt0, k.lanes); break;
-        case MirKind::ArgmaxRows: fn = kernels::build_argmax_rows_mir(mod, k.dt0, k.flags != 0, k.lanes); break;
-        case MirKind::SumCols:    fn = kernels::build_sum_cols_mir(mod, k.dt0, k.lanes); break;
-        case MirKind::Norm:
-            fn = kernels::build_norm_mir(
-                mod, k.op, k.dt0, k.dt1, k.dt2, kernels::NormMirFlags::unpack(k.flags), k.lanes);
-            break;
-        case MirKind::Rope:       fn = kernels::build_rope_mir(mod, k.op, k.flags != 0, k.dt0); break;
-        case MirKind::FillBytes:  fn = kernels::build_fill_bytes_mir(mod); break;
-        case MirKind::Copy2d:     fn = kernels::build_copy2d_mir(mod, static_cast<int>(k.op), k.lanes); break;
-        case MirKind::Transpose:  fn = kernels::build_transpose_mir(mod, static_cast<int>(k.op)); break;
-        case MirKind::ScatterAdd: fn = kernels::build_scatter_add_mir(mod, k.op, k.dt0); break;
-        case MirKind::Gnorm:      fn = kernels::build_gnorm_mir(mod, k.op, k.dt0, k.flags != 0, k.lanes); break;
-        case MirKind::Bnorm:      fn = kernels::build_bnorm_mir(mod, k.op); break;
-        case MirKind::Sampler:    fn = kernels::build_sampler_mir(mod, k.op, k.dt0, k.dt1, k.lanes); break;
-        case MirKind::Philox:     fn = kernels::build_philox_mir(mod, k.op); break;
-        case MirKind::Remap:      fn = kernels::build_remap_mir(mod, k.op, k.lanes); break;
-        case MirKind::Resample: {
-            const bool align = (k.flags & 1u) != 0;
-            const int imode = static_cast<int>(k.flags >> 1);
-            fn = kernels::build_resample_mir(mod, k.op, k.dt0, align, imode);
-            break;
-        }
-        case MirKind::ResampleBwd:
-            fn = kernels::build_resample_bwd_mir(mod, k.op, k.dt0, static_cast<std::uint32_t>(k.flags));
-            break;
-        case MirKind::Lstm:
-            fn = k.op == kernels::kLstmStepOp
-                ? kernels::build_lstm_step_mir(mod, k.dt0)
-                : kernels::build_lstm_mir(mod, k.op, (k.flags & 1u) != 0, (k.flags & 2u) != 0);
-            break;
-        case MirKind::DeltaRule:
-            fn = kernels::build_delta_rule_mir(mod, k.op, static_cast<std::uint32_t>(k.flags));
-            break;
-        case MirKind::Xent:
-            fn = kernels::build_xent_mir(mod, k.op, (k.flags & 1u) != 0, (k.flags & 2u) != 0);
-            break;
-        case MirKind::Topk:
-            fn = kernels::build_topk_mir(mod, k.op, k.dt0);
-            break;
-        case MirKind::SelectSample:
-            fn = kernels::build_select_sample_mir(mod, k.flags != 0);
-            break;
-        case MirKind::SelectCounter:
-            fn = kernels::build_select_counter_mir(mod);
-            break;
-        case MirKind::SelectCommit:
-            fn = kernels::build_select_commit_mir(mod);
-            break;
-        case MirKind::SelectMd:
-            fn = kernels::build_select_md_mir(
-                mod, (k.flags & 1u) != 0, (k.flags & 2u) != 0, (k.flags & 4u) != 0);
-            break;
-        case MirKind::Misc:
-            fn = kernels::build_misc_mir(mod, k.op, k.dt0, k.flags != 0);
-            break;
-        case MirKind::Vision:
-            fn = kernels::build_vision_mir(mod, k.op, k.dt0, (k.flags & 1u) != 0, (k.flags & 2u) != 0);
-            break;
-        case MirKind::Audio:
-            fn = kernels::build_audio_mir(mod, k.op, k.dt0, k.flags & 0x0fu, (k.flags & 0x10u) != 0);
-            break;
-        case MirKind::Spectral:
-            fn = (k.op == SP_STFT_FFT || k.op == SP_ISTFT_FFT)  // flags = log2 n_fft
-                ? kernels::build_spectral_mir(mod, k.op, k.flags, false, false)
-                : kernels::build_spectral_mir(
-                      mod, k.op, k.flags & 0x03u, (k.flags & 0x04u) != 0, (k.flags & 0x08u) != 0);
-            break;
-        case MirKind::AttnAux:
-            fn = kernels::build_attn_aux_mir(mod, k.op, k.dt0, k.flags != 0);
-            break;
-        case MirKind::AttnBwd:
-            fn = kernels::build_attn_bwd_mir(mod, (k.flags & 1u) != 0, (k.flags & 2u) != 0);
-            break;
-        case MirKind::FaCombine:
-            fn = kernels::build_fa_combine_mir(mod, k.dt0);
-            break;
-        case MirKind::AttnSoftmax:
-            fn = kernels::build_attn_softmax_mir(
-                mod, k.dt0, k.op, (k.flags & 1u) != 0, (k.flags & 2u) != 0, (k.flags & 4u) != 0);
-            break;
-        case MirKind::ConvDirect:
-            fn = kernels::build_conv_direct_mir(mod, k.op, k.dt0, k.flags != 0);
-            break;
-        case MirKind::GemmRowscale:
-            fn = kernels::build_gemm_rowscale_mir(mod, k.dt0, (k.flags & 1u) != 0, (k.flags & 2u) != 0);
-            break;
-        case MirKind::WqRows:
-            fn = kernels::build_wq_rows_mir(mod, k.op, k.dt0, k.flags != 0);
-            break;
-        case MirKind::Dequant:
-            fn = kernels::build_dequant_mir(mod, k.op, k.flags != 0);
-            break;
-        case MirKind::Gemv:
-            fn = kernels::build_gemv_mir(
-                mod, k.dt0, k.dt1, k.dt2,
-                k.op & 0x0fu, (k.op >> 4) & 0x0fu, (k.op >> 8) & 0x0fu,
-                (k.flags & 1u) != 0, (k.flags & 2u) != 0);
-            break;
-        case MirKind::GemmSimt: {
-            const auto dt_bias = static_cast<Dtype>((k.op >> 8) & 0xffu);
-            fn = kernels::build_gemm_simt_mir(
-                mod, k.dt0, k.dt1, k.dt2, dt_bias,
-                (k.flags & 1u) != 0, k.op & 0x0fu, (k.op >> 4) & 0x0fu,
-                (k.flags & 2u) != 0, (k.flags & 4u) != 0, (k.flags & 8u) != 0);
-            break;
-        }
-        case MirKind::ConvSimt: {
-            const auto byte = [&](int s) -> int { return static_cast<int>((k.aux >> (s * 8)) & 0xffu); };
-            fn = kernels::build_conv_simt_mir(
-                mod, k.dt0, (k.flags & 1u) != 0, (k.flags & 2u) != 0, (k.flags & 4u) != 0,
-                byte(0), byte(1), byte(2), byte(3), byte(4), byte(5), byte(6), byte(7),
-                k.op & 0x0fu);
-            break;
-        }
-        case MirKind::GemvQ: {
-            const std::uint32_t fmt = k.op & 0x0fu;
-            const std::uint32_t mb = (k.op >> 4) & 0x0fu;
-            const std::uint32_t lpr = k.lanes;
-            const std::uint32_t unr = (k.op >> 8) & 0x0fu;
-            const std::uint32_t nr = (k.op >> 12) & 0x0fu;
-            const std::uint32_t act = (k.op >> 16) & 0x0fu;
-            const std::uint32_t epi = (k.op >> 20) & 0x0fu;
-            fn = kernels::build_gemv_q_mir(
-                mod, k.dt0, fmt, mb, lpr, (k.flags & 1u) != 0, (k.flags & 2u) != 0,
-                unr, nr, act, epi);
-            break;
-        }
-        case MirKind::FaRows:
-            fn = kernels::build_fa_rows_mir(
-                mod, k.dt0, k.op, k.lanes, static_cast<std::uint32_t>(k.aux),
-                (k.flags & 1u) != 0, (k.flags & 2u) != 0, (k.flags & 4u) != 0,
-                (k.flags & 8u) != 0, (k.flags & 16u) != 0);
-            break;
-        case MirKind::FaBwd: {
-            const std::uint32_t hd = k.op & 0xffffu;
-            const std::uint32_t hdp = (k.op >> 16) & 0xffffu;
-            const std::uint32_t br = static_cast<std::uint32_t>(k.aux & 0xffffu);
-            const std::uint32_t bc = static_cast<std::uint32_t>((k.aux >> 16) & 0xffffu);
-            const std::uint32_t mode = k.flags & 0x0fu;
-            const bool has_mask = (k.flags & 0x10u) != 0;
-            const std::uint32_t pass = (k.flags >> 5) & 0x01u;
-            fn = kernels::build_fa_bwd_mir(mod, k.dt0, k.lanes, hd, hdp, br, bc, mode, has_mask, pass);
-            break;
-        }
-        case MirKind::Dft64:
-            fn = kernels::build_dft64_mir(mod, k.op, (k.flags & 1u) != 0, (k.flags & 2u) != 0);
-            break;
-        case MirKind::GemmCm: {
-            kernels::GemmCmSpec s;
-            s.dt_a = k.dt0;
-            s.dt_b = k.dt1;
-            s.dt_c = k.dt2;
-            s.cfg_idx = k.op & 3u;
-            s.epi = (k.op >> 4) & 0x0fu;
-            s.act = (k.op >> 8) & 0x0fu;
-            s.qb = (k.op >> 12) & 0x0fu;
-            s.ta = (k.flags & 1u) != 0;
-            s.nb = (k.flags & 2u) != 0;
-            s.vec = (k.flags & 4u) != 0;
-            s.direct = (k.flags & 8u) != 0;
-            s.has_bias = (k.flags & 16u) != 0;
-            s.scale_a = (k.flags & 32u) != 0;
-            s.swizzle = (k.flags & 64u) != 0;
-            fn = kernels::build_gemm_cm_mir(mod, s);
-            break;
-        }
-        case MirKind::ConvCm: {
-            const auto byte = [&](int sh) -> int { return static_cast<int>((k.aux >> (sh * 8)) & 0xffu); };
-            kernels::ConvCmSpec s;
-            s.dt = k.dt0;
-            s.cfg_idx = k.op & 3u;
-            s.act = (k.op >> 4) & 0x0fu;
-            s.bvec = (k.op >> 8) & 0x03u;
-            s.qa = (k.op >> 12) & 0x0fu;
-            s.avec = (k.flags & 1u) != 0;
-            s.direct = (k.flags & 2u) != 0;
-            s.has_bias = (k.flags & 4u) != 0;
-            s.rowch = (k.flags & 8u) != 0;
-            s.accum = (k.flags & 16u) != 0;
-            s.kh = byte(0); s.kw = byte(1); s.sh = byte(2); s.sw = byte(3);
-            s.ph = byte(4); s.pw = byte(5); s.dh = byte(6); s.dw = byte(7);
-            fn = kernels::build_conv_cm_mir(mod, s);
-            break;
-        }
-        case MirKind::FaCm: {
-            kernels::FaCmSpec s;
-            s.dt = k.dt0;
-            s.hd = k.op & 0xffffu;
-            s.bc = (k.op >> 16) & 0xffu;
-            s.mode = (k.op >> 24) & 0x0fu;
-            s.nsg = k.lanes;
-            s.has_mask = (k.flags & 1u) != 0;
-            s.vec = (k.flags & 2u) != 0;
-            s.direct = (k.flags & 4u) != 0;
-            s.split = (k.flags & 8u) != 0;
-            s.head_swizzle = (k.flags & 16u) != 0;
-            s.has_softcap = (k.flags & 32u) != 0;
-            fn = kernels::build_fa_cm_mir(mod, s);
-            break;
-        }
-        case MirKind::FaBwdCm: {
-            kernels::FaBwdCmSpec s;
-            s.dt = k.dt0;
-            s.hd = k.op & 0xffffu;
-            s.bn = (k.op >> 16) & 0xffu;
-            s.mode = (k.op >> 24) & 0x0fu;
-            s.pass = (k.op >> 28) & 0x03u;
-            s.nsg = k.lanes;
-            s.has_mask = (k.flags & 1u) != 0;
-            s.vec = (k.flags & 2u) != 0;
-            s.areg = (k.flags & 4u) != 0;
-            s.agnostic = (k.flags & 8u) != 0;
-            fn = kernels::build_fa_bwd_cm_mir(mod, s);
-            break;
-        }
-    }
+    brass::Function* fn = kernels::build_mir(mod, k);
     {
         const bool cm_loop =
             (k.kind == MirKind::GemmCm || k.kind == MirKind::ConvCm ||
@@ -428,7 +149,7 @@ MirKernel mir_kernel(DeviceCtx& d, const MirKey& key, std::uint32_t req_subgroup
         if (auto it = cache.map.find(key); it != cache.map.end()) spv = it->second.get();
     }
     if (!spv) spv = compile_mir(key);
-    return MirKernel{spv, jit_pipeline(d, *spv, block_for(key), req_subgroup)};
+    return MirKernel{spv, jit_pipeline(d, *spv, kernels::mir_block_size(key), req_subgroup)};
 }
 
 int mir_vec_lanes(Dtype dt, std::uint32_t n, std::uint64_t a0, std::uint64_t a1,
@@ -909,6 +630,25 @@ void mir_dispatch_args(DeviceCtx& d, const MirKernel& mk, std::uint32_t gx,
                        std::span<const std::int32_t> ints,
                        std::span<const float> flts) {
     mir_dispatch_args_3d(d, mk, gx, 1u, 1u, ptrs, ints, flts);
+}
+
+void launch_mir(const gpu::Launch& l, std::span<const gpu::Arg> args) {
+    DeviceCtx& d = device(l.dev.index);
+    const MirKernel mk = mir_kernel(d, l.key);
+    if (args.size() > mk.spv->params.size()) {
+        throw std::runtime_error("brotensor: vulkan launch_mir: more arguments than kernel parameters");
+    }
+    std::array<std::uint8_t, 128> buf{};
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const gpu::Arg& a = args[i];
+        switch (a.kind) {
+            case gpu::Arg::Kind::Ptr: put_param(buf, *mk.spv, i, gpu::addr(a.p)); break;
+            case gpu::Arg::Kind::I32: put_param(buf, *mk.spv, i, a.i); break;
+            case gpu::Arg::Kind::U64: put_param(buf, *mk.spv, i, a.u); break;
+            case gpu::Arg::Kind::F32: put_param(buf, *mk.spv, i, a.f); break;
+        }
+    }
+    jit_dispatch(d, mk.pipe, buf.data(), l.grid.x, l.grid.y, l.grid.z);
 }
 
 }  // namespace brotensor::detail::vulkan

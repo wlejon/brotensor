@@ -3,10 +3,6 @@
 #include <brotensor/ops.h>
 #include "../cpu/cpu_jit.h"
 
-#if BROTENSOR_HAS_CUDA
-#include "../cuda/cuda_jit.h"
-#endif
-
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -206,22 +202,8 @@ Tensor operator/(const Tensor& a, const Tensor& b) {
         const float* p_b = b.ptr();
         int n = a.size();
         for (int i = 0; i < n; ++i) p_out[i] /= p_b[i];
-    } else if (a.device.is_vulkan()) {
-        brotensor::div_inplace(out, b);
     } else {
-#if BROTENSOR_HAS_CUDA
-        if (a.device.is_cuda()) {
-            detail::cuda::jit::launch_elementwise_div_ptx(
-                out.ptr(),
-                b.ptr(),
-                a.size()
-            );
-        } else {
-            throw std::runtime_error("brotensor: elementwise eager div on GPU requires CUDA backend");
-        }
-#else
-        throw std::runtime_error("brotensor: elementwise eager div on GPU requires CUDA backend");
-#endif
+        brotensor::div_inplace(out, b);
     }
     return out;
 }
@@ -495,20 +477,8 @@ Tensor modulate(const Tensor& x, const Tensor& scale, const Tensor& shift) {
     Tensor out = Tensor::empty_on(x.device, x.rows, x.cols, x.dtype);
     if (x.is_host()) {
         detail::cpu::jit::modulate(x.ptr(), scale.ptr(), shift.ptr(), out.ptr(), x.rows, x.cols);
-    } else if (x.device.is_vulkan()) {
-        brotensor::modulate(x, scale, shift, out);
     } else {
-#if BROTENSOR_HAS_CUDA
-        detail::cuda::jit::launch_modulate_ptx(
-            static_cast<const float*>(x.data),
-            static_cast<const float*>(scale.data),
-            static_cast<const float*>(shift.data),
-            static_cast<float*>(out.data),
-            x.rows, x.cols
-        );
-#else
-        throw std::runtime_error("brotensor: modulate on GPU requires CUDA backend");
-#endif
+        brotensor::modulate(x, scale, shift, out);
     }
     return out;
 }

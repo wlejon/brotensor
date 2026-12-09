@@ -9,6 +9,7 @@
 
 #include "detail/gemm.h"
 #include "detail/kernels.h"
+#include "../gpu/ops.h"
 
 #include <brotensor/detail/dispatch.h>
 #include <brotensor/ops.h>
@@ -21,7 +22,7 @@ namespace brotensor::detail::vulkan {
 using ::brotensor::Dtype;
 using ::brotensor::Tensor;
 
-void column_sum_accumulate(const Tensor& X, Tensor& out);   // ops_norm.cpp
+using ::brotensor::gpu::column_sum_accumulate;
 
 namespace {
 

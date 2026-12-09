@@ -7,6 +7,8 @@
 #include "detail/device.h"
 #include "detail/kernels.h"
 #include "detail/pipelines.h"
+#include "vk_mir_cache.h"
+#include "../gpu/ops.h"
 #include "../jit/kernel_disk_cache.h"
 
 #include <brotensor/detail/dispatch.h>
@@ -24,7 +26,6 @@ void fill_vulkan_vtable_elementwise(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_copy(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_reduce(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_linear(::brotensor::detail::OpsVTable& v);
-void fill_vulkan_vtable_norm(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_rope(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_glu(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_attention(::brotensor::detail::OpsVTable& v);
@@ -75,7 +76,6 @@ void probe_and_register() {
     dv::fill_vulkan_vtable_copy(ops);
     dv::fill_vulkan_vtable_reduce(ops);
     dv::fill_vulkan_vtable_linear(ops);
-    dv::fill_vulkan_vtable_norm(ops);
     dv::fill_vulkan_vtable_rope(ops);
     dv::fill_vulkan_vtable_glu(ops);
     dv::fill_vulkan_vtable_attention(ops);
@@ -99,6 +99,8 @@ void probe_and_register() {
     dv::fill_vulkan_vtable_misc(ops);
     dv::fill_vulkan_vtable_delta(ops);
     dv::fill_vulkan_vtable_vision(ops);
+    ::brotensor::gpu::register_launcher(::brotensor::DeviceType::VULKAN, &dv::launch_mir);
+    ::brotensor::gpu::fill_vtable(ops);
     ::brotensor::detail::register_backend(::brotensor::DeviceType::VULKAN, ops,
                                           dv::vulkan_alloc_table());
     dv::register_vulkan_graph_backend();

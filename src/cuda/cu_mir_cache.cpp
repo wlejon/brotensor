@@ -1,11 +1,15 @@
 #include "cu_mir_cache.h"
 
-#include "cu_mir_builders.h"
 #include "cuda_driver.h"
 #include "cuda_jit_engine.h"
+#include "cuda_profile.h"
 #include "../jit/kernel_disk_cache.h"
+#include "../kernels/mir_conv_mma.h"
 #include "../kernels/mir_copy.h"
 #include "../kernels/mir_elementwise.h"
+#include "../kernels/mir_fa_fused_mma.h"
+#include "../kernels/mir_gemm_mma.h"
+#include "../kernels/mir_gemm_quant_mma.h"
 #include "../kernels/mir_gnorm.h"
 #include "../kernels/mir_norm.h"
 #include "../kernels/mir_reduce.h"
@@ -32,21 +36,9 @@ namespace brotensor::detail::cuda {
 
 namespace {
 
-struct MirKeyHash {
-    std::size_t operator()(const MirKey& k) const noexcept {
-        std::size_t h = static_cast<std::size_t>(k.kind);
-        h = (h * 1315423911u) ^ k.op;
-        h = (h * 1315423911u) ^ (static_cast<std::size_t>(k.dt0) << 16) ^
-            (static_cast<std::size_t>(k.dt1) << 8) ^ static_cast<std::size_t>(k.dt2);
-        h = (h * 1315423911u) ^ (static_cast<std::size_t>(k.lanes) << 8) ^ k.flags;
-        h = (h * 1315423911u) ^ static_cast<std::size_t>(k.aux ^ (k.aux >> 32));
-        return h;
-    }
-};
-
 struct MirCache {
     std::mutex mu;
-    std::unordered_map<MirKey, CUfunction, MirKeyHash> map;
+    std::unordered_map<MirKey, CUfunction, kernels::MirKeyHash> map;
     std::unordered_map<CUfunction, std::uint32_t> dyn_smem;
 };
 
@@ -89,6 +81,57 @@ double ms_since(std::chrono::steady_clock::time_point t) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
 }
 
+}  // namespace
+
+#if BROTENSOR_HAS_BRASS_CUDA_JIT
+void configure_mir_ptx_options(const MirKey& k, brass::target::PtxOptions& opts) {
+    if (k.kind == MirKind::GemmMma || k.kind == MirKind::GemmMmaNn) {
+        const auto cfg = static_cast<std::size_t>(k.op & 0x0fu);
+        const kernels::GemmMmaCfg& tc = kernels::kGemmMmaCfgs[cfg < 4u ? cfg : 0u];
+        opts.maxntid[0] = tc.threads;
+        opts.minnctapersm = tc.min_ctas_per_sm;
+    } else if (k.kind == MirKind::GemmSkinny) {
+        opts.maxntid[0] = 256u;
+        opts.minnctapersm = 1u;
+    } else if (k.kind == MirKind::GemmQuantMma) {
+        const auto cfg = static_cast<std::size_t>((k.op >> 4) & 0x0fu);
+        const kernels::GemmQuantMmaCfg& tc = kernels::kGemmQuantMmaCfgs[cfg < 2u ? cfg : 0u];
+        opts.maxntid[0] = tc.threads;
+        opts.minnctapersm = tc.min_ctas_per_sm;
+    } else if (k.kind == MirKind::Conv2dInt8wMma) {
+        opts.maxntid[0] = 128u;
+        opts.minnctapersm = 3u;
+    } else if (k.kind == MirKind::Conv2dMma) {
+        const auto cfg = static_cast<std::size_t>((k.op >> 4) & 0x0fu);
+        const kernels::Conv2dMmaCfg& tc = kernels::kConv2dMmaCfgs[cfg < 2u ? cfg : 0u];
+        opts.maxntid[0] = tc.threads;
+        opts.minnctapersm = tc.min_ctas_per_sm;
+    } else if (k.kind == MirKind::Conv2dIgemmF32 && k.op == 1u) {
+        const kernels::Conv2dMmaCfg& tc = kernels::kConv2dMmaCfgs[(k.flags & 8u) != 0 ? 1 : 0];
+        opts.maxntid[0] = tc.threads;
+        opts.minnctapersm = tc.min_ctas_per_sm;
+    } else if (k.kind == MirKind::Conv2dIgemmF32) {
+        opts.maxntid[0] = 256u;
+        opts.minnctapersm = 2u;
+    } else if (k.kind == MirKind::DecodeGqa) {
+        opts.maxntid[0] = 128u;
+        opts.minnctapersm = 2u;
+    } else if (k.kind == MirKind::FaFusedMma) {
+        const std::uint32_t pad = kernels::fa_fused_pad_hd(k.op);
+        opts.maxntid[0] = kernels::kFaFusedThreads;
+        opts.minnctapersm = (pad <= 96u) ? 2u : 1u;
+    } else if (k.kind == MirKind::FaPackedMma) {
+        opts.maxntid[0] = 128u;
+        opts.minnctapersm = 2u;
+    } else if (k.kind == MirKind::FaVarlenF32) {
+        opts.maxntid[0] = 256u;
+        opts.minnctapersm = 1u;
+    }
+}
+#endif
+
+namespace {
+
 bool ptr_ok(std::uintptr_t p, Dtype dt, int lanes) {
     if (p == 0) return true;
     const std::uintptr_t req =
@@ -129,7 +172,7 @@ CUfunction compile_mir(const MirKey& k, int dev) {
             tier = "compile";
             auto t = clock::now();
             brass::Module mod("cu_mir");
-            brass::Function* fn = build_mir_kernel(mod, k);
+            brass::Function* fn = kernels::build_mir(mod, k);
             ms_build = ms_since(t);
             t = clock::now();
             {
@@ -744,6 +787,29 @@ void mir_dispatch_args(CUfunction fn, std::uint32_t gx, std::uint32_t block_x,
                        std::span<const std::int32_t> ints,
                        std::span<const float> flts) {
     mir_dispatch_args_3d(fn, gx, 1u, 1u, block_x, ptrs, ints, flts, 0);
+}
+
+void launch_mir(const gpu::Launch& l, std::span<const gpu::Arg> args) {
+    constexpr std::size_t kMaxArgs = 32;
+    if (args.size() > kMaxArgs) throw std::runtime_error("brotensor: launch_mir: too many kernel arguments");
+    CUfunction fn = mir_function(l.key);
+    // One slot per argument, 8 bytes each: the driver reads each parameter
+    // through its pointer at the size the PTX signature declares.
+    std::array<std::uint64_t, kMaxArgs> storage{};
+    std::array<void*, kMaxArgs> params{};
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const gpu::Arg& a = args[i];
+        switch (a.kind) {
+            case gpu::Arg::Kind::Ptr: storage[i] = static_cast<CUdeviceptr>(gpu::addr(a.p)); break;
+            case gpu::Arg::Kind::I32: std::memcpy(&storage[i], &a.i, sizeof(a.i)); break;
+            case gpu::Arg::Kind::U64: storage[i] = a.u; break;
+            case gpu::Arg::Kind::F32: std::memcpy(&storage[i], &a.f, sizeof(a.f)); break;
+        }
+        params[i] = &storage[i];
+    }
+    if ((l.bytes > 0.0 || l.flops > 0.0) && prof::active()) prof::work(l.flops, l.bytes, false);
+    launch_kernel_3d(fn, l.grid.x, l.grid.y, l.grid.z, kernels::mir_block_size(l.key), params.data(), l.op,
+                     l.smem);
 }
 
 }  // namespace brotensor::detail::cuda

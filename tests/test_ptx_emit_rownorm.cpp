@@ -2,7 +2,7 @@
 // must be the two-pass sum of squared deviations from the mean (AGENTS.md's
 // numerical rule), never E[x^2] - E[x]^2. The emitter is plain C++ writing
 // PTX, so this runs everywhere; whether ptxas accepts the result and the
-// device agrees needs a CUDA build on an NVIDIA GPU (test_cuda_jit.cpp).
+// device agrees needs a CUDA build on an NVIDIA GPU (test_jit_trace_dtypes.cpp).
 //
 // For every LayerNorm entry (vector and scalar; one warp per row and several;
 // x as an input, as a stored pre-chain output that is read back, and as a

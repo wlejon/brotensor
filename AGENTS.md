@@ -33,13 +33,13 @@ ctest --test-dir build -C Release --output-on-failure
 ## Architecture & Directory Map
 
 - `include/brotensor/`: `tensor.h` (`Tensor`, `Device`, `Dtype` incl. `FP8_E4M3` & GGUF quants), `ops.h` + `ops/*.h` (incl. `ops/fused.h`), `runtime.h`, `safetensors.h`, `gguf.h`, `json.h`, `cuda_graph.h`, `kernel_interop.h`, `vulkan.h`, `metal_interop.h`, `profile.h`, `trace.h`/`trace_*.h`, `kernel_cache.h`, `multi_gpu.h`, `backward_verify.h`, `api.h`, `detail/{op_table.h,dispatch.h,string_hash.h,cpu/}`.
-- `src/`: `tensor.cpp`, `dispatch.cpp`, `init.cpp`, `ops.cpp`, `safetensors.cpp`, `gguf.cpp`, `cpu/` (always-built scalar FP32 reference), `kernels/mir_*.{h,cpp}` (105 single-source Brass MIR GPU kernel builders shared across Vulkan SPIR-V, CUDA PTX, and Metal MSL), `jit/` (trace JIT + disk cache), `cuda/` (`.cpp` only, zero `.cu`), `metal/` (`.mm` + `mtl_mir_builders.cpp`), `vulkan/` (`.cpp` only, zero GLSL), `api/` (`brotensor_api`).
+- `src/`: `tensor.cpp`, `dispatch.cpp`, `init.cpp`, `ops.cpp`, `safetensors.cpp`, `gguf.cpp`, `cpu/` (always-built scalar FP32 reference), `kernels/mir_*.{h,cpp}` (single-source Brass MIR GPU kernel builders shared across Vulkan SPIR-V, CUDA PTX, and Metal MSL; `mir_key.h` is the one `MirKey`/`MirKind` and `mir_build.cpp` the one builder table every backend compiles from), `gpu/` (ops written once for every GPU backend over `gpu::launch`, which each backend implements and registers), `gpu_common/` (shared host-side validation), `jit/` (trace JIT + disk cache), `cuda/` (`.cpp` only, zero `.cu`), `metal/` (`.mm`), `vulkan/` (`.cpp` only, zero GLSL), `api/` (`brotensor_api`).
 - `docs/`: [api.md](docs/api.md), [architecture.md](docs/architecture.md), [op-coverage.md](docs/op-coverage.md), [testing.md](docs/testing.md), [vulkan.md](docs/vulkan.md).
 
 ## Key Rules & Invariants
 
 - **Single-source Brass MIR GPU kernels:** Author GPU kernels once in `src/kernels/mir_*.{h,cpp}` using `brass::codegen::KernelBuilder`; never add `.cu`, raw `.metal`, or `.glsl` shaders.
-- **One canonical op table:** Add new ops to the matching `include/brotensor/ops/<category>.h` and `BROTENSOR_FOR_EACH_OP` in `include/brotensor/detail/op_table.h`, then register in `src/{cpu,cuda,vulkan}/register.cpp` and `src/metal/register.mm`.
+- **One canonical op table:** Add new ops to the matching `include/brotensor/ops/<category>.h` and `BROTENSOR_FOR_EACH_OP` in `include/brotensor/detail/op_table.h`, then register in `src/cpu/register.cpp` and, for the GPU, once in a `src/gpu/` fill function (`gpu::fill_vtable`); an op with a backend-specific tuned path registers in that backend's `register` file instead.
 - **CPU is FP32-only:** Implement the full FP32 forward+backward surface on CPU as the parity reference; leave FP16/BF16/FP8/INT8-W8A16/GGUF-quant slots null on CPU.
 - **Numerically stable reductions:** Always compute variance in two passes (sum of squared deviations from the mean), never one-pass `E[x^2] - E[x]^2` (`tests/test_layernorm_stability.cpp`).
 - **No hot-path mutexes:** Keep dispatch, kernel launch, and stream recording free of global mutex contention; use lock-free/per-stream structures on hot paths.

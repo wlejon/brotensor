@@ -4,7 +4,6 @@
 // validates every lowered PTX function with ptx::verify) with zero NVIDIA GPU
 // or CUDA driver required.
 
-#include "../src/cuda/cu_mir_builders.h"
 #include "../src/cuda/cu_mir_cache.h"
 #include "../src/jit/kernel_disk_cache.h"
 #include "../src/vulkan/shaders/op_codes.h"
@@ -43,8 +42,8 @@ bool is_mma_loop_kind(MirKind kind) noexcept {
 
 std::string emit_verified_ptx(const std::string& label, const MirKey& k) {
     brass::Module mod("cuda_mir_test");
-    brass::Function* fn = build_mir_kernel(mod, k);
-    check(fn != nullptr, label + ": build_mir_kernel returned null");
+    brass::Function* fn = brotensor::kernels::build_mir(mod, k);
+    check(fn != nullptr, label + ": build_mir returned null");
     if (!fn) return {};
 
     brass::GpuOptOptions gopt;
@@ -105,7 +104,7 @@ int main() {
          ".entry"},
         {"Norm RMS f16",
          MirKey{MirKind::Norm, NORM_RMS, Dtype::FP16, Dtype::FP16, 4, Dtype::FP16,
-                pack_norm_flags(true, false, false, false, false), 0},
+                brotensor::kernels::NormMirFlags{.has_g = true}.pack(), 0},
          "bar.sync"},
         {"RoPE theta bf16",
          MirKey{MirKind::Rope, ROPE_THETA, Dtype::BF16, Dtype::BF16, 1, Dtype::FP32, 0, 0},

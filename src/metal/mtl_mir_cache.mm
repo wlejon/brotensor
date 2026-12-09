@@ -3,8 +3,9 @@
 // Include Brass headers BEFORE Objective-C / Metal headers to avoid macro
 // collisions (Objective-C defines `NO`, <mach/machine.h> collides with enums).
 
-#include "mtl_mir_builders.h"
 #include "../jit/kernel_disk_cache.h"
+#include "../kernels/mir_gemm_cm.h"
+#include "../kernels/mir_key.h"
 
 #include <brass/mir/gpu_opt.hpp>
 #include <brass/mir/module.hpp>
@@ -19,6 +20,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <unordered_map>
 
 namespace brotensor::detail::metal {
@@ -35,23 +37,16 @@ struct MirEntry {
     id<MTLComputePipelineState> pso = nil;
 };
 
-namespace {
+MetalCmTile metal_cm_tile(std::uint32_t cfg_idx) noexcept {
+    const auto& t = kernels::kGemmCmTiles[cfg_idx & 3u];
+    return {t.bm, t.bn};
+}
 
-struct MirKeyHash {
-    std::size_t operator()(const MirKey& k) const noexcept {
-        std::size_t h = static_cast<std::size_t>(k.kind);
-        h = (h * 1315423911u) ^ k.op;
-        h = (h * 1315423911u) ^ (static_cast<std::size_t>(k.dt0) << 16) ^
-            (static_cast<std::size_t>(k.dt1) << 8) ^ static_cast<std::size_t>(k.dt2);
-        h = (h * 1315423911u) ^ (static_cast<std::size_t>(k.lanes) << 8) ^ k.flags;
-        h = (h * 1315423911u) ^ static_cast<std::size_t>(k.aux ^ (k.aux >> 32));
-        return h;
-    }
-};
+namespace {
 
 struct MirCache {
     std::mutex mu;
-    std::unordered_map<MirKey, std::unique_ptr<MirEntry>, MirKeyHash> map;
+    std::unordered_map<MirKey, std::unique_ptr<MirEntry>, kernels::MirKeyHash> map;
 };
 
 MirCache& mir_cache() {
@@ -72,12 +67,12 @@ std::string mtl_disk_signature(const MirKey& k, std::uint32_t block) {
 }
 
 const MirEntry* compile_mir(const MirKey& k) {
-    const std::uint32_t blk = metal_mir_block_size(k);
+    const std::uint32_t blk = kernels::mir_block_size(k);
     const std::string disk_sig = mtl_disk_signature(k, blk);
     auto entry = std::make_unique<MirEntry>();
     if (!jit::KernelDiskCache::instance().load_msl_kernel(disk_sig, entry->msl)) {
         brass::Module mod("mtl_mir");
-        brass::Function* fn = build_metal_mir_function(mod, k);
+        brass::Function* fn = kernels::build_mir(mod, k);
         {
             // Apple's LLVM Metal compiler runs full optimization over emitted MSL;
             // keep Brass deterministic MIR optimization (CSE, GVN, LICM, fdiv-pow2, FMA)
@@ -640,6 +635,27 @@ void mir_dispatch_args_3d(const MirKernel& mk, std::uint32_t gx, std::uint32_t g
     for (std::int32_t v : ints) put_scalar(buf, e.msl, s++, v);
     for (float f : flts) put_scalar(buf, e.msl, s++, f);
     submit_mir_ptrs(e, gx, gy, gz, op, ptrs.data(), ptrs.size(), buf);
+}
+
+void launch_mir(const gpu::Launch& l, std::span<const gpu::Arg> args) {
+    const MirEntry& e = *mir_kernel(l.key).entry;
+    // MSL binds the pointer parameters as buffers 0..n-1 and packs the
+    // scalars, in order, into one argument buffer after them.
+    std::array<const void*, 32> ptrs{};
+    std::size_t np = 0, ns = 0;
+    std::array<std::uint8_t, 128> buf{};
+    for (const gpu::Arg& a : args) {
+        switch (a.kind) {
+            case gpu::Arg::Kind::Ptr:
+                if (np == ptrs.size()) throw std::runtime_error("brotensor: metal launch_mir: too many pointers");
+                ptrs[np++] = a.p;
+                break;
+            case gpu::Arg::Kind::I32: put_scalar(buf, e.msl, ns++, a.i); break;
+            case gpu::Arg::Kind::U64: put_scalar(buf, e.msl, ns++, a.u); break;
+            case gpu::Arg::Kind::F32: put_scalar(buf, e.msl, ns++, a.f); break;
+        }
+    }
+    submit_mir_ptrs(e, l.grid.x, l.grid.y, l.grid.z, l.op, ptrs.data(), np, buf);
 }
 
 void mir_dispatch_args(const MirKernel& mk, std::uint32_t gx, const char* op,

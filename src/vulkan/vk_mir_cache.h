@@ -4,6 +4,8 @@
 
 #include "detail/device.h"
 #include "vulkan_jit.h"
+#include "../gpu/launch.h"
+#include "../kernels/mir_key.h"
 
 #include <brotensor/tensor.h>
 
@@ -12,75 +14,8 @@
 
 namespace brotensor::detail::vulkan {
 
-enum class MirKind : std::uint8_t {
-    Unary = 0,
-    Binary = 1,
-    ActBwd = 2,
-    Bias = 3,
-    Cast = 4,
-    Glu = 5,
-    Rowvec = 6,
-    SumRows = 7,
-    ArgmaxRows = 8,
-    SumCols = 9,
-    Norm = 10,
-    Rope = 11,
-    FillBytes = 12,
-    Copy2d = 13,
-    Transpose = 14,
-    ScatterAdd = 15,
-    Gnorm = 16,
-    Bnorm = 17,
-    Sampler = 18,
-    Philox = 19,
-    Remap = 20,
-    Resample = 21,
-    ResampleBwd = 22,
-    Lstm = 23,
-    DeltaRule = 24,
-    Xent = 25,
-    Topk = 26,
-    SelectSample = 27,
-    SelectCounter = 28,
-    SelectCommit = 29,
-    SelectMd = 30,
-    Misc = 31,
-    Vision = 32,
-    Audio = 33,
-    Spectral = 34,
-    AttnAux = 35,
-    AttnBwd = 36,
-    FaCombine = 37,
-    AttnSoftmax = 38,
-    ConvDirect = 39,
-    GemmRowscale = 40,
-    WqRows = 41,
-    Dequant = 42,
-    Gemv = 43,
-    GemmSimt = 44,
-    ConvSimt = 45,
-    GemvQ = 46,
-    FaRows = 47,
-    FaBwd = 48,
-    Dft64 = 49,
-    GemmCm = 50,
-    ConvCm = 51,
-    FaCm = 52,
-    FaBwdCm = 53,
-};
-
-struct MirKey {
-    MirKind kind = MirKind::Unary;
-    std::uint32_t op = 0;
-    Dtype dt0 = Dtype::FP32;
-    Dtype dt1 = Dtype::FP32;
-    std::uint8_t lanes = 1;
-    Dtype dt2 = Dtype::FP32;
-    std::uint8_t flags = 0;
-    std::uint64_t aux = 0;
-
-    bool operator==(const MirKey& o) const noexcept = default;
-};
+using kernels::MirKey;
+using kernels::MirKind;
 
 struct MirKernel {
     const brass::target::SpirvKernel* spv = nullptr;
@@ -88,6 +23,9 @@ struct MirKernel {
 };
 
 MirKernel mir_kernel(DeviceCtx& d, const MirKey& key, std::uint32_t req_subgroup = 0);
+
+// gpu::launch for Vulkan devices.
+void launch_mir(const gpu::Launch& l, std::span<const gpu::Arg> args);
 
 int mir_vec_lanes(Dtype dt, std::uint32_t n, std::uint64_t a0, std::uint64_t a1 = 0,
                   std::uint64_t a2 = 0, std::uint64_t a3 = 0);

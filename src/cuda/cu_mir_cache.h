@@ -1,10 +1,16 @@
 #pragma once
 
-// CUDA runtime JIT cache for backend-neutral brass MIR kernels (Waves 1 & 2).
+// CUDA runtime JIT cache for backend-neutral brass MIR kernels.
 
 #include "cuda_driver.h"
+#include "../gpu/launch.h"
+#include "../kernels/mir_key.h"
 
 #include <brotensor/tensor.h>
+
+#if BROTENSOR_HAS_BRASS_CUDA_JIT
+#include <brass/target/ptx_target.hpp>
+#endif
 
 #include <algorithm>
 #include <cstdint>
@@ -12,97 +18,20 @@
 
 namespace brotensor::detail::cuda {
 
-enum class MirKind : std::uint8_t {
-    Unary = 0,
-    Binary = 1,
-    ActBwd = 2,
-    Bias = 3,
-    Cast = 4,
-    Glu = 5,
-    Rowvec = 6,
-    SumRows = 7,
-    ArgmaxRows = 8,
-    SumCols = 9,
-    Norm = 10,
-    Rope = 11,
-    FillBytes = 12,
-    Copy2d = 13,
-    Transpose = 14,
-    ScatterAdd = 15,
-    Gnorm = 16,
-    Bnorm = 17,
-    Sampler = 18,
-    Philox = 19,
-    Remap = 20,
-    Resample = 21,
-    ResampleBwd = 22,
-    Lstm = 23,
-    DeltaRule = 24,
-    Xent = 25,
-    Topk = 26,
-    SelectSample = 27,
-    SelectCounter = 28,
-    SelectMd = 29,
-    SelectCommit = 30,
-    Misc = 31,
-    Vision = 32,
-    Audio = 33,
-    Spectral = 34,
-    AttnAux = 35,
-    AttnBwd = 36,
-    FaCombine = 37,
-    AttnSoftmax = 38,
-    ConvDirect = 39,
-    GemmRowscale = 40,
-    WqRows = 41,
-    Dequant = 42,
-    Gemv = 43,
-    GemmSimt = 44,
-    ConvSimt = 45,
-    GemvQ = 46,
-    FaRows = 47,
-    FaBwd = 48,
-    FilteredLrelu = 49,
-    GemmMma = 50,
-    GemmSplitkReduce = 51,
-    GemmSkinny = 52,
-    LinearBwd = 53,
-    GemmMmaNn = 54,
-    GemmQuantMma = 55,
-    Conv2dInt8wMma = 56,
-    Int8QuantAux = 57,
-    Conv2dMma = 58,
-    Conv2dIgemmF32 = 59,
-    ConvAux = 60,
-    DecodeGqa = 61,
-    FaFusedMma = 62,
-    FaPackedMma = 63,
-    FaVarlenF32 = 64,
-    FaAux = 65,
-};
+using kernels::MirKey;
+using kernels::MirKind;
 
-struct MirKey {
-    MirKind kind = MirKind::Unary;
-    std::uint32_t op = 0;
-    Dtype dt0 = Dtype::FP32;
-    Dtype dt1 = Dtype::FP32;
-    std::uint8_t lanes = 1;
-    Dtype dt2 = Dtype::FP32;
-    std::uint8_t flags = 0;
-    std::uint64_t aux = 0;
-
-    bool operator==(const MirKey& o) const noexcept = default;
-};
-
-inline std::uint8_t pack_norm_flags(bool has_g, bool has_b, bool has_xh,
-                                    bool has_s0, bool has_s1) noexcept {
-    return static_cast<std::uint8_t>(
-        (has_g ? 1 : 0) | (has_b ? 2 : 0) | (has_xh ? 4 : 0) |
-        (has_s0 ? 8 : 0) | (has_s1 ? 16 : 0));
-}
+#if BROTENSOR_HAS_BRASS_CUDA_JIT
+// Launch bounds for the tensor-core kernels: the thread count each is built
+// for and how many CTAs a multiprocessor should hold, so ptxas sizes registers.
+void configure_mir_ptx_options(const MirKey& k, brass::target::PtxOptions& opts);
+#endif
 
 // Lowers, compiles (on first use per key), and caches CUfunction via CudaJitEngine.
 CUfunction mir_function(const MirKey& key);
+
+// gpu::launch for CUDA devices (the current device, which dispatch has set).
+void launch_mir(const gpu::Launch& l, std::span<const gpu::Arg> args);
 
 // Chooses 128-bit (lanes=4 f32 / lanes=8 f16,bf16), 64-bit (lanes=4 f16,bf16),
 // or scalar (lanes=1) based on element count and pointer alignment.

@@ -14,13 +14,12 @@ endif()
 
 file(GLOB_RECURSE _files RELATIVE "${BROTENSOR_ROOT}"
     "${BROTENSOR_ROOT}/src/kernels/*"
+    "${BROTENSOR_ROOT}/src/vulkan/shaders/op_codes.h"
     "${BROTENSOR_ROOT}/src/jit/gpu_mir*"
     "${BROTENSOR_ROOT}/src/jit/ptx_emit*"
     "${BROTENSOR_ROOT}/src/jit/spirv_emit*"
     "${BROTENSOR_ROOT}/src/jit/msl_emit*"
-    "${BROTENSOR_ROOT}/src/cuda/cu_mir_builders.*"
     "${BROTENSOR_ROOT}/src/cuda/cu_mir_cache.*"
-    "${BROTENSOR_ROOT}/src/metal/mtl_mir_builders.*"
     "${BROTENSOR_ROOT}/src/metal/mtl_mir_cache.*"
     "${BROTENSOR_ROOT}/src/vulkan/vk_mir_cache.*")
 function(_hash_file_list _out_var)

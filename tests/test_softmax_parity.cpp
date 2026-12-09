@@ -95,8 +95,7 @@ bool throws_not_device_pointer(Fn&& fn) {
     try {
         fn();
     } catch (const std::runtime_error& e) {
-        return std::string(e.what()).find("mask is not a Metal device pointer") !=
-               std::string::npos;
+        return std::string(e.what()).find("is not a Metal device pointer") != std::string::npos;
     }
     return false;
 }

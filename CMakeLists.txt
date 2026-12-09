@@ -125,13 +125,12 @@ endif()
 
 file(GLOB_RECURSE _brotensor_kernel_fp_inputs CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/kernels/*"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/shaders/op_codes.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/jit/gpu_mir*"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/jit/ptx_emit*"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/jit/spirv_emit*"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/jit/msl_emit*"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/cuda/cu_mir_builders.*"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/cuda/cu_mir_cache.*"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/metal/mtl_mir_builders.*"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/metal/mtl_mir_cache.*"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/vk_mir_cache.*")
 set(_brotensor_kernel_fp_cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/brotensor_kernel_fingerprint.cpp")
@@ -317,6 +316,9 @@ elseif(TARGET brass)
         src/jit/gpu_mir_emit_rownorm.cpp
         src/jit/ptx_emit.cpp
         src/jit/msl_emit.cpp
+        src/gpu/launch.cpp
+        src/gpu/ops_norm.cpp
+        src/kernels/mir_build.cpp
         src/kernels/mir_math.cpp
         src/kernels/mir_elementwise.cpp
         src/kernels/mir_reduce.cpp
@@ -395,7 +397,6 @@ if(BROTENSOR_WITH_CUDA)
         src/cuda/gemm.cpp
         src/cuda/fp16_matmul.cpp
         src/cuda/cu_mir_cache.cpp
-        src/cuda/cu_mir_builders.cpp
         src/cuda/ops_attention_bwd.cpp
         src/cuda/ops_attention_proj.cpp
         src/cuda/ops_attention_relpos.cpp
@@ -452,10 +453,6 @@ if(BROTENSOR_WITH_CUDA)
         src/cuda/register.cpp
         src/cuda/cuda_driver.cpp
         src/cuda/cuda_profile.cpp
-        src/cuda/cuda_jit.cpp
-        src/cuda/cuda_jit_gemv.cpp
-        src/cuda/cuda_graph_jit.cpp
-        src/cuda/cuda_jit_quant.cpp
         src/cuda/kernel_interop_cuda.cpp
         src/jit/trace_compiler_cuda.cpp
     )
@@ -497,7 +494,6 @@ if(BROTENSOR_WITH_METAL)
         src/metal/linear_ex.mm
         src/metal/linear_wq.mm
         src/metal/packed_encoder.mm
-        src/metal/layernorm.mm
         src/metal/attention.mm
         src/metal/attention_bwd.mm
         src/metal/loss.mm
@@ -538,7 +534,6 @@ if(BROTENSOR_WITH_METAL)
     )
     add_library(brotensor_metal STATIC
         ${_BROTENSOR_METAL_SRCS}
-        src/metal/mtl_mir_builders.cpp
     )
     set_source_files_properties(${_BROTENSOR_METAL_SRCS}
         PROPERTIES

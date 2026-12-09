@@ -80,34 +80,6 @@ void reference_layernorm_modulate(const float* X, const float* gamma, const floa
     }
 }
 
-void reference_gemv_swiglu(const float* X, const float* W_gate, const float* W_up,
-                           float* Y, int N, int K) {
-    for (int n = 0; n < N; ++n) {
-        float dot_gate = 0.0f;
-        float dot_up = 0.0f;
-        const float* wg = W_gate + n * K;
-        const float* wu = W_up + n * K;
-        for (int k = 0; k < K; ++k) {
-            dot_gate += wg[k] * X[k];
-            dot_up += wu[k] * X[k];
-        }
-        float silu = dot_gate / (1.0f + std::exp(-dot_gate));
-        Y[n] = silu * dot_up;
-    }
-}
-
-void reference_gemv_residual(const float* X, const float* W_down, const float* res,
-                             float* Y, int N, int K) {
-    for (int n = 0; n < N; ++n) {
-        float dot = 0.0f;
-        const float* wd = W_down + n * K;
-        for (int k = 0; k < K; ++k) {
-            dot += wd[k] * X[k];
-        }
-        Y[n] = dot + res[n];
-    }
-}
-
 void test_residual_rmsnorm() {
     std::printf("  Testing fused_residual_rmsnorm...\n");
     SplitMix64 rng(42);
@@ -267,113 +239,13 @@ void test_layernorm_modulate() {
     }
 }
 
-void test_gemv_swiglu() {
-    std::printf("  Testing fused_gemv_swiglu...\n");
-    SplitMix64 rng(2026);
-    const std::vector<std::pair<int, int>> shapes = {
-        {128, 256}, {256, 512}, {1024, 2048}
-    };
-
-    for (auto [N, K] : shapes) {
-        Tensor x_cpu = Tensor::zeros_on(Device::CPU, 1, K);
-        Tensor w_gate_cpu = Tensor::zeros_on(Device::CPU, N, K);
-        Tensor w_up_cpu = Tensor::zeros_on(Device::CPU, N, K);
-        Tensor out_cpu = Tensor::empty_on(Device::CPU, 1, N);
-
-        fill_random(x_cpu, rng, 0.5f);
-        fill_random(w_gate_cpu, rng, 0.1f);
-        fill_random(w_up_cpu, rng, 0.1f);
-
-        std::vector<float> ref_out(N);
-        reference_gemv_swiglu(x_cpu.ptr(), w_gate_cpu.ptr(), w_up_cpu.ptr(),
-                              ref_out.data(), N, K);
-
-        brotensor::fused_gemv_swiglu(x_cpu, w_gate_cpu, w_up_cpu, out_cpu);
-
-        for (int i = 0; i < N; ++i) {
-            BT_CHECK(std::fabs(out_cpu.ptr()[i] - ref_out[i]) < 1e-3f);
-        }
-
-        if (bt_parity::gpu_device() != Device::CPU) {
-            Tensor x_dev = x_cpu.to(bt_parity::gpu_device());
-            Tensor w_gate_dev = w_gate_cpu.to(bt_parity::gpu_device());
-            Tensor w_up_dev = w_up_cpu.to(bt_parity::gpu_device());
-            Tensor out_dev = Tensor::empty_on(bt_parity::gpu_device(), 1, N);
-
-            brotensor::fused_gemv_swiglu(x_dev, w_gate_dev, w_up_dev, out_dev);
-            brotensor::sync_all();
-
-            Tensor out_back = out_dev.to(Device::CPU);
-            compare_tensors(out_cpu, out_back, "fused_gemv_swiglu (GPU)", 1e-4f, 1e-4f);
-        }
-    }
-}
-
-void test_gemv_residual() {
-    std::printf("  Testing fused_gemv_residual...\n");
-    SplitMix64 rng(9999);
-    const std::vector<std::pair<int, int>> shapes = {
-        {128, 256}, {256, 512}, {1024, 2048}
-    };
-
-    for (auto [N, K] : shapes) {
-        Tensor x_cpu = Tensor::zeros_on(Device::CPU, 1, K);
-        Tensor w_down_cpu = Tensor::zeros_on(Device::CPU, N, K);
-        Tensor res_cpu = Tensor::zeros_on(Device::CPU, 1, N);
-        Tensor out_cpu = Tensor::empty_on(Device::CPU, 1, N);
-
-        fill_random(x_cpu, rng, 0.5f);
-        fill_random(w_down_cpu, rng, 0.1f);
-        fill_random(res_cpu, rng, 1.0f);
-
-        std::vector<float> ref_out(N);
-        reference_gemv_residual(x_cpu.ptr(), w_down_cpu.ptr(), res_cpu.ptr(),
-                                ref_out.data(), N, K);
-
-        brotensor::fused_gemv_residual(x_cpu, w_down_cpu, res_cpu, out_cpu);
-
-        for (int i = 0; i < N; ++i) {
-            BT_CHECK(std::fabs(out_cpu.ptr()[i] - ref_out[i]) < 1e-3f);
-        }
-
-        // Test in-place aliasing (out == res)
-        Tensor res_inplace = res_cpu.clone();
-        brotensor::fused_gemv_residual(x_cpu, w_down_cpu, res_inplace, res_inplace);
-        for (int i = 0; i < N; ++i) {
-            BT_CHECK(std::fabs(res_inplace.ptr()[i] - ref_out[i]) < 1e-3f);
-        }
-
-        if (bt_parity::gpu_device() != Device::CPU) {
-            Tensor x_dev = x_cpu.to(bt_parity::gpu_device());
-            Tensor w_down_dev = w_down_cpu.to(bt_parity::gpu_device());
-            Tensor res_dev = res_cpu.to(bt_parity::gpu_device());
-            Tensor out_dev = Tensor::empty_on(bt_parity::gpu_device(), 1, N);
-
-            brotensor::fused_gemv_residual(x_dev, w_down_dev, res_dev, out_dev);
-            brotensor::sync_all();
-
-            Tensor out_back = out_dev.to(Device::CPU);
-            compare_tensors(out_cpu, out_back, "fused_gemv_residual (GPU)", 1e-4f, 1e-4f);
-
-            // In-place on GPU
-            Tensor res_dev_inplace = res_cpu.to(bt_parity::gpu_device());
-            brotensor::fused_gemv_residual(x_dev, w_down_dev, res_dev_inplace, res_dev_inplace);
-            brotensor::sync_all();
-            Tensor res_back = res_dev_inplace.to(Device::CPU);
-            compare_tensors(out_cpu, res_back, "fused_gemv_residual in-place (GPU)", 1e-4f, 1e-4f);
-        }
-    }
-}
-
-// ── 16-bit operands on Vulkan ──────────────────────────────────────────────
+// ── 16-bit operands on the GPU ─────────────────────────────────────────────
 //
 // (Vulkan runs when BROTENSOR_TEST_GPU=vulkan selects it: ctest's
-// brotensor_test_ops_fused_vulkan.) None of the five ops has a
-// Vulkan-specific kernel except the stacked-weight
-// SwiGLU GEMV (linear_forward_batched_ex's epilogue); everything else is the
-// eager composition, which is what has to be right at FP16 / BF16 too. The
-// reference is FP32 over the same rounded inputs, so the tolerance only has
-// to admit the 16-bit stores along the way.
+// brotensor_test_ops_fused_vulkan.) Each op is one MIR kernel on every GPU
+// backend, which has to be right at FP16 / BF16 too. The reference is FP32
+// over the same rounded inputs, so the tolerance only has to admit the 16-bit
+// stores along the way.
 
 float round16(Dtype dt, float v) {
     return dt == Dtype::BF16 ? brotensor::bf16_bits_to_fp32(brotensor::fp32_to_bf16_bits(v))
@@ -413,8 +285,8 @@ Tensor host(const std::vector<float>& v, int rows, int cols) {
     return Tensor::from_host_on(Device::CPU, v.data(), rows, cols);
 }
 
-void test_fused_16bit_vulkan() {
-    if (!bt_parity::gpu_device().is_vulkan()) return;
+void test_fused_16bit_gpu() {
+    if (bt_parity::gpu_device() == Device::CPU) return;
     for (Dtype dt : {Dtype::FP16, Dtype::BF16}) {
         const char* dn = dt == Dtype::BF16 ? "bf16" : "fp16";
         std::printf("  Testing fused ops at %s on %s...\n", dn, brotensor::to_string(bt_parity::gpu_device()).c_str());
@@ -463,41 +335,6 @@ void test_fused_16bit_vulkan() {
             compare_tensors(host(ref, B, D), download16(out), "layernorm_modulate (16-bit)",
                             2 * tol, 2 * tol);
         }
-        // SwiGLU GEMV: separate weights (eager composition) and the two halves
-        // of one stacked weight (the fused GEMV kernel).
-        {
-            const int N = 320, K = 512;
-            auto hx = random16(dt, rng, K, 0.5f);
-            auto hw = random16(dt, rng, 2 * N * K, 0.1f);
-            std::vector<float> ref(N);
-            reference_gemv_swiglu(hx.data(), hw.data(), hw.data() + N * K, ref.data(), N, K);
-            Tensor x = upload16(dt, hx, 1, K);
-            Tensor w = upload16(dt, hw, 2 * N, K);
-            const size_t half = static_cast<size_t>(N) * K * 2;
-            Tensor wg = Tensor::view(w.device, w.data, N, K, dt);
-            Tensor wu = Tensor::view(w.device, static_cast<char*>(w.data) + half, N, K, dt);
-            Tensor out_stacked = Tensor::empty_on(w.device, 1, N, dt);
-            brotensor::fused_gemv_swiglu(x, wg, wu, out_stacked);
-            compare_tensors(host(ref, 1, N), download16(out_stacked),
-                            "gemv_swiglu stacked (16-bit)", tol, tol);
-            Tensor wg2 = wg.clone(), wu2 = wu.clone();
-            Tensor out_split = Tensor::empty_on(w.device, 1, N, dt);
-            brotensor::fused_gemv_swiglu(x, wg2, wu2, out_split);
-            compare_tensors(host(ref, 1, N), download16(out_split),
-                            "gemv_swiglu separate (16-bit)", tol, tol);
-        }
-        // GEMV + residual
-        {
-            const int N = 320, K = 512;
-            auto hx = random16(dt, rng, K, 0.5f), hw = random16(dt, rng, N * K, 0.1f);
-            auto hr = random16(dt, rng, N, 0.5f);
-            std::vector<float> ref(N);
-            reference_gemv_residual(hx.data(), hw.data(), hr.data(), ref.data(), N, K);
-            Tensor out;
-            brotensor::fused_gemv_residual(upload16(dt, hx, 1, K), upload16(dt, hw, N, K),
-                                           upload16(dt, hr, 1, N), out);
-            compare_tensors(host(ref, 1, N), download16(out), "gemv_residual (16-bit)", tol, tol);
-        }
     }
 }
 
@@ -514,9 +351,7 @@ int main() {
         test_residual_rmsnorm();
         test_residual_layernorm();
         test_layernorm_modulate();
-        test_gemv_swiglu();
-        test_gemv_residual();
-        test_fused_16bit_vulkan();
+        test_fused_16bit_gpu();
     } catch (const std::exception& e) {
         std::fprintf(stderr, "Exception during test: %s\n", e.what());
         return 1;

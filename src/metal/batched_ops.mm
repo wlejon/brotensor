@@ -89,7 +89,7 @@ void linear_backward_batched(const Tensor& W, const Tensor& X_BD,
         metal_impl::launch_matmul_abt_mixed(g);
     }
     if (out_dim > 0) {
-        const std::uint8_t flags = pack_norm_flags(true, false, false, false, false);
+        const std::uint8_t flags = kernels::NormMirFlags{.has_g = true}.pack();
         const MirKernel mk = mir_kernel(
             {MirKind::Norm, std::uint32_t(NORM_COL_SUM), W.dtype, W.dtype, 1, W.dtype, flags});
         const std::uint32_t groups = std::min<std::uint32_t>(
