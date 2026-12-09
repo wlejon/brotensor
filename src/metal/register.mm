@@ -125,18 +125,13 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.conv_transpose2d_backward_input             = &dm::conv_transpose2d_backward_input;
     ops.conv_transpose2d_backward_weight            = &dm::conv_transpose2d_backward_weight;
     ops.conv_transpose2d_forward                    = &dm::conv_transpose2d_forward;
-    ops.ddim_step                                   = &dm::ddim_step;
     ops.dequant_q4k_to_fp16                         = &dm::dequant_q4k_to_fp16;
     ops.dequant_q6k_to_fp16                         = &dm::dequant_q6k_to_fp16;
     ops.dequant_q8_0_to_fp16                        = &dm::dequant_q8_0_to_fp16;
-    ops.dpmpp_2m_step                               = &dm::dpmpp_2m_step;
-    ops.euler_step                                  = &dm::euler_step;
     ops.fft                                         = &dm::fft;
     ops.fsq_quantize_backward                       = &dm::fsq_quantize_backward;
     ops.fsq_quantize_forward                        = &dm::fsq_quantize_forward;
     ops.ifft                                        = &dm::ifft;
-    ops.image_normalize                             = &dm::image_normalize;
-    ops.image_u8_to_f32_nhwc_to_nchw                = &dm::image_u8_to_f32_nhwc_to_nchw;
     ops.irfft                                       = &dm::irfft;
     ops.irfft_backward                              = &dm::irfft_backward;
     ops.istft                                       = &dm::istft;
@@ -151,10 +146,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.matmul_int8w_fp16                           = &dm::matmul_int8w_fp16;
     ops.pad1d_backward                              = &dm::pad1d_backward;
     ops.pad1d_forward                               = &dm::pad1d_forward;
-    ops.rand_bernoulli                              = &dm::rand_bernoulli;
-    ops.rand_uniform                                = &dm::rand_uniform;
-    ops.randn                                       = &dm::randn;
-    ops.randn_truncated                             = &dm::randn_truncated;
     ops.resample1d_backward                         = &dm::resample1d_backward;
     ops.resample1d_forward                          = &dm::resample1d_forward;
     ops.resblock_backward                           = &dm::resblock_backward;
@@ -167,7 +158,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.sine_source_forward                         = &dm::sine_source_forward;
     ops.stft                                        = &dm::stft;
     ops.stft_backward                               = &dm::stft_backward;
-    ops.timestep_embedding                          = &dm::timestep_embedding;
     ops.vq_encode_backward                          = &dm::vq_encode_backward;
     ops.vq_encode_forward                           = &dm::vq_encode_forward;
     // StyleGAN3-R synthesis surface.

@@ -38,6 +38,7 @@ void fill_vtable_attention_dense(detail::OpsVTable& v);
 void fill_vtable_attention_bwd(detail::OpsVTable& v);
 void fill_vtable_attention_flash(detail::OpsVTable& v);
 void fill_vtable_attention_flash_bwd(detail::OpsVTable& v);
+void fill_vtable_diffusion(detail::OpsVTable& v);
 
 // Shared ops the backends' own op files call directly.
 void add_inplace(Tensor& y, const Tensor& x);

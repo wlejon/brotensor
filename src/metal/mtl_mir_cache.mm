@@ -454,45 +454,6 @@ void mir_dispatch_bnorm(const MirKernel& mk, std::uint32_t gx, const char* op,
     submit_mir_ptrs(e, gx, 1, 1, op, ptrs, 11, buf);
 }
 
-void mir_dispatch_sampler(const MirKernel& mk, std::uint32_t gx, const char* op,
-                          const void* x, const void* e_ptr, const void* p,
-                          const void* y, const void* z,
-                          std::uint32_t n, std::uint32_t dim, std::uint32_t half,
-                          std::uint32_t hw, std::uint32_t c,
-                          float k0, float k1, float k2, float k3) {
-    const MirEntry& e = *mk.entry;
-    std::array<std::uint8_t, 128> buf{};
-    put_scalar(buf, e.msl, 0, static_cast<std::int32_t>(n));
-    put_scalar(buf, e.msl, 1, static_cast<std::int32_t>(dim));
-    put_scalar(buf, e.msl, 2, static_cast<std::int32_t>(half));
-    put_scalar(buf, e.msl, 3, static_cast<std::int32_t>(hw));
-    put_scalar(buf, e.msl, 4, static_cast<std::int32_t>(c));
-    put_scalar(buf, e.msl, 5, k0);
-    put_scalar(buf, e.msl, 6, k1);
-    put_scalar(buf, e.msl, 7, k2);
-    put_scalar(buf, e.msl, 8, k3);
-    const void* ptrs[5] = {x, e_ptr, p, y, z};
-    submit_mir_ptrs(e, gx, 1, 1, op, ptrs, 5, buf);
-}
-
-void mir_dispatch_philox(const MirKernel& mk, std::uint32_t gx, const char* op,
-                         const void* y, std::uint64_t key, std::uint64_t counter,
-                         std::uint64_t n, float p, float lo, float hi) {
-    const MirEntry& e = *mk.entry;
-    std::array<std::uint8_t, 128> buf{};
-    put_scalar(buf, e.msl, 0, static_cast<std::int32_t>(key));
-    put_scalar(buf, e.msl, 1, static_cast<std::int32_t>(key >> 32));
-    put_scalar(buf, e.msl, 2, static_cast<std::int32_t>(counter));
-    put_scalar(buf, e.msl, 3, static_cast<std::int32_t>(counter >> 32));
-    put_scalar(buf, e.msl, 4, static_cast<std::int32_t>(n));
-    put_scalar(buf, e.msl, 5, static_cast<std::int32_t>(n >> 32));
-    put_scalar(buf, e.msl, 6, p);
-    put_scalar(buf, e.msl, 7, lo);
-    put_scalar(buf, e.msl, 8, hi);
-    const void* ptrs[1] = {y};
-    submit_mir_ptrs(e, gx, 1, 1, op, ptrs, 1, buf);
-}
-
 void mir_dispatch_remap(const MirKernel& mk, std::uint32_t gx, std::uint32_t gy,
                         std::uint32_t gz, const char* op,
                         const void* x, const void* y, const void* idx,

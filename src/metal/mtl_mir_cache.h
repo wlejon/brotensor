@@ -124,15 +124,6 @@ void mir_dispatch_bnorm(const MirKernel& mk, std::uint32_t gx, const char* op,
                         const void* dy, const void* dg, const void* db,
                         std::uint32_t n, std::uint32_t c, std::uint32_t hw,
                         float eps, float momentum);
-void mir_dispatch_sampler(const MirKernel& mk, std::uint32_t gx, const char* op,
-                          const void* x, const void* e, const void* p,
-                          const void* y, const void* z,
-                          std::uint32_t n, std::uint32_t dim, std::uint32_t half,
-                          std::uint32_t hw, std::uint32_t c,
-                          float k0, float k1, float k2, float k3);
-void mir_dispatch_philox(const MirKernel& mk, std::uint32_t gx, const char* op,
-                         const void* y, std::uint64_t key, std::uint64_t counter,
-                         std::uint64_t n, float p, float lo, float hi);
 void mir_dispatch_remap(const MirKernel& mk, std::uint32_t gx, std::uint32_t gy,
                         std::uint32_t gz, const char* op,
                         const void* x, const void* y, const void* idx,

@@ -334,6 +334,7 @@ elseif(TARGET brass)
         src/gpu/ops_attention_bwd.cpp
         src/gpu/ops_attention_flash.cpp
         src/gpu/ops_attention_flash_bwd.cpp
+        src/gpu/ops_diffusion.cpp
         src/gpu/ops_norm.cpp
         src/kernels/mir_build.cpp
         src/kernels/mir_math.cpp
@@ -416,7 +417,6 @@ if(BROTENSOR_WITH_CUDA)
         src/cuda/cu_mir_cache.cpp
         src/cuda/ops_audio.cpp
         src/cuda/ops_conv_direct.cpp
-        src/cuda/ops_diffusion.cpp
         src/cuda/ops_norm.cpp
         src/cuda/ops_quant.cpp
         src/cuda/ops_gemm_mir.cpp
@@ -487,7 +487,6 @@ if(BROTENSOR_WITH_METAL)
         src/metal/vision.mm
         src/metal/conv2d.mm
         src/metal/conv3d.mm
-        src/metal/diffusion.mm
         src/metal/flash_attention.mm
         src/metal/flash_attention_backward.mm
         src/metal/resblock.mm

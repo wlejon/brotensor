@@ -570,42 +570,6 @@ void mir_dispatch_bnorm(CUfunction fn, std::uint32_t gx,
     launch_kernel(fn, gx, kernels::kGnormBlock, params, "mir_bnorm");
 }
 
-void mir_dispatch_sampler(CUfunction fn, std::uint32_t gx,
-                          const void* x, const void* e, const void* p, void* y, void* z,
-                          std::uint32_t n, std::uint32_t dim, std::uint32_t half,
-                          std::uint32_t hw, std::uint32_t c,
-                          float k0, float k1, float k2, float k3) {
-    CUdeviceptr ax = reinterpret_cast<CUdeviceptr>(x);
-    CUdeviceptr ae = reinterpret_cast<CUdeviceptr>(e);
-    CUdeviceptr ap = reinterpret_cast<CUdeviceptr>(p);
-    CUdeviceptr ay = reinterpret_cast<CUdeviceptr>(y);
-    CUdeviceptr az = reinterpret_cast<CUdeviceptr>(z);
-    std::int32_t an = static_cast<std::int32_t>(n);
-    std::int32_t adim = static_cast<std::int32_t>(dim);
-    std::int32_t ahalf = static_cast<std::int32_t>(half);
-    std::int32_t ahw = static_cast<std::int32_t>(hw);
-    std::int32_t ac = static_cast<std::int32_t>(c);
-    float ak0 = k0, ak1 = k1, ak2 = k2, ak3 = k3;
-    void* params[] = {
-        &ax, &ae, &ap, &ay, &az, &an, &adim, &ahalf, &ahw, &ac, &ak0, &ak1, &ak2, &ak3};
-    launch_kernel(fn, gx, kernels::kEwBlock, params, "mir_sampler");
-}
-
-void mir_dispatch_philox(CUfunction fn, std::uint32_t gx,
-                         void* y, std::uint64_t key, std::uint64_t counter, std::uint64_t n,
-                         float p, float lo, float hi) {
-    CUdeviceptr ay = reinterpret_cast<CUdeviceptr>(y);
-    std::int32_t klo = static_cast<std::int32_t>(key);
-    std::int32_t khi = static_cast<std::int32_t>(key >> 32);
-    std::int32_t clo = static_cast<std::int32_t>(counter);
-    std::int32_t chi = static_cast<std::int32_t>(counter >> 32);
-    std::int32_t nlo = static_cast<std::int32_t>(n);
-    std::int32_t nhi = static_cast<std::int32_t>(n >> 32);
-    float ap = p, alo = lo, ahi = hi;
-    void* params[] = {&ay, &klo, &khi, &clo, &chi, &nlo, &nhi, &ap, &alo, &ahi};
-    launch_kernel(fn, gx, kernels::kEwBlock, params, "mir_philox");
-}
-
 void mir_dispatch_remap(CUfunction fn, std::uint32_t gx, std::uint32_t gy, std::uint32_t gz,
                         const void* x, void* y, const void* idx,
                         std::uint32_t c, std::uint32_t cin, std::uint32_t hi, std::uint32_t wi,

@@ -429,45 +429,6 @@ void mir_dispatch_bnorm(DeviceCtx& d, const MirKernel& mk, std::uint32_t gx,
     jit_dispatch(d, mk.pipe, buf.data(), gx);
 }
 
-void mir_dispatch_sampler(DeviceCtx& d, const MirKernel& mk, std::uint32_t gx,
-                          std::uint64_t x, std::uint64_t e, std::uint64_t p, std::uint64_t y, std::uint64_t z,
-                          std::uint32_t n, std::uint32_t dim, std::uint32_t half, std::uint32_t hw, std::uint32_t c,
-                          float k0, float k1, float k2, float k3) {
-    std::array<std::uint8_t, 128> buf{};
-    put_param(buf, *mk.spv, 0, x);
-    put_param(buf, *mk.spv, 1, e);
-    put_param(buf, *mk.spv, 2, p);
-    put_param(buf, *mk.spv, 3, y);
-    put_param(buf, *mk.spv, 4, z);
-    put_param(buf, *mk.spv, 5, static_cast<std::int32_t>(n));
-    put_param(buf, *mk.spv, 6, static_cast<std::int32_t>(dim));
-    put_param(buf, *mk.spv, 7, static_cast<std::int32_t>(half));
-    put_param(buf, *mk.spv, 8, static_cast<std::int32_t>(hw));
-    put_param(buf, *mk.spv, 9, static_cast<std::int32_t>(c));
-    put_param(buf, *mk.spv, 10, k0);
-    put_param(buf, *mk.spv, 11, k1);
-    put_param(buf, *mk.spv, 12, k2);
-    put_param(buf, *mk.spv, 13, k3);
-    jit_dispatch(d, mk.pipe, buf.data(), gx);
-}
-
-void mir_dispatch_philox(DeviceCtx& d, const MirKernel& mk, std::uint32_t gx,
-                         std::uint64_t y, std::uint64_t key, std::uint64_t counter, std::uint64_t n,
-                         float p, float lo, float hi) {
-    std::array<std::uint8_t, 128> buf{};
-    put_param(buf, *mk.spv, 0, y);
-    put_param(buf, *mk.spv, 1, static_cast<std::int32_t>(key));
-    put_param(buf, *mk.spv, 2, static_cast<std::int32_t>(key >> 32));
-    put_param(buf, *mk.spv, 3, static_cast<std::int32_t>(counter));
-    put_param(buf, *mk.spv, 4, static_cast<std::int32_t>(counter >> 32));
-    put_param(buf, *mk.spv, 5, static_cast<std::int32_t>(n));
-    put_param(buf, *mk.spv, 6, static_cast<std::int32_t>(n >> 32));
-    put_param(buf, *mk.spv, 7, p);
-    put_param(buf, *mk.spv, 8, lo);
-    put_param(buf, *mk.spv, 9, hi);
-    jit_dispatch(d, mk.pipe, buf.data(), gx);
-}
-
 void mir_dispatch_remap(DeviceCtx& d, const MirKernel& mk, std::uint32_t gx, std::uint32_t gy, std::uint32_t gz,
                         std::uint64_t x, std::uint64_t y, std::uint64_t idx,
                         std::uint32_t c, std::uint32_t cin, std::uint32_t hi, std::uint32_t wi,

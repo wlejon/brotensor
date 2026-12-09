@@ -28,8 +28,6 @@ void fill_cuda_vtable_codec_quant    (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_resample1d     (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_conv_transpose2d(::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_loss_legacy    (::brotensor::detail::OpsVTable&);
-void fill_cuda_vtable_image_preproc  (::brotensor::detail::OpsVTable&);
-void fill_cuda_vtable_noise          (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_modulated_conv2d(::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_filtered_lrelu (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_linear_wq      (::brotensor::detail::OpsVTable&);
@@ -88,8 +86,6 @@ extern "C" void brotensor_probe_and_register_cuda() {
     dc::fill_cuda_vtable_resample1d(ops);
     dc::fill_cuda_vtable_conv_transpose2d(ops);
     dc::fill_cuda_vtable_loss_legacy(ops);
-    dc::fill_cuda_vtable_image_preproc(ops);
-    dc::fill_cuda_vtable_noise(ops);
     dc::fill_cuda_vtable_modulated_conv2d(ops);
     dc::fill_cuda_vtable_filtered_lrelu(ops);
     dc::fill_cuda_vtable_linear_wq(ops);

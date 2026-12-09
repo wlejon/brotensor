@@ -117,15 +117,7 @@ void mir_dispatch_bnorm(CUfunction fn, std::uint32_t gx,
                         std::uint32_t n, std::uint32_t c, std::uint32_t hw,
                         float eps, float momentum);
 
-// ── Wave 4: diffusion samplers / philox / remap / resample / resample_bwd ──
-void mir_dispatch_sampler(CUfunction fn, std::uint32_t gx,
-                          const void* x, const void* e, const void* p, void* y, void* z,
-                          std::uint32_t n, std::uint32_t dim, std::uint32_t half,
-                          std::uint32_t hw, std::uint32_t c,
-                          float k0, float k1, float k2, float k3);
-void mir_dispatch_philox(CUfunction fn, std::uint32_t gx,
-                         void* y, std::uint64_t key, std::uint64_t counter, std::uint64_t n,
-                         float p, float lo, float hi);
+// ── remap / resample / resample_bwd ──
 void mir_dispatch_remap(CUfunction fn, std::uint32_t gx, std::uint32_t gy, std::uint32_t gz,
                         const void* x, void* y, const void* idx,
                         std::uint32_t c, std::uint32_t cin, std::uint32_t hi, std::uint32_t wi,
