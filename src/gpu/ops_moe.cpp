@@ -34,6 +34,10 @@ MirKey key(std::uint32_t op, Dtype a, Dtype b = Dtype::FP32, Dtype c = Dtype::FP
 
 std::int32_t i32(long long v, const char* op) { return static_cast<std::int32_t>(u32(v, op)); }
 
+void need(const char* op, bool ok, const char* what) {
+    if (!ok) fail(op, what);
+}
+
 void hyper_norm(const Tensor& X, const Tensor& gamma, int D, float eps, Dtype out, Tensor& Y) {
     constexpr const char* op = "hyper_norm";
     Y.device = X.device;
@@ -115,12 +119,18 @@ void qsa_select(const Tensor& Scores, const Tensor& Pos, int ratio, int k, Tenso
 void attention_indexed(const Tensor& Q, const Tensor& K, const Tensor& V, const Tensor& Idx, int nq, int nkv,
                        Tensor& O) {
     constexpr const char* op = "attention_indexed";
-    const int hd = Q.cols / nq;
+    const int hd = Q.cols / nq, grp = nq / nkv;
+    const int tile = hd > 0 ? static_cast<int>(kernels::kQsaTileFloats) / hd : 0;
+    need(op, grp * hd <= static_cast<int>(kernels::kQsaMaxGroupDim) && grp <= static_cast<int>(kernels::kQsaMaxGroup),
+         "the query heads sharing a kv head must span at most 2048 values");
+    need(op, tile >= 1 && tile <= static_cast<int>(kernels::kQsaMaxTileKeys) &&
+                 grp * tile <= static_cast<int>(kernels::kQsaMaxScores),
+         "head_dim must be 12 to 3072");
     O.device = Q.device;
     ensure(O, Q.rows, Q.cols, Q.dtype);
-    const long long rh = static_cast<long long>(Q.rows) * nq;
-    if (rh == 0) return;
-    launch_args(launch_1d(op, Q.device, key(MOE_ATTN_INDEXED, Q.dtype), rows_grid(rh)),
+    const long long rk = static_cast<long long>(Q.rows) * nkv;
+    if (rk == 0) return;
+    launch_args(launch_1d(op, Q.device, key(MOE_ATTN_INDEXED, Q.dtype), rows_grid(rk)),
                 {Q.data, K.data, V.data, Idx.data, O.data}, {i32(Q.rows, op), Idx.cols, nq, nkv, hd, Q.cols, K.cols},
                 {1.0f / std::sqrt(static_cast<float>(hd))});
 }

@@ -8,8 +8,16 @@
 namespace brotensor::kernels {
 
 inline constexpr std::uint32_t kMoeBlock = 256;
-// attention_indexed stages a query's listed rows in shared memory: at most this many.
-inline constexpr std::uint32_t kQsaMaxKeys = 4096;
+// attention_indexed's workgroup: the query heads sharing a kv head, at most
+// kQsaMaxGroup of them and kQsaMaxGroupDim outputs (kQsaOutsPerThread a
+// thread); the listed rows staged kQsaTileFloats / head_dim at a time (at
+// most kQsaMaxTileKeys), their kQsaMaxScores scores beside them.
+inline constexpr std::uint32_t kQsaOutsPerThread = 8;
+inline constexpr std::uint32_t kQsaMaxGroupDim = kQsaOutsPerThread * kMoeBlock;
+inline constexpr std::uint32_t kQsaTileFloats = 3072;
+inline constexpr std::uint32_t kQsaMaxScores = 2048;
+inline constexpr std::uint32_t kQsaMaxTileKeys = 256;
+inline constexpr std::uint32_t kQsaMaxGroup = 64;
 
 // dt0 / dt1 / dt2: the storage dtypes each op documents in mir_moe.cpp.
 brass::Function* build_moe_mir(brass::Module& mod, std::uint32_t op, Dtype dt0, Dtype dt1, Dtype dt2);

@@ -77,8 +77,9 @@ void qsa_select(const Tensor& Scores, const Tensor& Pos, int ratio, int k, Tenso
 // Attention of each query over the cache rows its Idx row lists (-1 skipped),
 // query head h reading key / value head h / (nq / nkv), scale 1 / sqrt(hd):
 //   Q: (R, nq * hd).  K, V: (rows, nkv * hd) of Q's dtype — FP16 / BF16 on a
-//   GPU, FP32 on the CPU.  Idx: (R, n) INT32, n <= 4096, at least one row
-//   listed per query.  O: (R, nq * hd) of Q's dtype, resized.
+//   GPU, FP32 on the CPU.  Idx: (R, n) INT32, at least one row listed per
+//   query.  O: (R, nq * hd) of Q's dtype, resized. On a GPU the nq / nkv
+//   heads sharing a kv head span at most 2048 values, and hd is 12 to 3072.
 void attention_indexed(const Tensor& Q, const Tensor& K, const Tensor& V, const Tensor& Idx, int nq, int nkv,
                        Tensor& O);
 

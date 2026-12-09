@@ -121,57 +121,140 @@ void build_qsa_select(Ctx& c, const std::vector<Value*>& p) {
 }
 
 // Params: q, k, v, idx (INT32), o | R, n, nq, nkv, hd, ldq, ldk | scale.
-// A (row, head)'s scores, then weights, staged in shared memory (n <= 4096).
+// One workgroup per (row, kv head), for the nq / nkv query heads it serves
+// (their queries in s_q, their outputs kQsaOutsPerThread a thread): the
+// listed rows a tile at a time, keys then values staged in s_kv, with an
+// online softmax per head. A tile listing no row (padding) is skipped.
 void build_attn_indexed(Ctx& c, const std::vector<Value*>& p, Dtype dt) {
     auto& kb = c.kb;
+    constexpr int kOuts = static_cast<int>(kQsaOutsPerThread);
     Value* tid = kb.tid_x();
     Value* block = c.i32(static_cast<int>(kMoeBlock));
-    Value* s_p = kb.shared_alloc_f32(kQsaMaxKeys);
-    Value* s_red = kb.shared_alloc_f32(8);
-    Value* n = p[6];
-    Value* nq = p[7];
-    Value* hd = p[9];
-    Value* ldq = p[10];
-    Value* ldk = p[11];
-    Value* grp = c.b.build_udiv(nq, p[8]);
-    kb.for_range(kb.ctaid_x(), c.b.build_mul(p[5], nq), kb.nctaid_x(), [&](Value* rh) {
-        Value* r = c.b.build_udiv(rh, nq);
-        Value* h = c.b.build_sub(rh, c.b.build_mul(r, nq));
-        Value* qb = c.b.build_add(c.b.build_mul(r, ldq), c.b.build_mul(h, hd));
-        Value* kof = c.b.build_mul(c.b.build_udiv(h, grp), hd);
+    Value* s_q = kb.shared_alloc_f32(kQsaMaxGroupDim);
+    Value* s_kv = kb.shared_alloc_f32(kQsaTileFloats);
+    Value* s_p = kb.shared_alloc_f32(kQsaMaxScores);
+    Value* s_id = kb.shared_alloc_i32(kQsaMaxTileKeys);
+    Value* s_m = kb.shared_alloc_f32(kQsaMaxGroup);
+    Value* s_l = kb.shared_alloc_f32(kQsaMaxGroup);
+    Value* s_corr = kb.shared_alloc_f32(kQsaMaxGroup);
+    Value *n = p[6], *nq = p[7], *nkv = p[8], *hd = p[9], *ldq = p[10], *ldk = p[11];
+    Value* grp = c.b.build_udiv(nq, nkv);
+    Value* G = c.b.build_mul(grp, hd);                                   // the block's outputs
+    Value* T = c.b.build_udiv(c.i32(static_cast<int>(kQsaTileFloats)), hd);  // rows a tile
+    // this thread's outputs: o = tid + k * block, head o / hd, dim o % hd
+    std::vector<Value*> o_h(kOuts), o_d(kOuts), o_ok(kOuts);
+    for (int k = 0; k < kOuts; ++k) {
+        Value* o = c.b.build_add(tid, c.i32(k * static_cast<int>(kMoeBlock)));
+        o_ok[k] = c.b.build_slt(o, G);
+        Value* oc = c.b.build_select(o_ok[k], o, c.i32(0));
+        o_h[k] = c.b.build_udiv(oc, hd);
+        o_d[k] = c.b.build_sub(oc, c.b.build_mul(o_h[k], hd));
+    }
+    kb.for_range(kb.ctaid_x(), c.b.build_mul(p[5], nkv), kb.nctaid_x(), [&](Value* rk) {
+        Value* r = c.b.build_udiv(rk, nkv);
+        Value* kh = c.b.build_sub(rk, c.b.build_mul(r, nkv));
+        Value* qb = c.b.build_add(c.b.build_mul(r, ldq), c.b.build_mul(c.b.build_mul(kh, grp), hd));
+        Value* kof = c.b.build_mul(kh, hd);
         Value* ib = c.b.build_mul(r, n);
-        auto id_at = [&](Value* j) { return kb.load_i32(ptr_at(c, p[3], c.b.build_add(ib, j), 4)); };
-        Value* mloc = kb.for_range_reduce(tid, n, block, c.f32(kNegMax), [&](Value* j, Value* cur) {
-            Value* id = id_at(j);
-            Value* ok = c.b.build_sge(id, c.i32(0));
-            Value* kb0 = c.b.build_add(c.b.build_mul(c.b.build_select(ok, id, c.i32(0)), ldk), kof);
-            Value* d = kb.for_range_reduce(c.i32(0), hd, c.i32(1), c.f32(0.0f), [&](Value* e, Value* acc) {
-                return c.b.build_fma_f32(load_elem_dt(c, dt, p[0], c.b.build_add(qb, e)),
-                                         load_elem_dt(c, dt, p[1], c.b.build_add(kb0, e)), acc);
+        kb.for_range(tid, G, block, [&](Value* o) {
+            kb.shared_store_f32_indexed(s_q, o, c.b.build_mul(load_elem_dt(c, dt, p[0], c.b.build_add(qb, o)), p[12]));
+        });
+        kb.if_then(c.b.build_slt(tid, grp), [&] {
+            kb.shared_store_f32_indexed(s_m, tid, c.f32(kNegMax));
+            kb.shared_store_f32_indexed(s_l, tid, c.f32(0.0f));
+        });
+        // a tile of the listed rows of K or V into s_kv (zeros for padding)
+        auto stage = [&](Value* src, Value* cnt) {
+            kb.for_range(tid, c.b.build_mul(cnt, hd), block, [&](Value* e) {
+                Value* j = c.b.build_udiv(e, hd);
+                Value* d = c.b.build_sub(e, c.b.build_mul(j, hd));
+                Value* id = kb.shared_load_i32_indexed(s_id, j);
+                Value* ok = c.b.build_sge(id, c.i32(0));
+                Value* at = c.b.build_add(c.b.build_mul(c.b.build_select(ok, id, c.i32(0)), ldk), c.b.build_add(kof, d));
+                kb.shared_store_f32_indexed(s_kv, e, c.b.build_select(ok, load_elem_dt(c, dt, src, at), c.f32(0.0f)));
             });
-            Value* s = c.b.build_select(ok, c.b.build_mul(d, p[12]), c.f32(kNegMax));
-            kb.shared_store_f32_indexed(s_p, j, s);
-            return kb.fmax(cur, s);
-        });
-        Value* m = emit_block_max_f32(c, s_red, mloc);
-        Value* lpart = kb.for_range_reduce(tid, n, block, c.f32(0.0f), [&](Value* j, Value* cur) {
-            Value* ok = c.b.build_sge(id_at(j), c.i32(0));
-            Value* e = c.b.build_select(ok, emit_exp(c, c.b.build_sub(kb.shared_load_f32_indexed(s_p, j), m)),
-                                        c.f32(0.0f));
-            kb.shared_store_f32_indexed(s_p, j, e);
-            return c.b.build_add(cur, e);
-        });
-        Value* inv = c.b.build_sdiv(c.f32(1.0f), emit_block_sum_f32(c, s_red, lpart));
-        kb.for_range(tid, hd, block, [&](Value* d) {
-            Value* col = c.b.build_add(kof, d);
-            Value* acc = kb.for_range_reduce(c.i32(0), n, c.i32(1), c.f32(0.0f), [&](Value* j, Value* cur) {
-                Value* id = id_at(j);
-                Value* row = c.b.build_select(c.b.build_sge(id, c.i32(0)), id, c.i32(0));
-                Value* v = load_elem_dt(c, dt, p[2], c.b.build_add(c.b.build_mul(row, ldk), col));
-                return c.b.build_fma_f32(kb.shared_load_f32_indexed(s_p, j), v, cur);
+        };
+        std::vector<Value*> zero(kOuts, c.f32(0.0f));
+        std::vector<Type> ftypes(kOuts, Type::f32());
+        auto acc = kb.for_range_reduce_n(c.i32(0), n, T, zero, [&](Value* t0, const std::vector<Value*>& cur) {
+            Value* rest = c.b.build_sub(n, t0);
+            Value* cnt = c.b.build_select(c.b.build_slt(rest, T), rest, T);
+            kb.sync();  // the previous tile's readers are done
+            kb.if_then(c.b.build_slt(tid, cnt), [&] {
+                kb.shared_store_i32_indexed(s_id, tid, kb.load_i32(ptr_at(c, p[3], c.b.build_add(ib, c.b.build_add(t0, tid)), 4)));
             });
-            store_elem_dt(c, dt, p[4], c.b.build_add(qb, d), c.b.build_mul(acc, inv));
+            kb.sync();
+            Value* any = kb.for_range_reduce(c.i32(0), cnt, c.i32(1), c.i32(0), [&](Value* j, Value* a) {
+                return c.b.build_or(a, c.b.build_select(c.b.build_sge(kb.shared_load_i32_indexed(s_id, j), c.i32(0)),
+                                                        c.i32(1), c.i32(0)));
+            });
+            return emit_if_else_values(
+                c, c.b.build_ne(any, c.i32(0)), ftypes,
+                [&]() -> std::vector<Value*> {
+                    stage(p[1], cnt);
+                    kb.sync();
+                    // scores (head h, row j) into s_p[h * T + j]
+                    kb.for_range(tid, c.b.build_mul(grp, cnt), block, [&](Value* x) {
+                        Value* h = c.b.build_udiv(x, cnt);
+                        Value* j = c.b.build_sub(x, c.b.build_mul(h, cnt));
+                        Value* qh = c.b.build_mul(h, hd);
+                        Value* kj = c.b.build_mul(j, hd);
+                        Value* dot = kb.for_range_reduce(c.i32(0), hd, c.i32(1), c.f32(0.0f), [&](Value* d, Value* a) {
+                            return c.b.build_fma_f32(kb.shared_load_f32_indexed(s_q, c.b.build_add(qh, d)),
+                                                     kb.shared_load_f32_indexed(s_kv, c.b.build_add(kj, d)), a);
+                        });
+                        Value* ok = c.b.build_sge(kb.shared_load_i32_indexed(s_id, j), c.i32(0));
+                        kb.shared_store_f32_indexed(s_p, c.b.build_add(c.b.build_mul(h, T), j),
+                                                    c.b.build_select(ok, dot, c.f32(kNegMax)));
+                    });
+                    kb.sync();
+                    // per head: the running max and sum, the tile's weights
+                    kb.if_then(c.b.build_slt(tid, grp), [&] {
+                        Value* pb = c.b.build_mul(tid, T);
+                        Value* mold = kb.shared_load_f32_indexed(s_m, tid);
+                        Value* mx = kb.for_range_reduce(c.i32(0), cnt, c.i32(1), mold, [&](Value* j, Value* a) {
+                            return kb.fmax(a, kb.shared_load_f32_indexed(s_p, c.b.build_add(pb, j)));
+                        });
+                        Value* sum = kb.for_range_reduce(c.i32(0), cnt, c.i32(1), c.f32(0.0f), [&](Value* j, Value* a) {
+                            Value* at = c.b.build_add(pb, j);
+                            Value* s = kb.shared_load_f32_indexed(s_p, at);
+                            Value* w = c.b.build_select(c.b.build_sgt(s, c.f32(-1e37f)), emit_exp(c, c.b.build_sub(s, mx)),
+                                                        c.f32(0.0f));
+                            kb.shared_store_f32_indexed(s_p, at, w);
+                            return c.b.build_add(a, w);
+                        });
+                        Value* corr = c.b.build_select(c.b.build_sgt(mold, c.f32(-1e37f)), emit_exp(c, c.b.build_sub(mold, mx)),
+                                                       c.f32(0.0f));
+                        kb.shared_store_f32_indexed(s_corr, tid, corr);
+                        kb.shared_store_f32_indexed(s_m, tid, mx);
+                        kb.shared_store_f32_indexed(s_l, tid,
+                                                    c.b.build_fma_f32(kb.shared_load_f32_indexed(s_l, tid), corr, sum));
+                    });
+                    kb.sync();
+                    stage(p[2], cnt);
+                    kb.sync();
+                    std::vector<Value*> next(kOuts);
+                    for (int k = 0; k < kOuts; ++k) {
+                        Value* pb = c.b.build_mul(o_h[k], T);
+                        Value* a0 = c.b.build_mul(cur[k], kb.shared_load_f32_indexed(s_corr, o_h[k]));
+                        next[k] = kb.for_range_reduce(c.i32(0), cnt, c.i32(1), a0, [&](Value* j, Value* a) {
+                            return c.b.build_fma_f32(kb.shared_load_f32_indexed(s_p, c.b.build_add(pb, j)),
+                                                     kb.shared_load_f32_indexed(s_kv, c.b.build_add(c.b.build_mul(j, hd), o_d[k])),
+                                                     a);
+                        });
+                    }
+                    return next;
+                },
+                [&]() -> std::vector<Value*> { return cur; });
         });
+        for (int k = 0; k < kOuts; ++k) {
+            kb.if_then(o_ok[k], [&] {
+                Value* l = kb.shared_load_f32_indexed(s_l, o_h[k]);
+                Value* inv = c.b.build_select(c.b.build_sgt(l, c.f32(0.0f)), c.b.build_sdiv(c.f32(1.0f), l), c.f32(0.0f));
+                Value* o = c.b.build_add(c.b.build_mul(o_h[k], hd), o_d[k]);
+                store_elem_dt(c, dt, p[4], c.b.build_add(qb, o), c.b.build_mul(acc[k], inv));
+            });
+        }
         kb.sync();
     });
 }

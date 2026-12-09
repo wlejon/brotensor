@@ -161,14 +161,18 @@ void run_qsa_select(int R, int G, int ratio, int k, int pos0, int levels, uint64
     check_same_ints(ci, gi, "qsa_select");
 }
 
-void run_attn_indexed(int R, int nq, int nkv, int hd, int rows, int n, uint64_t seed) {
+// `runs`: each row lists a prefix of rows then padding, as qsa_select does
+// below its budget (whole tiles of padding); else padding scattered.
+void run_attn_indexed(int R, int nq, int nkv, int hd, int rows, int n, uint64_t seed, bool runs = false) {
     SplitMix64 rng(seed);
     Tensor Q = q16(rnd(R, nq * hd, rng)), K = q16(rnd(rows, nkv * hd, rng)), V = q16(rnd(rows, nkv * hd, rng));
     Tensor I = ints(R, n);
     auto* ip = static_cast<int32_t*>(I.data);
     for (int i = 0; i < I.size(); ++i) {
         const int v = static_cast<int>(rng.next_u64() % static_cast<uint64_t>(rows + rows / 4));
-        ip[i] = (i % n == 0 || v < rows) ? v % rows : -1;
+        const int r = i / n, j = i % n, listed = 1 + (r * 613) % n;
+        if (runs) ip[i] = j < listed ? v % rows : -1;
+        else ip[i] = (j == 0 || v < rows) ? v % rows : -1;
     }
     Tensor co, go;
     brotensor::attention_indexed(Q, K, V, I, nq, nkv, co);
@@ -223,6 +227,8 @@ BT_PARITY_TEST(qsa_select_ties) { run_qsa_select(4, 300, 4, 16, 1000, 3, 0x9112u
 BT_PARITY_TEST(qsa_select_budget_2048) { run_qsa_select(3, 3000, 4, 512, 11990, 0, 0x9113ull); }
 BT_PARITY_TEST(attention_indexed_gqa) { run_attn_indexed(3, 8, 2, 64, 200, 70, 0x9114ull); }
 BT_PARITY_TEST(attention_indexed_wide) { run_attn_indexed(2, 4, 1, 256, 3000, 2051, 0x9115ull); }
+BT_PARITY_TEST(attention_indexed_qwen4) { run_attn_indexed(6, 16, 2, 256, 3000, 2051, 0x9124ull, true); }
+BT_PARITY_TEST(attention_indexed_small_head) { run_attn_indexed(4, 6, 3, 32, 500, 300, 0x9125ull, true); }
 
 BT_PARITY_TEST(hyper_norm_f32) { run_hyper_norm(3, 4, 64, false, 0x9100ull); }
 BT_PARITY_TEST(hyper_norm_f16_out) { run_hyper_norm(5, 4, 300, true, 0x9101ull); }

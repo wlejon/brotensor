@@ -133,7 +133,7 @@ void attention_indexed(const Tensor& Q, const Tensor& K, const Tensor& V, const 
     need(K.cols == nkv * hd && V.cols == K.cols && V.rows == K.rows, op, "K and V must be (rows, nkv * hd)");
     need(K.dtype == Q.dtype && V.dtype == Q.dtype && is_float(Q.dtype), op, "Q, K, V must share a float dtype");
     need(Idx.dtype == Dtype::INT32 && Idx.rows == Q.rows, op, "Idx must be (Q.rows, n) INT32");
-    need(Idx.cols >= 1 && Idx.cols <= 4096, op, "Idx must list 1 to 4096 rows per query");
+    need(Idx.cols >= 1, op, "Idx must list a row per query");
     const auto& v = detail::dispatch(Q, K, V, Idx, O);
     if (!v.attention_indexed) detail::throw_not_implemented(op, Q.device);
     detail::adopt_output(O, Q.device);
