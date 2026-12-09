@@ -161,7 +161,8 @@ void run_decode_masked(int cap, int valid_len, int num_q_heads,
     compare_tensors(cpu_O_ref, cpu_O_masked, "decode_masked_cpu_exact",
                     1e-7f, 1e-7f);
 
-    // GPU: same equivalence on the FP16 path, expected bit-identical.
+    // GPU: same equivalence on the FP16 path, to rounding (the masked op
+    // splits the full cache's keys differently, so it sums in another order).
     Tensor gQ  = to_fp16_cuda(Q);
     Tensor gKc = to_fp16_cuda(Kc);
     Tensor gVc = to_fp16_cuda(Vc);
@@ -173,7 +174,7 @@ void run_decode_masked(int cap, int valid_len, int num_q_heads,
         gQ, gKc, gVc, static_cast<const float*>(gmask.data),
         num_q_heads, num_kv_heads, gpu_O_masked);
     compare_tensors(fp16_cuda_to_cpu(gpu_O_ref), fp16_cuda_to_cpu(gpu_O_masked),
-                    "decode_masked_gpu_exact", 0.0f, 0.0f);
+                    "decode_masked_gpu", 2e-3f, 2e-3f);
 
     // And the usual CPU-vs-GPU parity for the masked op itself.
     compare_tensors(cpu_O_masked, fp16_cuda_to_cpu(gpu_O_masked),
