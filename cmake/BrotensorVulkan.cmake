@@ -101,7 +101,6 @@ function(brotensor_vulkan_add_backend)
         ${_src}/ops_spatial_bwd.cpp
         ${_src}/ops_lstm.cpp
         ${_src}/ops_conv.cpp
-        ${_src}/ops_gnorm.cpp
         ${_src}/ops_spatial.cpp
         ${_src}/ops_diffusion.cpp
         ${_src}/ops_quant.cpp

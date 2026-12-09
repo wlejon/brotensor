@@ -30,7 +30,6 @@ void fill_vulkan_vtable_fa_bwd(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_spatial_bwd(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_lstm(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_conv(::brotensor::detail::OpsVTable& v);
-void fill_vulkan_vtable_gnorm(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_spatial(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_diffusion(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_quant(::brotensor::detail::OpsVTable& v);
@@ -69,7 +68,6 @@ void probe_and_register() {
     dv::fill_vulkan_vtable_spatial_bwd(ops);
     dv::fill_vulkan_vtable_lstm(ops);
     dv::fill_vulkan_vtable_conv(ops);
-    dv::fill_vulkan_vtable_gnorm(ops);
     dv::fill_vulkan_vtable_spatial(ops);
     dv::fill_vulkan_vtable_diffusion(ops);
     dv::fill_vulkan_vtable_quant(ops);

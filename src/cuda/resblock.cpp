@@ -95,16 +95,9 @@ void conv2d_int8w_fp16_forward(const ::brotensor::Tensor& X,
 
 using ::brotensor::gpu::silu_backward;
 using ::brotensor::gpu::silu_forward;
-void group_norm_forward(const ::brotensor::Tensor& X, const ::brotensor::Tensor& gamma,
-                        const ::brotensor::Tensor& beta, int N, int C, int H, int W,
-                        int num_groups, float eps, ::brotensor::Tensor& Y);
-void group_norm_silu_forward(const ::brotensor::Tensor& X, const ::brotensor::Tensor& gamma,
-                             const ::brotensor::Tensor& beta, int N, int C, int H, int W,
-                             int num_groups, float eps, ::brotensor::Tensor& Y);
-void group_norm_backward(const ::brotensor::Tensor& X, const ::brotensor::Tensor& gamma,
-                         const ::brotensor::Tensor& dY, int N, int C, int H, int W,
-                         int num_groups, float eps, ::brotensor::Tensor& dX,
-                         ::brotensor::Tensor& dGamma, ::brotensor::Tensor& dBeta);
+using ::brotensor::gpu::group_norm_backward;
+using ::brotensor::gpu::group_norm_forward;
+using ::brotensor::gpu::group_norm_silu_forward;
 
 namespace {
 

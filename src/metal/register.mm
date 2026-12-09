@@ -35,6 +35,18 @@ void cast(const Tensor& src, Tensor& dst, Dtype out_dtype) { ::brotensor::gpu::c
 void add_channel_bias_inplace(Tensor& y, const Tensor& bias, int C, int L) {
     ::brotensor::gpu::add_channel_bias_inplace(y, bias, C, L);
 }
+void group_norm_forward(const Tensor& X, const Tensor& gamma, const Tensor& beta, int N, int C, int H, int W,
+                        int num_groups, float eps, Tensor& Y) {
+    ::brotensor::gpu::group_norm_forward(X, gamma, beta, N, C, H, W, num_groups, eps, Y);
+}
+void group_norm_silu_forward(const Tensor& X, const Tensor& gamma, const Tensor& beta, int N, int C, int H, int W,
+                             int num_groups, float eps, Tensor& Y) {
+    ::brotensor::gpu::group_norm_silu_forward(X, gamma, beta, N, C, H, W, num_groups, eps, Y);
+}
+void group_norm_backward(const Tensor& X, const Tensor& gamma, const Tensor& dY, int N, int C, int H, int W,
+                         int num_groups, float eps, Tensor& dX, Tensor& dGamma, Tensor& dBeta) {
+    ::brotensor::gpu::group_norm_backward(X, gamma, dY, N, C, H, W, num_groups, eps, dX, dGamma, dBeta);
+}
 void silu_forward(const Tensor& x, Tensor& y) { ::brotensor::gpu::silu_forward(x, y); }
 void silu_backward(const Tensor& x, const Tensor& dY, Tensor& dX) { ::brotensor::gpu::silu_backward(x, dY, dX); }
 void copy_d2d(const Tensor& src, int src_off, Tensor& dst, int dst_off, int n) {
@@ -80,9 +92,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.dequantize_rows                             = &dm::dequantize_rows;
     ops.linear_forward_batched_wq_ex                = &dm::linear_forward_batched_wq_ex;
     ops.adaptive_avg_pool2d_backward                = &dm::adaptive_avg_pool2d_backward;
-    ops.batch_norm_backward                         = &dm::batch_norm_backward;
-    ops.batch_norm_forward                          = &dm::batch_norm_forward;
-    ops.batch_norm_inference                        = &dm::batch_norm_inference;
     ops.adaptive_avg_pool2d_forward                 = &dm::adaptive_avg_pool2d_forward;
     ops.attention_backward                          = &dm::attention_backward;
     ops.attention_forward                           = &dm::attention_forward;
@@ -141,8 +150,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.fsq_quantize_backward                       = &dm::fsq_quantize_backward;
     ops.fsq_quantize_forward                        = &dm::fsq_quantize_forward;
     ops.gather_rows                                 = &dm::gather_rows;
-    ops.group_norm_backward                         = &dm::group_norm_backward;
-    ops.group_norm_forward                          = &dm::group_norm_forward;
     ops.ifft                                        = &dm::ifft;
     ops.image_normalize                             = &dm::image_normalize;
     ops.image_u8_to_f32_nhwc_to_nchw                = &dm::image_u8_to_f32_nhwc_to_nchw;
@@ -154,7 +161,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.interp2d_backward                           = &dm::interp2d_backward;
     ops.interp2d_forward                            = &dm::interp2d_forward;
     ops.kv_cache_append                             = &dm::kv_cache_append;
-    ops.l2_normalize_nchw_forward                   = &dm::l2_normalize_nchw_forward;
     ops.linear_backward                             = &dm::linear_backward;
     ops.linear_backward_batched                     = &dm::linear_backward_batched;
     ops.linear_forward                              = &dm::linear_forward;

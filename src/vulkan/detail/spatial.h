@@ -1,8 +1,8 @@
 #pragma once
 
 // Internal entry points of the spatial family, shared by the op files that
-// compose them (ops_conv.cpp, ops_gnorm.cpp, ops_diffusion.cpp's ResBlock)
-// and by the tests / benchmark. Design: docs/vulkan.md "Convolution".
+// compose them (ops_conv.cpp, ops_diffusion.cpp's ResBlock) and by the
+// tests / benchmark.
 
 #include "device.h"
 
@@ -34,9 +34,5 @@ const char* conv2d_path(DeviceCtx& d, const Conv2dArgs& a);
 // cooperative-matrix kernel (SIMT implicit GEMM), 2 = always the direct
 // kernel (also conv_transpose2d's direct gather instead of its GEMM form).
 void set_conv_override(int mode);
-
-// GroupNorm over (n, c, hw) in `dt`, optionally followed by SiLU; y may be x.
-void group_norm(DeviceCtx& d, std::uint64_t x, std::uint64_t gamma, std::uint64_t beta, std::uint64_t y,
-                ::brotensor::Dtype dt, int n, int c, int hw, int groups, float eps, bool silu);
 
 }  // namespace brotensor::detail::vulkan

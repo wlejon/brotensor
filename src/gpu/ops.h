@@ -30,6 +30,7 @@ void fill_vtable_copy(detail::OpsVTable& v);
 void fill_vtable_rope(detail::OpsVTable& v);
 void fill_vtable_misc(detail::OpsVTable& v);
 void fill_vtable_sampling(detail::OpsVTable& v);
+void fill_vtable_gnorm(detail::OpsVTable& v);
 
 // Shared ops the backends' own op files call directly.
 void add_inplace(Tensor& y, const Tensor& x);
@@ -44,5 +45,16 @@ void copy_d2d_strided(const Tensor& src, int src_off, int src_pitch, Tensor& dst
 // out (X.cols elements of X's dtype) += the column sums of X, FP32
 // accumulation: the bias gradients of the linear ops.
 void column_sum_accumulate(const Tensor& X, Tensor& out);
+
+// GroupNorm (+ SiLU) over NCHW: y = norm(x) * gamma + beta, x and y in one
+// dtype (y may alias x). The resblocks call it on raw pointers.
+void group_norm(const char* op, Device dev, const void* x, const void* gamma, const void* beta, void* y, Dtype dt,
+                int n, int c, int hw, int groups, float eps, bool silu);
+void group_norm_silu_forward(const Tensor& X, const Tensor& gamma, const Tensor& beta, int N, int C, int H, int W,
+                             int num_groups, float eps, Tensor& Y);
+void group_norm_forward(const Tensor& X, const Tensor& gamma, const Tensor& beta, int N, int C, int H, int W,
+                        int num_groups, float eps, Tensor& Y);
+void group_norm_backward(const Tensor& X, const Tensor& gamma, const Tensor& dY, int N, int C, int H, int W,
+                         int num_groups, float eps, Tensor& dX, Tensor& dGamma, Tensor& dBeta);
 
 }  // namespace brotensor::gpu

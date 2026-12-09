@@ -281,8 +281,8 @@ void resblock(const char* op, const Tensor& X, const Tensor& gamma1, const Tenso
     const ::brotensor::Device dev = ::brotensor::Device::vulkan(d.index());
 
     Tensor h1 = Tensor::empty_on(dev, N, static_cast<int>(C_in * hw), dt);
-    group_norm(d, addr(X.data), addr(gamma1.data), addr(beta1.data), addr(h1.data), dt, N, C_in,
-               static_cast<int>(hw), num_groups, eps, true);
+    ::brotensor::gpu::group_norm(op, dev, X.data, gamma1.data, beta1.data, h1.data, dt, N, C_in,
+                                 static_cast<int>(hw), num_groups, eps, true);
 
     // conv1's bias, with a per-channel shift folded in.
     Tensor bias1;
@@ -307,8 +307,8 @@ void resblock(const char* op, const Tensor& X, const Tensor& gamma1, const Tenso
     if (shift_n) ::brotensor::add_channel_bias_inplace(h2, *t_emb_shift, N * C_out, static_cast<int>(hw));
     h1 = Tensor();
 
-    group_norm(d, addr(h2.data), addr(gamma2.data), addr(beta2.data), addr(h2.data), dt, N, C_out,
-               static_cast<int>(hw), num_groups, eps, true);
+    ::brotensor::gpu::group_norm(op, dev, h2.data, gamma2.data, beta2.data, h2.data, dt, N, C_out,
+                                 static_cast<int>(hw), num_groups, eps, true);
 
     if (Wskip) {
         Conv2dArgs cs;
@@ -401,8 +401,8 @@ void resblock_backward(const Tensor& X, const Tensor& gamma1, const Tensor& beta
 
     // Recompute the forward's intermediates.
     Tensor h1p = tmp(C_in), h1 = tmp(C_in), h2 = tmp(C_out), h3p = tmp(C_out), h3 = tmp(C_out);
-    group_norm(d, addr(X.data), addr(gamma1.data), addr(beta1.data), addr(h1p.data), dt, N, C_in, hw, num_groups,
-               eps, false);
+    ::brotensor::gpu::group_norm(op, dev, X.data, gamma1.data, beta1.data, h1p.data, dt, N, C_in, hw, num_groups,
+                                 eps, false);
     bt::silu_forward(h1p, h1);
     bt::conv2d_forward(h1, W1, b1, N, C_in, H, W, C_out, 3, 3, 1, 1, 1, 1, 1, 1, 1, h2);
     if (t_emb_shift) {
@@ -414,8 +414,8 @@ void resblock_backward(const Tensor& X, const Tensor& gamma1, const Tensor& beta
                 bt::add_channel_bias_inplace(row, *t_emb_shift, C_out, hw);
             }
     }
-    group_norm(d, addr(h2.data), addr(gamma2.data), addr(beta2.data), addr(h3p.data), dt, N, C_out, hw, num_groups,
-               eps, false);
+    ::brotensor::gpu::group_norm(op, dev, h2.data, gamma2.data, beta2.data, h3p.data, dt, N, C_out, hw, num_groups,
+                                 eps, false);
     bt::silu_forward(h3p, h3);
 
     // conv2, SiLU2, GN2.

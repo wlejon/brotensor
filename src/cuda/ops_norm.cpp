@@ -9,11 +9,6 @@ namespace brotensor::detail::cuda {
 
 using ::brotensor::Tensor;
 
-void group_norm_forward(const Tensor& X, const Tensor& gamma, const Tensor& beta,
-                        int N, int C, int H, int W, int num_groups, float eps, Tensor& Y);
-void group_norm_backward(const Tensor& X, const Tensor& gamma, const Tensor& dY,
-                         int N, int C, int H, int W, int num_groups, float eps,
-                         Tensor& dX, Tensor& dGamma, Tensor& dBeta);
 void resblock_forward(const Tensor& X,
                       const Tensor& gamma1, const Tensor& beta1,
                       const Tensor& W1, const Tensor* b1,
@@ -56,8 +51,6 @@ void resblock_backward(const Tensor& X,
                        Tensor* dWskip, Tensor* dbskip);
 
 void fill_cuda_vtable_norms(::brotensor::detail::OpsVTable& v) {
-    v.group_norm_forward          = &group_norm_forward;
-    v.group_norm_backward         = &group_norm_backward;
     v.resblock_forward            = &resblock_forward;
     v.resblock_backward           = &resblock_backward;
     v.resblock_forward_int8w_fp16 = &resblock_forward_int8w_fp16;

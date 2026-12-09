@@ -1,7 +1,7 @@
 #pragma once
 
-// Shared host-side validation, split statistics planning, and dispatch sizing
-// for GroupNorm / BatchNorm / L2Normalize NCHW across CUDA, Vulkan, and Metal.
+// Host-side validation, split statistics planning and dispatch sizing for
+// GroupNorm / BatchNorm / L2Normalize NCHW (src/gpu/ops_gnorm.cpp).
 
 #include <brotensor/tensor.h>
 
@@ -11,7 +11,7 @@
 #include <stdexcept>
 #include <string>
 
-namespace brotensor::gpu_common {
+namespace brotensor::gpu {
 
 [[noreturn]] inline void gnorm_fail(const char* op, const std::string& why) {
     throw std::runtime_error(std::string("brotensor: ") + op + ": " + why);
@@ -215,4 +215,4 @@ inline long long prepare_batch_norm_bwd(const char* op, const Tensor& X, const T
     return cols;
 }
 
-}  // namespace brotensor::gpu_common
+}  // namespace brotensor::gpu
