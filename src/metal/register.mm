@@ -191,10 +191,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.resblock_forward_int8w_fp16                 = &dm::resblock_forward_int8w_fp16;
     ops.rfft                                        = &dm::rfft;
     ops.rfft_backward                               = &dm::rfft_backward;
-    ops.sample_logits                               = &dm::sample_logits;
-    ops.sample_logits_into                          = &dm::sample_logits_into;
-    ops.masked_diffusion_scores                     = &dm::masked_diffusion_scores;
-    ops.masked_diffusion_commit                     = &dm::masked_diffusion_commit;
     ops.scatter_rows                                = &dm::scatter_rows;
     ops.self_attention_backward                     = &dm::self_attention_backward;
     ops.self_attention_bias_forward                 = &dm::self_attention_bias_forward;

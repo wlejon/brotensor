@@ -28,8 +28,6 @@ void fill_cuda_vtable_stft           (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_conv1d         (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_codec_quant    (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_resample1d     (::brotensor::detail::OpsVTable&);
-void fill_cuda_vtable_sample_logits  (::brotensor::detail::OpsVTable&);
-void fill_cuda_vtable_masked_diffusion(::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_interp2d       (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_pool2d         (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_pad2d          (::brotensor::detail::OpsVTable&);
@@ -104,8 +102,6 @@ extern "C" void brotensor_probe_and_register_cuda() {
     dc::fill_cuda_vtable_conv1d(ops);
     dc::fill_cuda_vtable_codec_quant(ops);
     dc::fill_cuda_vtable_resample1d(ops);
-    dc::fill_cuda_vtable_sample_logits(ops);
-    dc::fill_cuda_vtable_masked_diffusion(ops);
     dc::fill_cuda_vtable_interp2d(ops);
     dc::fill_cuda_vtable_pool2d(ops);
     dc::fill_cuda_vtable_pad2d(ops);
