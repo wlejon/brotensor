@@ -478,19 +478,6 @@ void column_sum_accumulate(const Tensor& X, Tensor& out) {
                  u32(X.cols, op));
 }
 
-kernels::TopkDispatch topk_dispatch(Device dev) {
-    return [dev](std::uint32_t mode, Dtype dt, std::uint32_t gx, std::uint32_t gy, const void* x, void* vals,
-                 void* idx, const void* off, std::uint32_t rows, std::uint32_t cols, std::uint32_t k,
-                 std::uint32_t nseg) {
-        Launch l;
-        l.op = "top_k";
-        l.dev = dev;
-        l.key = {kernels::MirKind::Topk, mode, dt};
-        l.grid = {gx, gy, 1};
-        launch(l, {x, vals, idx, off, rows, cols, k, nseg});
-    };
-}
-
 void fill_vtable_norm(detail::OpsVTable& v) {
     fill(v.layernorm_forward, &layernorm_forward);
     fill(v.layernorm_backward, &layernorm_backward);

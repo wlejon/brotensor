@@ -91,7 +91,6 @@ function(brotensor_vulkan_add_backend)
         ${_jit}/trace_compiler_vulkan.cpp
         ${_src}/register.cpp
         ${_src}/ops_copy.cpp
-        ${_src}/ops_reduce.cpp
         ${_src}/gemm.cpp
         ${_src}/vk_autotune.cpp
         ${_src}/ops_linear.cpp
@@ -104,7 +103,6 @@ function(brotensor_vulkan_add_backend)
         ${_src}/ops_scatter.cpp
         ${_src}/ops_spatial_bwd.cpp
         ${_src}/ops_lstm.cpp
-        ${_src}/ops_topk.cpp
         ${_src}/ops_xent.cpp
         ${_src}/ops_conv.cpp
         ${_src}/ops_gnorm.cpp

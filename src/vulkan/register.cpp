@@ -23,7 +23,6 @@ namespace brotensor::detail::vulkan {
 
 const ::brotensor::detail::AllocVTable& vulkan_alloc_table();
 void fill_vulkan_vtable_copy(::brotensor::detail::OpsVTable& v);
-void fill_vulkan_vtable_reduce(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_linear(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_rope(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_attention(::brotensor::detail::OpsVTable& v);
@@ -33,7 +32,6 @@ void fill_vulkan_vtable_fa_bwd(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_scatter(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_spatial_bwd(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_lstm(::brotensor::detail::OpsVTable& v);
-void fill_vulkan_vtable_topk(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_xent(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_conv(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_gnorm(::brotensor::detail::OpsVTable& v);
@@ -71,7 +69,6 @@ void probe_and_register() {
 
     ::brotensor::detail::OpsVTable ops{};   // every slot starts null
     dv::fill_vulkan_vtable_copy(ops);
-    dv::fill_vulkan_vtable_reduce(ops);
     dv::fill_vulkan_vtable_linear(ops);
     dv::fill_vulkan_vtable_rope(ops);
     dv::fill_vulkan_vtable_attention(ops);
@@ -81,7 +78,6 @@ void probe_and_register() {
     dv::fill_vulkan_vtable_scatter(ops);
     dv::fill_vulkan_vtable_spatial_bwd(ops);
     dv::fill_vulkan_vtable_lstm(ops);
-    dv::fill_vulkan_vtable_topk(ops);
     dv::fill_vulkan_vtable_xent(ops);
     dv::fill_vulkan_vtable_conv(ops);
     dv::fill_vulkan_vtable_gnorm(ops);

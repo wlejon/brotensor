@@ -40,7 +40,6 @@ void fill_cuda_vtable_unfold2d       (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_l2_normalize   (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_convex_upsample(::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_gather_scatter (::brotensor::detail::OpsVTable&);
-void fill_cuda_vtable_top_k          (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_window_partition(::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_conv_transpose2d(::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_loss_legacy    (::brotensor::detail::OpsVTable&);
@@ -122,7 +121,6 @@ extern "C" void brotensor_probe_and_register_cuda() {
     dc::fill_cuda_vtable_l2_normalize(ops);
     dc::fill_cuda_vtable_convex_upsample(ops);
     dc::fill_cuda_vtable_gather_scatter(ops);
-    dc::fill_cuda_vtable_top_k(ops);
     dc::fill_cuda_vtable_window_partition(ops);
     dc::fill_cuda_vtable_conv_transpose2d(ops);
     dc::fill_cuda_vtable_loss_legacy(ops);

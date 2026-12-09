@@ -76,13 +76,11 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.dequantize_rows                             = &dm::dequantize_rows;
     ops.linear_forward_batched_wq_ex                = &dm::linear_forward_batched_wq_ex;
     ops.rope_qkv_packed_inplace                     = &dm::rope_qkv_packed_inplace;
-    ops.segment_softmax_stats                       = &dm::segment_softmax_stats;
     ops.adaptive_avg_pool2d_backward                = &dm::adaptive_avg_pool2d_backward;
     ops.batch_norm_backward                         = &dm::batch_norm_backward;
     ops.batch_norm_forward                          = &dm::batch_norm_forward;
     ops.batch_norm_inference                        = &dm::batch_norm_inference;
     ops.adaptive_avg_pool2d_forward                 = &dm::adaptive_avg_pool2d_forward;
-    ops.argmax_rows                                 = &dm::argmax_rows;
     ops.attention_backward                          = &dm::attention_backward;
     ops.attention_forward                           = &dm::attention_forward;
     ops.attention_token_moments                     = &dm::attention_token_moments;
@@ -245,11 +243,8 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.split_rows                                  = &dm::split_rows;
     ops.stft                                        = &dm::stft;
     ops.stft_backward                               = &dm::stft_backward;
-    ops.sum_cols                                    = &dm::sum_cols;
-    ops.sum_rows                                    = &dm::sum_rows;
     ops.threshold_u8                                = &dm::threshold_u8;
     ops.timestep_embedding                          = &dm::timestep_embedding;
-    ops.top_k_rows                                  = &dm::top_k_rows;
     ops.unfold2d_forward                            = &dm::unfold2d_forward;
     ops.upsample_bilinear_2x                        = &dm::upsample_bilinear_2x;
     ops.upsample_bilinear_2x_backward               = &dm::upsample_bilinear_2x_backward;
