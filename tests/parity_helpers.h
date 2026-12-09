@@ -243,6 +243,7 @@ inline int run_all(const char* banner) {
     int passed = 0;
     int total = static_cast<int>(registry().size());
     for (const auto& t : registry()) {
+        std::fflush(stdout);  // a crash keeps the results so far
         try {
             t.fn();
             ++passed;

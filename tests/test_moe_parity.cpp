@@ -176,8 +176,47 @@ void run_attn_indexed(int R, int nq, int nkv, int hd, int rows, int n, uint64_t 
     compare_tensors(co, host_f32(go), "attention_indexed", 2e-3f, 1e-2f);
 }
 
+// The device quantizer against the host one: nearly every byte equal, and
+// the dequantized weights as close to X.
+void run_quantize_gguf(Dtype q, int rows, int cols, bool half, uint64_t seed) {
+    SplitMix64 rng(seed);
+    Tensor X = rnd(rows, cols, rng, 2.0f);
+    if (half) X = q16(X);
+    Tensor cq, gq;
+    brotensor::quantize_gguf(X, q, cq);
+    brotensor::quantize_gguf(half ? to_fp16_gpu(X) : X.to(gpu_device()), q, gq);
+    Tensor hq = download_to_host(gq);
+    BT_CHECK(hq.bytes() == cq.bytes() && hq.dtype == q);
+    const auto* a = static_cast<const uint8_t*>(cq.data);
+    const auto* b = static_cast<const uint8_t*>(hq.data);
+    std::size_t diff = 0;
+    for (std::size_t i = 0; i < cq.bytes(); ++i) diff += a[i] != b[i];
+    auto err = [&](const Tensor& W) {
+        Tensor w16;
+        if (q == Dtype::Q4_K) brotensor::dequant_q4k_to_fp16(W, w16);
+        else brotensor::dequant_q8_0_to_fp16(W, w16);
+        Tensor back = fp16_host_to_f32(w16);
+        const float* x = X.host_f32();
+        const float* y = back.host_f32();
+        double e = 0, s = 0;
+        for (int i = 0; i < X.size(); ++i) {
+            e += (y[i] - x[i]) * (y[i] - x[i]);
+            s += x[i] * x[i];
+        }
+        return std::sqrt(e / s);
+    };
+    const double ec = err(cq), eg = err(hq);
+    std::printf("    [quantize_gguf %s] %zu of %zu bytes differ; rel RMS host %.4f device %.4f\n",
+                q == Dtype::Q4_K ? "Q4_K" : "Q8_0", diff, cq.bytes(), ec, eg);
+    BT_CHECK(diff * 100 <= cq.bytes());
+    BT_CHECK(eg <= ec * 1.01 + 1e-4);
+}
+
 }  // namespace
 
+BT_PARITY_TEST(quantize_gguf_q4k_f32) { run_quantize_gguf(Dtype::Q4_K, 24, 1024, false, 0x9116ull); }
+BT_PARITY_TEST(quantize_gguf_q4k_f16) { run_quantize_gguf(Dtype::Q4_K, 7, 512, true, 0x9117ull); }
+BT_PARITY_TEST(quantize_gguf_q8_0) { run_quantize_gguf(Dtype::Q8_0, 9, 320, false, 0x9118ull); }
 BT_PARITY_TEST(qsa_select_all_groups) { run_qsa_select(6, 64, 4, 16, 40, 0, 0x9110ull); }
 BT_PARITY_TEST(qsa_select_top_k) { run_qsa_select(5, 300, 4, 16, 1000, 0, 0x9111ull); }
 BT_PARITY_TEST(qsa_select_ties) { run_qsa_select(4, 300, 4, 16, 1000, 3, 0x9112ull); }

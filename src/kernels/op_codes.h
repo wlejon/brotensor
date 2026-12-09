@@ -200,6 +200,8 @@
 #define MOE_COMBINE         5    // out (+)= sum over slots of wt * y
 #define MOE_QSA_SELECT      6    // per-query top-k of complete token groups (mir_qsa)
 #define MOE_ATTN_INDEXED    7    // attention over a query's listed cache rows (mir_qsa)
+#define MOE_QUANT_Q4K       8    // rows to Q4_K blocks (mir_quantize)
+#define MOE_QUANT_Q8_0      9    // rows to Q8_0 blocks (mir_quantize)
 
 // Audio (mir_audio)
 #define AU_SNAKE            0

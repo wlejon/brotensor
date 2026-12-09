@@ -83,6 +83,13 @@ void dequant_q4k_to_fp16(const Tensor& W_q4k, Tensor& W_fp16);
 // across threads.
 void quantize_q4k_host(const float* src, int rows, int cols, void* dst);
 
+// Quantize X's rows to Q4_K or Q8_0 where X lives — the same blocks as the
+// host quantizers, Q4_K's search in FP32 on the device (codes may differ from
+// the host's where two candidates fit within rounding).
+//   X: (rows, cols) FP32 / FP16 / BF16 (FP32 on the CPU); cols a multiple of
+//   256 (Q4_K) or 32 (Q8_0).  Y: (rows, cols) of dtype q, resized.
+void quantize_gguf(const Tensor& X, Dtype q, Tensor& Y);
+
 
 // GEMV: y(out, 1) = W_q4k(out, in) @ x(in, 1) + bias(out, 1)?
 // x and y are FP16 (or FP32 on CPU). bias is optional. FP32 accumulation. Supported

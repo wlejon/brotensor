@@ -697,6 +697,7 @@
                                                        const ::brotensor::Tensor& X, bool swiglu, ::brotensor::Tensor& Y))                     \
     X(moe_combine,                             void,  (const ::brotensor::Tensor& Y, const ::brotensor::Tensor& Wt,                            \
                                                        ::brotensor::Tensor& Out, bool accumulate))                                             \
+    X(quantize_gguf,                           void,  (const ::brotensor::Tensor& X, ::brotensor::Dtype q, ::brotensor::Tensor& Y))       \
     X(qsa_select,                              void,  (const ::brotensor::Tensor& Scores, const ::brotensor::Tensor& Pos, int ratio, int k,    \
                                                        ::brotensor::Tensor& Idx))                                                              \
     X(attention_indexed,                       void,  (const ::brotensor::Tensor& Q, const ::brotensor::Tensor& K,                             \

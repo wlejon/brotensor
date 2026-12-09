@@ -201,6 +201,13 @@ void moe_combine(const ::brotensor::Tensor& Y, const ::brotensor::Tensor& Wt, ::
         }
 }
 
+void quantize_gguf(const ::brotensor::Tensor& X, Dtype q, ::brotensor::Tensor& Y) {
+    fp32(X, "quantize_gguf");
+    if (Y.rows != X.rows || Y.cols != X.cols || Y.dtype != q) Y.resize(X.rows, X.cols, q);
+    if (q == Dtype::Q4_K) ::brotensor::quantize_q4k_host(X.host_f32(), X.rows, X.cols, Y.data);
+    else ::brotensor::quantize_q8_0_host(X.host_f32(), X.rows, X.cols, Y.data);
+}
+
 void qsa_select(const ::brotensor::Tensor& Scores, const ::brotensor::Tensor& Pos, int ratio, int k,
                 ::brotensor::Tensor& Idx) {
     const int R = Scores.rows, G = Scores.cols, ncol = k * ratio + ratio - 1;
@@ -272,6 +279,7 @@ void attention_indexed(const ::brotensor::Tensor& Q, const ::brotensor::Tensor& 
 }  // namespace
 
 void register_cpu_moe_ops(::brotensor::detail::OpsVTable& ops) {
+    ops.quantize_gguf = &quantize_gguf;
     ops.qsa_select = &qsa_select;
     ops.attention_indexed = &attention_indexed;
     ops.hyper_norm = &hyper_norm;

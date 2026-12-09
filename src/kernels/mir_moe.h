@@ -17,5 +17,8 @@ brass::Function* build_moe_mir(brass::Module& mod, std::uint32_t op, Dtype dt0, 
 // The sparse-attention bodies (mir_qsa.cpp), built into build_moe_mir's function.
 void build_qsa_select(Ctx& c, const std::vector<Value*>& p);
 void build_attn_indexed(Ctx& c, const std::vector<Value*>& p, Dtype dt);
+// The device quantizers (mir_quantize.cpp).
+void build_quant_q4k(Ctx& c, const std::vector<Value*>& p, Dtype dt);
+void build_quant_q8_0(Ctx& c, const std::vector<Value*>& p, Dtype dt);
 
 }  // namespace brotensor::kernels

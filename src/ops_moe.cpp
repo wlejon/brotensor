@@ -2,6 +2,7 @@
 // backend's implementation (cpu/moe.cpp, gpu/ops_moe.cpp, gpu/ops_quant.cpp).
 
 #include "brotensor/ops/moe.h"
+#include "brotensor/ops/quant.h"
 
 #include <brotensor/detail/dispatch.h>
 
@@ -100,6 +101,17 @@ void moe_combine(const Tensor& Y, const Tensor& Wt, Tensor& Out, bool accumulate
     if (!v.moe_combine) detail::throw_not_implemented(op, Y.device);
     detail::adopt_output(Out, Y.device);
     v.moe_combine(Y, Wt, Out, accumulate);
+}
+
+void quantize_gguf(const Tensor& X, Dtype q, Tensor& Y) {
+    constexpr const char* op = "quantize_gguf";
+    need(q == Dtype::Q4_K || q == Dtype::Q8_0, op, "q must be Q4_K or Q8_0");
+    need(X.cols % (q == Dtype::Q4_K ? 256 : 32) == 0, op, "cols must be whole blocks");
+    need(is_float(X.dtype), op, "X must be FP32, FP16 or BF16");
+    const auto& v = detail::dispatch(X, Y);
+    if (!v.quantize_gguf) detail::throw_not_implemented(op, X.device);
+    detail::adopt_output(Y, X.device);
+    v.quantize_gguf(X, q, Y);
 }
 
 void qsa_select(const Tensor& Scores, const Tensor& Pos, int ratio, int k, Tensor& Idx) {

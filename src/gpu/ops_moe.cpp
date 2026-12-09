@@ -124,9 +124,23 @@ void attention_indexed(const Tensor& Q, const Tensor& K, const Tensor& V, const 
                 {1.0f / std::sqrt(static_cast<float>(hd))});
 }
 
+void quantize_gguf(const Tensor& X, Dtype q, Tensor& Y) {
+    constexpr const char* op = "quantize_gguf";
+    Y.device = X.device;
+    ensure(Y, X.rows, X.cols, q);
+    const long long blocks = static_cast<long long>(X.rows) * (X.cols / (q == Dtype::Q4_K ? 256 : 32));
+    if (blocks == 0) return;
+    const bool k4 = q == Dtype::Q4_K;
+    const long long groups = k4 ? (blocks + kernels::kMoeBlock / 8 - 1) / (kernels::kMoeBlock / 8) : (blocks + 255) / 256;
+    launch_args(launch_1d(op, X.device, key(k4 ? MOE_QUANT_Q4K : MOE_QUANT_Q8_0, X.dtype),
+                          static_cast<std::uint32_t>(std::clamp<long long>(groups, 1, 65535))),
+                {X.data, Y.data}, {i32(blocks, op)});
+}
+
 }  // namespace
 
 void fill_vtable_moe(detail::OpsVTable& v) {
+    fill(v.quantize_gguf, &quantize_gguf);
     fill(v.qsa_select, &qsa_select);
     fill(v.attention_indexed, &attention_indexed);
     fill(v.hyper_norm, &hyper_norm);
