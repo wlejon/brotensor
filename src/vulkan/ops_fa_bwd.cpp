@@ -88,8 +88,13 @@ CmCfg pick_cm(const BwdProblem& p) {
     // Measured (docs/vulkan.md): 16-key / 16-query blocks; heads
     // wider than 64 take 4 subgroups everywhere, 32-key blocks for the
     // statistics and A fragments from shared memory for dQ and dK / dV (in
-    // registers next to the 128-wide accumulators they spill).
-    return p.hd <= 64 ? CmCfg{{2, 2, 4}, {16, 16, 16}, {1, 1, 1}} : CmCfg{{4, 4, 4}, {32, 16, 16}, {1, 0, 0}};
+    // registers next to the 128-wide accumulators they spill). BF16 stages
+    // an FP16 copy beside its tiles, so its wide heads take 16-key
+    // statistics blocks and two subgroups for dQ and dK / dV to stay inside
+    // 48 KiB of shared memory.
+    if (p.hd <= 64) return CmCfg{{2, 2, 4}, {16, 16, 16}, {1, 1, 1}};
+    if (p.dt == Dtype::BF16) return CmCfg{{4, 2, 2}, {16, 16, 16}, {1, 0, 0}};
+    return CmCfg{{4, 4, 4}, {32, 16, 16}, {1, 0, 0}};
 }
 
 // The statistics (pass 0), then dQ (pass 2, query-major) and dK / dV (pass
