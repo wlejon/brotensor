@@ -7,6 +7,8 @@
 #include "vk_autotune.h"
 #include "vk_mir_cache.h"
 
+#include "../kernels/mir_gemm_cm.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -84,16 +86,22 @@ bool coopmat_eligible(DeviceCtx& d, const GemmArgs& g) {
     return g.round_a && g.da == Dtype::FP32 && is16(g.db) && g.dc == Dtype::FP32;
 }
 
-std::uint32_t pick_cm_idx(const GemmArgs& g, std::uint32_t nout) {
+// Tiles whose shared memory exceeds the device's limit are skipped (the
+// 256x128 tile's 60 KB does not fit NVIDIA's 48 KB).
+std::uint32_t pick_cm_idx(DeviceCtx& d, const GemmArgs& g, std::uint32_t nout) {
     const int ci = g_cm_cfg.load(std::memory_order_relaxed);
     if (ci >= 0 && ci < static_cast<int>(std::size(kCmCfgs))) return static_cast<std::uint32_t>(ci);
     auto tiles = [&](const CmCfg& c) {
         const std::uint32_t wout = g.epi == EPI_SWIGLU ? c.bn / 2 : c.bn;
         return cdiv(static_cast<std::uint64_t>(g.m), c.bm) * cdiv(nout, wout) * static_cast<std::uint64_t>(g.batch);
     };
-    if (g.m >= 512 && (tiles(kCmCfgs[0]) >= 150 || (g.k >= 8192 && tiles(kCmCfgs[0]) >= 32))) return 0u;
-    if (g.m > 64 && tiles(kCmCfgs[1]) >= 24) return 1u;
-    if (g.m > 64 && tiles(kCmCfgs[2]) >= 24) return 2u;
+    auto fits = [&](std::uint32_t idx) {
+        return kernels::gemm_cm_shared_bytes(idx, g.ta, g.nb, g.qb == QF_FP8) <=
+               d.info().props.limits.maxComputeSharedMemorySize;
+    };
+    if (fits(0) && g.m >= 512 && (tiles(kCmCfgs[0]) >= 150 || (g.k >= 8192 && tiles(kCmCfgs[0]) >= 32))) return 0u;
+    if (fits(1) && g.m > 64 && tiles(kCmCfgs[1]) >= 24) return 1u;
+    if (fits(2) && g.m > 64 && tiles(kCmCfgs[2]) >= 24) return 2u;
     return 3u;
 }
 
@@ -239,7 +247,7 @@ void gemm(DeviceCtx& d, const GemmArgs& g) {
     }
 
     if (coopmat_eligible(d, g)) {
-        const std::uint32_t heur_idx = pick_cm_idx(g, nout);
+        const std::uint32_t heur_idx = pick_cm_idx(d, g, nout);
         const std::uint32_t heur_sw = 0u;
         GemmTuneCfg tuned{heur_idx, heur_sw, true};
         if (g_cm_cfg.load(std::memory_order_relaxed) < 0) {

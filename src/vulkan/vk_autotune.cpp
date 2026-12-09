@@ -3,6 +3,7 @@
 #include "detail/device.h"
 #include "detail/kernels.h"
 #include "vk_mir_cache.h"
+#include "../kernels/mir_gemm_cm.h"
 #include "../kernels/op_codes.h"
 #include "../jit/kernel_disk_cache.h"
 
@@ -154,6 +155,10 @@ GemmTuneCfg autotune_gemm_cm(DeviceCtx& d, const GemmArgs& g, std::uint32_t nout
         const std::uint32_t gx = static_cast<std::uint32_t>(cdiv(nout, wout));
         const std::uint32_t gy = static_cast<std::uint32_t>(cdiv(probe.m, ts.bm));
         if (gx == 0 || gy == 0 || gx > 65535 || gy > 65535) continue;
+        if (kernels::gemm_cm_shared_bytes(ci, probe.ta, probe.nb, probe.qb == QF_FP8) >
+            d.info().props.limits.maxComputeSharedMemorySize) {
+            continue;
+        }
         const bool direct = probe.da == Dtype::FP16 && probe.dc == Dtype::FP16 &&
                             probe.epi != EPI_GEGLU && probe.c % 16 == 0 && probe.ldc % 8 == 0 &&
                             probe.sc % 8 == 0 && (probe.bias == 0 || probe.bias % 16 == 0);
