@@ -203,8 +203,7 @@ Function* build_gemm_family(Module& mod, const MirKey& k) {
             return build_conv2d_int8w_mma_mir(mod, static_cast<std::uint8_t>(k.op & 0x0fu), bit(k, 1u),
                                               bit(k, 2u));
         case MirKind::Int8QuantAux:
-            return (k.op == 0u) ? build_matmul_int8w_fp16_mir(mod)
-                                : build_conv2d_int8w_fallback_mir(mod, bit(k, 1u));
+            return build_matmul_int8w_fp16_mir(mod);
         case MirKind::Conv2dMma: {
             Conv2dMmaSpec spec;
             spec.dt = k.dt0;

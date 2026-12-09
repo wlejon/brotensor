@@ -180,7 +180,7 @@ void resblock_forward_int8w_fp16(const Tensor& X,
 
     group_norm_silu_forward(X, gamma1, beta1, N, C_in, H, Wd, num_groups, eps, h1);
 
-    conv2d_int8w_fp16_forward(h1, W1_int8, s1, b1,
+    ::brotensor::gpu::conv2d_int8w_fp16_forward(h1, W1_int8, s1, b1,
                                   N, C_in, H, Wd,
                                   C_out, 3, 3,
                                   1, 1, 1, 1, 1, 1, /*groups*/1,
@@ -196,14 +196,14 @@ void resblock_forward_int8w_fp16(const Tensor& X,
 
     thread_local Tensor skip_scratch = Tensor::empty_on(Device::Metal, 0, 0);
     if (Wskip_int8 != nullptr) {
-        conv2d_int8w_fp16_forward(X, *Wskip_int8, *sskip, bskip,
+        ::brotensor::gpu::conv2d_int8w_fp16_forward(X, *Wskip_int8, *sskip, bskip,
                                       N, C_in, H, Wd,
                                       C_out, 1, 1,
                                       1, 1, 0, 0, 1, 1, /*groups*/1,
                                       skip_scratch);
     }
 
-    conv2d_int8w_fp16_forward(h3, W2_int8, s2, b2,
+    ::brotensor::gpu::conv2d_int8w_fp16_forward(h3, W2_int8, s2, b2,
                                   N, C_out, H, Wd,
                                   C_out, 3, 3,
                                   1, 1, 1, 1, 1, 1, /*groups*/1,

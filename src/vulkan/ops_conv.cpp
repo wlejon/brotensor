@@ -7,7 +7,6 @@
 // src/gpu/ops_conv.cpp. Design: docs/vulkan.md "Convolution".
 
 #include "detail/kernels.h"
-#include "detail/quant.h"
 #include "detail/spatial.h"
 #include "vk_mir_cache.h"
 
@@ -210,22 +209,7 @@ const char* conv2d_path(DeviceCtx& d, const Conv2dArgs& a) {
 
 void conv2d(DeviceCtx& d, const Conv2dArgs& a) {
     if (a.n == 0) return;
-    gpu::Conv2d p = problem(d, a);
-    if (a.scale != 0 && !(a.dt == Dtype::FP16 && coopmat_ok(d, p))) {
-        // INT8 weights outside the cooperative-matrix kernel: an FP16 copy of
-        // the (small) weight.
-        const int K = a.cin / a.groups * a.kh * a.kw;
-        QuantW q;
-        q.fmt = QF_INT8; q.w = a.w; q.scale = a.scale; q.rows = a.cout; q.k = K;
-        q.rowbytes = static_cast<std::uint32_t>(K);
-        Tensor w16 = Tensor::empty_on(Device::vulkan(d.index()), a.cout, K, Dtype::FP16);
-        dequant(d, q, addr(w16.data));
-        p.w = w16.data;
-        p.scale = nullptr;
-        gpu::conv2d(p);
-        return;
-    }
-    gpu::conv2d(p);
+    gpu::conv2d(problem(d, a));
 }
 
 }  // namespace brotensor::detail::vulkan

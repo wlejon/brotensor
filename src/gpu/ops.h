@@ -41,6 +41,7 @@ void fill_vtable_attention_flash_bwd(detail::OpsVTable& v);
 void fill_vtable_diffusion(detail::OpsVTable& v);
 void fill_vtable_conv(detail::OpsVTable& v);
 void fill_vtable_vision(detail::OpsVTable& v);
+void fill_vtable_quant(detail::OpsVTable& v);
 
 // Shared ops the backends' own op files call directly.
 void add_inplace(Tensor& y, const Tensor& x);
@@ -105,5 +106,8 @@ void conv3d_forward(const Tensor& X, const Tensor& Wt, const Tensor* bias, int N
 bool conv_transpose2d_gemm(const Tensor& X, const Tensor& Wt, const Tensor* bias, int N, int C_in, int H, int W,
                            int C_out, int kH, int kW, int sh, int sw, int ph, int pw, int dh, int dw, int groups,
                            int Ho, int Wo, Tensor& Y);
+void conv2d_int8w_fp16_forward(const Tensor& X, const Tensor& W, const Tensor& scales, const Tensor* bias, int N,
+                               int C_in, int H, int Wd, int C_out, int kH, int kW, int stride_h, int stride_w,
+                               int pad_h, int pad_w, int dil_h, int dil_w, int groups, Tensor& Y);
 
 }  // namespace brotensor::gpu

@@ -5,6 +5,7 @@
 #include "../gpu/attention.h"
 #include "../gpu/conv.h"
 #include "../gpu/launch.h"
+#include "../gpu/quant.h"
 #include "../kernels/mir_key.h"
 
 #include <brotensor/tensor.h>
@@ -183,14 +184,6 @@ void mir_dispatch_mtl_3d(const MirKernel& mk, std::uint32_t gx, std::uint32_t gy
                          std::size_t nbufs,
                          std::span<const std::int32_t> ints,
                          std::span<const float> flts);
-void mir_dispatch_dequant(std::uint32_t fmt, const char* op,
-                          const void* w, const void* y, const void* scale,
-                          int rows, int k, int rowbytes, bool vec);
-void mir_dispatch_gemv_q(std::uint32_t fmt, Dtype dt, const char* op,
-                         const void* x, const void* w, const void* y,
-                         const void* bias, const void* scale,
-                         int rows, int k, int B, int ldx, int ldy,
-                         int rowbytes, int act, int epi);
 
 // gpu::flash and gpu::flash_backward on the Metal device
 // (flash_attention.mm, flash_attention_backward.mm).
@@ -199,5 +192,10 @@ void flash_bwd_entry(const gpu::FlashBwd& p);
 
 // The backend's gpu::conv2d kernels (conv2d.mm).
 bool conv_entry(const gpu::Conv2d& p);
+
+// The backend's gpu::quant_linear prefill kernel (gemm_fp32.mm): the
+// simdgroup-matrix GEMM decoding the weight as it stages it, from 8 rows of
+// FP16 X.
+bool quant_entry(const gpu::QuantLinear& q);
 
 }  // namespace brotensor::detail::metal

@@ -6,6 +6,7 @@
 #include "../gpu/attention.h"
 #include "../gpu/conv.h"
 #include "../gpu/ops.h"
+#include "../gpu/quant.h"
 
 #include <brotensor/detail/dispatch.h>
 #include <brotensor/tensor.h>
@@ -16,10 +17,8 @@ namespace brotensor::detail::cuda {
 void register_cuda_graph_backend();
 void register_cuda_interop_backend();
 void register_cuda_side_stream_backend();
-void fill_cuda_vtable_conv3d        (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_norms          (::brotensor::detail::OpsVTable&);
-void fill_cuda_vtable_specialised    (::brotensor::detail::OpsVTable&);
-void fill_cuda_vtable_vocoder        (::brotensor::detail::OpsVTable&);
+void fill_cuda_vtable_vocoder       (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_fft            (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_stft           (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_conv1d         (::brotensor::detail::OpsVTable&);
@@ -27,10 +26,10 @@ void fill_cuda_vtable_codec_quant    (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_resample1d     (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_loss_legacy    (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_filtered_lrelu (::brotensor::detail::OpsVTable&);
-void fill_cuda_vtable_linear_wq      (::brotensor::detail::OpsVTable&);
 void flash_entry(const ::brotensor::gpu::AttnProblem& p);
 void flash_bwd_entry(const ::brotensor::gpu::FlashBwd& p);
 bool conv_entry(const ::brotensor::gpu::Conv2d& p);
+bool quant_entry(const ::brotensor::gpu::QuantLinear& q);
 
 const ::brotensor::detail::AllocVTable& cuda_alloc_table();
 void init_async_pool_for_device(int dev);
@@ -71,9 +70,7 @@ extern "C" void brotensor_probe_and_register_cuda() {
     using ::brotensor::detail::OpsVTable;
 
     OpsVTable ops{};
-    dc::fill_cuda_vtable_conv3d(ops);
     dc::fill_cuda_vtable_norms(ops);
-    dc::fill_cuda_vtable_specialised(ops);
     dc::fill_cuda_vtable_vocoder(ops);
     dc::fill_cuda_vtable_fft(ops);
     dc::fill_cuda_vtable_stft(ops);
@@ -82,11 +79,11 @@ extern "C" void brotensor_probe_and_register_cuda() {
     dc::fill_cuda_vtable_resample1d(ops);
     dc::fill_cuda_vtable_loss_legacy(ops);
     dc::fill_cuda_vtable_filtered_lrelu(ops);
-    dc::fill_cuda_vtable_linear_wq(ops);
     ::brotensor::gpu::register_launcher(DeviceType::CUDA, &dc::launch_mir, &dc::mir_caps);
     ::brotensor::gpu::register_gemm(DeviceType::CUDA, &dc::gemm_entry);
     ::brotensor::gpu::register_flash(DeviceType::CUDA, &dc::flash_entry, &dc::flash_bwd_entry);
     ::brotensor::gpu::register_conv(DeviceType::CUDA, &dc::conv_entry);
+    ::brotensor::gpu::register_quant(DeviceType::CUDA, &dc::quant_entry);
     ::brotensor::gpu::fill_vtable(ops);
 
     ::brotensor::detail::register_backend(DeviceType::CUDA, ops, dc::cuda_alloc_table());

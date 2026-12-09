@@ -23,6 +23,7 @@ void fill_vtable(detail::OpsVTable& v) {
     fill_vtable_diffusion(v);
     fill_vtable_conv(v);
     fill_vtable_vision(v);
+    fill_vtable_quant(v);
 }
 
 }  // namespace brotensor::gpu

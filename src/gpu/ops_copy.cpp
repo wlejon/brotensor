@@ -63,11 +63,16 @@ void copy_d2d_strided(const Tensor& src, int src_off, int src_pitch, Tensor& dst
                       int width, int height) {
     constexpr const char* op = "copy_d2d_strided";
     if (width <= 0 || height <= 0) return;
-    std::size_t e = elem_bytes(src.dtype, op);
-    const void* s0 = at(src.data, e * static_cast<std::size_t>(src_off));
-    void* d0 = at(dst.data, e * static_cast<std::size_t>(dst_off));
+    const std::size_t e = elem_bytes(src.dtype, op);
+    copy_2d(op, src.device, at(dst.data, e * static_cast<std::size_t>(dst_off)), dst_pitch,
+            at(src.data, e * static_cast<std::size_t>(src_off)), src_pitch, width, height, e);
+}
+
+void copy_2d(const char* op, Device dev, void* d0, int dst_pitch, const void* s0, int src_pitch, int width,
+             int height, std::size_t e) {
+    if (width <= 0 || height <= 0) return;
     if ((src_pitch == width && dst_pitch == width) || height == 1) {
-        copy_bytes(src.device, d0, s0, e * static_cast<std::size_t>(width) * static_cast<std::size_t>(height));
+        copy_bytes(dev, d0, s0, e * static_cast<std::size_t>(width) * static_cast<std::size_t>(height));
         return;
     }
     std::uint32_t mult = 1;
@@ -78,7 +83,7 @@ void copy_d2d_strided(const Tensor& src, int src_off, int src_pitch, Tensor& dst
     const std::uint32_t h = static_cast<std::uint32_t>(height);
     const int lanes = kernels::copy2d_lanes(static_cast<int>(e), w, sp, dp, addr(s0), addr(d0));
     const std::uint32_t nv = w / static_cast<std::uint32_t>(lanes);
-    Launch l = launch_1d(op, src.device,
+    Launch l = launch_1d(op, dev,
                          {MirKind::Copy2d, static_cast<std::uint32_t>(e), Dtype::FP32, Dtype::FP32, lanes8(lanes)},
                          std::max<std::uint32_t>(1u, std::min<std::uint32_t>((nv + 255u) / 256u, 64u)),
                          2.0 * static_cast<double>(e) * w * h);

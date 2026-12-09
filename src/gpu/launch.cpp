@@ -2,6 +2,7 @@
 #include "attention.h"
 #include "common.h"
 #include "conv.h"
+#include "quant.h"
 
 #include <brotensor/detail/dispatch.h>
 
@@ -22,6 +23,7 @@ struct Backend {
     FlashFn flash = nullptr;
     FlashBwdFn flash_bwd = nullptr;
     ConvFn conv = nullptr;
+    QuantFn quant = nullptr;
 };
 
 // Indexed by DeviceType. Written once per backend at registration, before any
@@ -85,6 +87,14 @@ void register_conv(DeviceType type, ConvFn fn) {
 
 ConvFn conv_entry(Device dev) {
     return backend(dev).conv;
+}
+
+void register_quant(DeviceType type, QuantFn fn) {
+    backends()[static_cast<std::size_t>(type)].quant = fn;
+}
+
+QuantFn quant_entry(Device dev) {
+    return backend(dev).quant;
 }
 
 Caps caps(Device dev) {

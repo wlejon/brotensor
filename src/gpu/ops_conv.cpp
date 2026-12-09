@@ -13,6 +13,7 @@
 #include "common.h"
 #include "conv.h"
 #include "ops.h"
+#include "quant.h"
 
 #include <algorithm>
 #include <atomic>
@@ -93,7 +94,25 @@ void conv2d(Conv2d p) {
     if (conv_override() != 2) {
         if (const ConvFn fn = conv_entry(p.dev); fn && fn(p)) return;
     }
-    if (p.scale) fail(p.op, "no INT8-weight convolution kernel for this problem");
+    if (p.scale) {
+        // INT8 weights the backend has no kernel for: the convolution on an
+        // FP16 copy of the (small) weight.
+        QuantLinear q;
+        q.op = p.op;
+        q.dev = p.dev;
+        q.fmt = QF_INT8;
+        q.w = p.w;
+        q.scale = p.scale;
+        q.rows = p.cout;
+        q.k = p.cin / p.groups * p.kh * p.kw;
+        q.rowbytes = static_cast<std::uint32_t>(q.k);
+        Tensor w16 = Tensor::empty_on(p.dev, q.rows, q.k, Dtype::FP16);
+        dequant(q, w16.data);
+        p.w = w16.data;
+        p.scale = nullptr;
+        conv2d(p);
+        return;
+    }
     if (p.accum) fail(p.op, "accumulating direct convolution");
     Direct d;
     d.x = p.x; d.w = p.w; d.y = p.y; d.bias = p.bias;

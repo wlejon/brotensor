@@ -51,17 +51,7 @@ inline void conv2d_backward_weight(const ::brotensor::Tensor& X,
 
 using ::brotensor::gpu::conv2d_backward_bias;
 
-void conv2d_int8w_fp16_forward(const ::brotensor::Tensor& X,
-                               const ::brotensor::Tensor& W_int8,
-                               const ::brotensor::Tensor& scales,
-                               const ::brotensor::Tensor* bias,
-                               int N, int C_in, int H, int W,
-                               int C_out, int kH, int kW,
-                               int stride_h, int stride_w,
-                               int pad_h, int pad_w,
-                               int dil_h, int dil_w,
-                               int groups,
-                               ::brotensor::Tensor& Y);
+using ::brotensor::gpu::conv2d_int8w_fp16_forward;
 
 using ::brotensor::gpu::silu_backward;
 using ::brotensor::gpu::silu_forward;

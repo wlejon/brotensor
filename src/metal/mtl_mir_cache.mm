@@ -669,20 +669,4 @@ void mir_dispatch_mtl_3d(const MirKernel& mk, std::uint32_t gx, std::uint32_t gy
     }
 }
 
-void mir_dispatch_dequant(std::uint32_t fmt, const char* op,
-                          const void* w, const void* y, const void* scale,
-                          int rows, int k, int rowbytes, bool vec) {
-    if (rows <= 0 || k <= 0) return;
-    const MirKernel mk = mir_kernel(
-        {MirKind::Dequant, fmt, Dtype::FP16, Dtype::FP32, 1, Dtype::FP32,
-         static_cast<std::uint8_t>(vec ? 1u : 0u)});
-    const std::uint64_t total = static_cast<std::uint64_t>(rows) *
-                                static_cast<std::uint64_t>(vec ? k / 8 : k);
-    const std::uint32_t gx = static_cast<std::uint32_t>(
-        std::clamp<std::uint64_t>((total + 255u) / 256u, 1u, 65535u));
-    const void* ptrs[] = {w, y, scale};
-    const std::int32_t ints[] = {rows, k, rowbytes};
-    mir_dispatch_args(mk, gx, op, ptrs, ints, {});
-}
-
 }  // namespace brotensor::detail::metal

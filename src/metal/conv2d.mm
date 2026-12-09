@@ -182,22 +182,4 @@ bool conv_entry(const gpu::Conv2d& p) {
     return false;
 }
 
-bool try_conv2d_int8w_cm(const Tensor& X, const Tensor& W_int8, const Tensor& scales, const Tensor* bias, int N,
-                         int C_in, int H, int W, int C_out, int H_out, int W_out, int kH, int kW, int stride_h,
-                         int stride_w, int pad_h, int pad_w, int dil_h, int dil_w, int groups, Tensor& Y) {
-    gpu::Conv2d p;
-    p.op = "conv2d_int8w_fp16_forward";
-    p.dev = X.device;
-    p.dt = X.dtype;
-    p.x = X.data; p.w = W_int8.data; p.y = Y.data;
-    p.bias = (bias && bias->size() > 0) ? bias->data : nullptr;
-    p.scale = scales.data;
-    p.n = N; p.cin = C_in; p.h = H; p.wd = W; p.cout = C_out; p.ho = H_out; p.wo = W_out;
-    p.kh = kH; p.kw = kW; p.sh = stride_h; p.sw = stride_w; p.ph = pad_h; p.pw = pad_w; p.dh = dil_h; p.dw = dil_w;
-    p.groups = groups;
-    if (X.dtype != Dtype::FP16 || !cm_eligible(p)) return false;
-    run_conv_cm(p);
-    return true;
-}
-
 }  // namespace brotensor::detail::metal

@@ -1,5 +1,5 @@
-// CPU twin of src/cuda/linear_wq.cu: quantize_rows and
-// linear_forward_batched_wq_ex in FP32 (the parity oracle).
+// CPU quantize_rows and linear_forward_batched_wq_ex in FP32, the parity
+// oracle for src/gpu/ops_quant.cpp.
 
 #include <brotensor/ops/linear.h>
 #include <brotensor/tensor.h>

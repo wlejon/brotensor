@@ -1,8 +1,9 @@
 // CUDA's gpu::conv2d entry: a tensor-core GEMM for a pointwise convolution
 // with enough tiles, the tensor-core implicit GEMM (MirKind::Conv2dMma) for
-// FP16 / BF16, the FP32 implicit GEMM (Conv2dIgemmF32); everything else
-// (grouped, activations, accumulation, INT8 weights) falls to the shared
-// direct kernel. The convolution ops themselves are src/gpu/ops_conv.cpp.
+// FP16 / BF16, the FP32 implicit GEMM (Conv2dIgemmF32), and for INT8 weights
+// the INT8 implicit GEMM (ops_quant_mma.cpp); everything else (grouped,
+// activations, accumulation) falls to the shared direct kernel. The
+// convolution ops themselves are src/gpu/ops_conv.cpp.
 
 #include "cu_mir_cache.h"
 #include "cuda_driver.h"
@@ -43,8 +44,11 @@ bool conv2d_igemm_f32(const float* X, const float* Wt, const float* bias, float*
                       int Cout, int kH, int kW, int sh, int sw, int ph, int pw, int dh, int dw, int Ho, int Wo,
                       CUstream stream);
 
+bool conv2d_int8w_mma(const gpu::Conv2d& p);  // ops_quant_mma.cpp
+
 bool conv_entry(const gpu::Conv2d& p) {
-    if (p.groups != 1 || p.act != 0 || p.accum || p.scale) return false;
+    if (p.scale) return conv2d_int8w_mma(p);
+    if (p.groups != 1 || p.act != 0 || p.accum) return false;
     const bool half = p.dt == Dtype::FP16 || p.dt == Dtype::BF16;
     constexpr int kMinGemmCtas = 128;
     if (!p.bias && half && p.kh == 1 && p.kw == 1 && p.ph == 0 && p.pw == 0 && p.sh == 1 && p.sw == 1 &&

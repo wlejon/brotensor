@@ -59,9 +59,6 @@ void linear_backward_batched(const Tensor& W, const Tensor& X, const Tensor& dY,
                              Tensor& dB) {
     ::brotensor::gpu::linear_backward_batched(W, X, dY, dX, dW, dB);
 }
-void quant_prefill_gemm_fp16(const Tensor& W_fp16, const Tensor* bias, const Tensor& X_BD, Tensor& Y_BD) {
-    ::brotensor::gpu::linear_forward_batched_fp16(W_fp16, bias, X_BD, Y_BD);
-}
 void silu_forward(const Tensor& x, Tensor& y) { ::brotensor::gpu::silu_forward(x, y); }
 void silu_backward(const Tensor& x, const Tensor& dY, Tensor& dX) { ::brotensor::gpu::silu_backward(x, dY, dX); }
 void copy_d2d(const Tensor& src, int src_off, Tensor& dst, int dst_off, int n) {
@@ -100,9 +97,6 @@ extern "C" void brotensor_probe_and_register_metal() {
 
     ops.mse_scalar                                  = &dm::mse_scalar;
     ops.softmax_xent_segment                        = &dm::softmax_xent_segment;
-    ops.quantize_rows                               = &dm::quantize_rows;
-    ops.dequantize_rows                             = &dm::dequantize_rows;
-    ops.linear_forward_batched_wq_ex                = &dm::linear_forward_batched_wq_ex;
     ops.causal_conv1d_update                        = &dm::causal_conv1d_update;
     ops.complex_abs                                 = &dm::complex_abs;
     ops.complex_abs_backward                        = &dm::complex_abs_backward;
@@ -110,15 +104,10 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.complex_from_polar                          = &dm::complex_from_polar;
     ops.complex_mul                                 = &dm::complex_mul;
     ops.complex_mul_backward                        = &dm::complex_mul_backward;
-    ops.conv2d_int8w_fp16_forward                   = &dm::conv2d_int8w_fp16_forward;
-    ops.conv3d_int8w_fp16_forward                   = &dm::conv3d_int8w_fp16_forward;
     ops.conv_transpose1d_backward_bias              = &dm::conv_transpose1d_backward_bias;
     ops.conv_transpose1d_backward_input             = &dm::conv_transpose1d_backward_input;
     ops.conv_transpose1d_backward_weight            = &dm::conv_transpose1d_backward_weight;
     ops.conv_transpose1d_forward                    = &dm::conv_transpose1d_forward;
-    ops.dequant_q4k_to_fp16                         = &dm::dequant_q4k_to_fp16;
-    ops.dequant_q6k_to_fp16                         = &dm::dequant_q6k_to_fp16;
-    ops.dequant_q8_0_to_fp16                        = &dm::dequant_q8_0_to_fp16;
     ops.fft                                         = &dm::fft;
     ops.fsq_quantize_backward                       = &dm::fsq_quantize_backward;
     ops.fsq_quantize_forward                        = &dm::fsq_quantize_forward;
@@ -127,14 +116,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.irfft_backward                              = &dm::irfft_backward;
     ops.istft                                       = &dm::istft;
     ops.istft_backward                              = &dm::istft_backward;
-    ops.linear_forward_batched_int8w_fp16           = &dm::linear_forward_batched_int8w_fp16;
-    ops.linear_forward_batched_q4k_fp16             = &dm::linear_forward_batched_q4k_fp16;
-    ops.linear_forward_batched_q6k_fp16             = &dm::linear_forward_batched_q6k_fp16;
-    ops.linear_forward_batched_q8_0_fp16            = &dm::linear_forward_batched_q8_0_fp16;
-    ops.linear_forward_q4k_fp16                     = &dm::linear_forward_q4k_fp16;
-    ops.linear_forward_q6k_fp16                     = &dm::linear_forward_q6k_fp16;
-    ops.linear_forward_q8_0_fp16                    = &dm::linear_forward_q8_0_fp16;
-    ops.matmul_int8w_fp16                           = &dm::matmul_int8w_fp16;
     ops.pad1d_backward                              = &dm::pad1d_backward;
     ops.pad1d_forward                               = &dm::pad1d_forward;
     ops.resample1d_backward                         = &dm::resample1d_backward;
@@ -159,6 +140,7 @@ extern "C" void brotensor_probe_and_register_metal() {
     ::brotensor::gpu::register_gemm(::brotensor::DeviceType::Metal, &dm::gemm_entry);
     ::brotensor::gpu::register_flash(::brotensor::DeviceType::Metal, &dm::flash_entry, &dm::flash_bwd_entry);
     ::brotensor::gpu::register_conv(::brotensor::DeviceType::Metal, &dm::conv_entry);
+    ::brotensor::gpu::register_quant(::brotensor::DeviceType::Metal, &dm::quant_entry);
     ::brotensor::gpu::fill_vtable(ops);
 
     dm::register_metal_interop_backend();

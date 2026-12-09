@@ -239,6 +239,10 @@ void launch_gemm_fp32(const AbtMixed& g) {
 
 namespace brotensor::detail::metal {
 
+namespace {
+
+// The quantised-weight MirKind::GemmCm (QF_INT8 / QF_FP8 / QF_Q8_0 / QF_Q4K /
+// QF_Q6K) with FP16 activations, the weight decoded as it is staged.
 bool try_mir_quant_gemm_cm(std::uint32_t qb,
                              const void* a, const void* b, const void* c,
                              const void* bias, const void* scale,
@@ -296,6 +300,15 @@ bool try_mir_quant_gemm_cm(std::uint32_t qb,
         static_cast<std::uint32_t>(M), static_cast<std::uint32_t>(N), nout,
         epi, cfg, gx, gy, direct_ok, emit);
     return true;
+}
+
+}  // namespace
+
+bool quant_entry(const gpu::QuantLinear& q) {
+    if (q.b < 8 || q.dt != ::brotensor::Dtype::FP16) return false;
+    return try_mir_quant_gemm_cm(static_cast<std::uint32_t>(q.fmt), q.x, q.w, q.y, q.bias, q.scale,
+                                 ::brotensor::Dtype::FP16, q.b, q.rows, q.k, q.ldx,
+                                 static_cast<int>(q.rowbytes), q.ldy, q.act, q.epi, q.op);
 }
 
 } // namespace brotensor::detail::metal

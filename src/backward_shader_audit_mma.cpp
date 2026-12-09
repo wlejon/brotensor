@@ -151,7 +151,7 @@ void audit_mma_and_aux_mir_kernels(
     };
 
     // 1. Portable auxiliary / compute kernels (SPIR-V + MSL + PTX)
-    for (std::uint32_t op : {3u, 5u, 6u, 7u}) {
+    for (std::uint32_t op : {5u, 6u, 7u}) {
         const Dtype dt = op == 7u ? Dtype::FP32 : Dtype::FP16;
         const std::string n = "conv_aux_op" + std::to_string(op);
         run_mir(n.c_str(), wg256, [op, dt](brass::Module& m) {
@@ -175,9 +175,6 @@ void audit_mma_and_aux_mir_kernels(
 
     run_mir("matmul_int8w_f16", wg256, [](brass::Module& m) {
         return kernels::build_matmul_int8w_fp16_mir(m);
-    });
-    run_mir("conv_int8w_fallback_f16", wg256, [](brass::Module& m) {
-        return kernels::build_conv2d_int8w_fallback_mir(m, true);
     });
 
     for (std::uint8_t epi : {std::uint8_t(0u), std::uint8_t(3u)}) {

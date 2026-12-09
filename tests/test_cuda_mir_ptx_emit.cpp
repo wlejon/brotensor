@@ -152,8 +152,8 @@ int main() {
         {"Conv2dInt8wMma cfg0",
          MirKey{MirKind::Conv2dInt8wMma, 0, Dtype::FP16, Dtype::FP16, 1, Dtype::FP16, 1 | 2, 0},
          "mma.sync"},
-        {"Int8QuantAux conv fallback",
-         MirKey{MirKind::Int8QuantAux, 1, Dtype::FP16, Dtype::FP16, 1, Dtype::FP16, 1, 0},
+        {"Int8QuantAux matmul_int8w",
+         MirKey{MirKind::Int8QuantAux, 0, Dtype::FP16, Dtype::FP16, 1, Dtype::FP16, 0, 0},
          ".entry"},
 
         // Wave 3: Conv2d / ConvAux

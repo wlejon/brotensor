@@ -71,4 +71,9 @@ void launch_args(const Launch& l, std::initializer_list<const void*> ptrs, std::
 // Copies n bytes on the device's stream (recorded like a kernel).
 void copy_bytes(Device dev, void* dst, const void* src, std::size_t n);
 
+// Copies height rows of width elements of e bytes between pitched layouts
+// (pitches in elements).
+void copy_2d(const char* op, Device dev, void* dst, int dst_pitch, const void* src, int src_pitch, int width,
+             int height, std::size_t e);
+
 }  // namespace brotensor::gpu
