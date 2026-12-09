@@ -323,7 +323,7 @@ if(BROTENSOR_HAS_GPU)
         conv1d vocoder
         codec_quant resample1d log_exp_round sample_logits
         interp2d
-        l2_norm gated_delta_rule
+        l2_norm gated_delta_rule moe
         pad2d slice2d unfold2d l2_normalize convex_upsample top_k pool2d gather_rows
         conv_transpose2d window_partition
         batch_norm image_preproc

@@ -683,7 +683,11 @@ void linear_forward_batched_int8w_fp16(const ::brotensor::Tensor& W_int8, const 
                                        const ::brotensor::Tensor* bias, const ::brotensor::Tensor& X_BD,
                                        ::brotensor::Tensor& Y_BD);
 
+// ── moe.cpp (hyper-connections + mixture of experts) ──
+void register_cpu_moe_ops(::brotensor::detail::OpsVTable& ops);
+
 void register_cpu_nn_ops(::brotensor::detail::OpsVTable& ops) {
+    register_cpu_moe_ops(ops);
     // ── LSTM ──
     ops.lstm_recurrence            = &lstm_recurrence;
     ops.lstm_forward_train         = &lstm_forward_train;

@@ -77,6 +77,12 @@ void linear_forward_batched_wq_ex(const Tensor& Wq, const Tensor& scales, const 
 // dequant before reusing the FP16 weight across many matmuls.
 void dequant_q4k_to_fp16(const Tensor& W_q4k, Tensor& W_fp16);
 
+// Host quantizer: `rows` FP32 rows of `cols` (a multiple of 256) to Q4_K
+// blocks at dst (rows * cols / 256 * 144 bytes), llama.cpp's
+// importance-weighted scale / min search. Thread-safe; callers split rows
+// across threads.
+void quantize_q4k_host(const float* src, int rows, int cols, void* dst);
+
 
 // GEMV: y(out, 1) = W_q4k(out, in) @ x(in, 1) + bias(out, 1)?
 // x and y are FP16 (or FP32 on CPU). bias is optional. FP32 accumulation. Supported
@@ -103,6 +109,10 @@ void linear_forward_batched_q4k_fp16(const Tensor& W_q4k, const Tensor* bias,
 // W_q8: (out, in) Dtype::Q8_0. W_fp16: (out, in) Dtype::FP16, resized.
 // Supported on both CPU and GPU.
 void dequant_q8_0_to_fp16(const Tensor& W_q8, Tensor& W_fp16);
+
+// Host quantizer: `rows` FP32 rows of `cols` (a multiple of 32) to Q8_0
+// blocks at dst (rows * cols / 32 * 34 bytes): d = max|x| / 127 per block.
+void quantize_q8_0_host(const float* src, int rows, int cols, void* dst);
 
 
 // GEMV: y(out, 1) = W_q8(out, in) @ x(in, 1) + bias(out, 1)?

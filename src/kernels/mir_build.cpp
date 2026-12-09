@@ -38,6 +38,7 @@
 #include "mir_linear_bwd.h"
 #include "mir_lstm.h"
 #include "mir_misc.h"
+#include "mir_moe.h"
 #include "mir_norm.h"
 #include "mir_quant_helpers.h"
 #include "mir_reduce.h"
@@ -273,7 +274,8 @@ Function* build_matmul_family(Module& mod, const MirKey& k) {
             const std::uint32_t nr = (k.op >> 12) & 0x0fu;
             const std::uint32_t act = (k.op >> 16) & 0x0fu;
             const std::uint32_t epi = (k.op >> 20) & 0x0fu;
-            return build_gemv_q_mir(mod, k.dt0, fmt, mb, k.lanes, bit(k, 1u), bit(k, 2u), unr, nr, act, epi);
+            return build_gemv_q_mir(mod, k.dt0, fmt, mb, k.lanes, bit(k, 1u), bit(k, 2u), unr, nr, act, epi,
+                                    bit(k, 8u));
         }
         case MirKind::FaRows:
             return build_fa_rows_mir(mod, k.dt0, k.op, k.lanes, static_cast<std::uint32_t>(k.aux), bit(k, 1u),
@@ -339,6 +341,7 @@ Function* build_mir(Module& mod, const MirKey& k) {
         case MirKind::SelectCommit:  return build_select_commit_mir(mod);
         case MirKind::SelectMd:      return build_select_md_mir(mod, bit(k, 1u), bit(k, 2u), bit(k, 4u));
         case MirKind::Misc:       return build_misc_mir(mod, k.op, k.dt0, k.flags != 0);
+        case MirKind::Moe:        return build_moe_mir(mod, k.op, k.dt0, k.dt1, k.dt2);
         case MirKind::Vision:     return build_vision_mir(mod, k.op, k.dt0, bit(k, 1u), bit(k, 2u));
         case MirKind::Audio:      return build_audio_mir(mod, k.op, k.dt0, k.flags & 0x0fu, bit(k, 0x10u));
         case MirKind::Spectral:

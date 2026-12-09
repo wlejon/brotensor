@@ -1,0 +1,15 @@
+#pragma once
+
+// Single-source MIR builders for the hyper-connection and mixture-of-experts
+// row kernels (ops/moe.h): MOE_* in op_codes.h.
+
+#include "mir_common.h"
+
+namespace brotensor::kernels {
+
+inline constexpr std::uint32_t kMoeBlock = 256;
+
+// dt0 / dt1 / dt2: the storage dtypes each op documents in mir_moe.cpp.
+brass::Function* build_moe_mir(brass::Module& mod, std::uint32_t op, Dtype dt0, Dtype dt1, Dtype dt2);
+
+}  // namespace brotensor::kernels

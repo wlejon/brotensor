@@ -90,6 +90,7 @@ enum class MirKind : std::uint8_t {
     FaPackedMma,
     FaVarlenF32,
     FaAux,
+    Moe,
 };
 
 struct MirKey {

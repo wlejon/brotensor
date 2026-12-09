@@ -191,6 +191,14 @@
 #define QF_Q6K              4    // GGUF Q6_K
 #define QF_FP8              5    // FP8 E4M3 (OCP e4m3fn), per-row FP32 scale
 
+// Hyper-connections + mixture of experts (mir_moe)
+#define MOE_HNORM           0    // grouped RMS norm, one workgroup per (row, group)
+#define MOE_HMIX            1    // mean over streams of sigmoid(u) * hn
+#define MOE_HINJECT         2    // h[s] += 2 sigmoid(w[s]) o
+#define MOE_PLE_GATE        3    // signed-sqrt dot gate per (row, stream)
+#define MOE_ROUTE           4    // top-k router, one workgroup per row
+#define MOE_COMBINE         5    // out (+)= sum over slots of wt * y
+
 // Audio (mir_audio)
 #define AU_SNAKE            0
 #define AU_SNAKE_BWD        1

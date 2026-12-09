@@ -1,0 +1,153 @@
+// CPU↔GPU parity for ops/moe.h (hyper-connections + mixture of experts) and
+// the host GGUF quantizers' round trip. The CPU is FP32-only; the GPU runs
+// FP32 and FP16 storage (FP16 inputs are rounded once and shared).
+
+#include "parity_helpers.h"
+
+#include <brotensor/ops.h>
+#include <brotensor/tensor.h>
+
+#include <cmath>
+#include <cstdint>
+#include <vector>
+
+using namespace bt_parity;
+using brotensor::Dtype;
+using brotensor::Tensor;
+
+namespace {
+
+Tensor rnd(int r, int c, SplitMix64& rng, float scale = 1.0f) {
+    Tensor t = Tensor::mat(r, c);
+    fill_random(t, rng, scale);
+    return t;
+}
+
+Tensor q16(const Tensor& t) { return fp16_host_to_f32(to_fp16_host(t)); }
+
+Tensor host_f32(const Tensor& g) {
+    Tensor h = download_to_host(g);
+    return h.dtype == Dtype::FP16 ? fp16_host_to_f32(h) : h;
+}
+
+void run_hyper_norm(int R, int G, int D, bool half, uint64_t seed) {
+    SplitMix64 rng(seed);
+    Tensor X = rnd(R, G * D, rng, 3.0f);
+    Tensor g = rnd(G * D, 1, rng);
+    Tensor cy, gy;
+    brotensor::hyper_norm(X, g, D, 1e-6f, Dtype::FP32, cy);
+    brotensor::hyper_norm(X.to(gpu_device()), g.to(gpu_device()), D, 1e-6f, half ? Dtype::FP16 : Dtype::FP32, gy);
+    compare_tensors(cy, host_f32(gy), "hyper_norm", half ? 1e-2f : 1e-5f, half ? 1e-2f : 1e-4f);
+}
+
+void run_hyper_mix(int R, int S, int D, uint64_t seed) {
+    SplitMix64 rng(seed);
+    Tensor U = q16(rnd(R, S * D, rng, 4.0f)), H = q16(rnd(R, S * D, rng));
+    Tensor cy, gy;
+    brotensor::hyper_mix(U, H, S, cy);
+    brotensor::hyper_mix(to_fp16_gpu(U), to_fp16_gpu(H), S, gy);
+    compare_tensors(cy, host_f32(gy), "hyper_mix", 2e-3f, 1e-2f);
+}
+
+void run_hyper_inject(int R, int S, int D, uint64_t seed) {
+    SplitMix64 rng(seed);
+    Tensor H = rnd(R, S * D, rng), O = q16(rnd(R, D, rng)), W = rnd(R, S + 3, rng, 2.0f);
+    Tensor gH = H.to(gpu_device());
+    brotensor::hyper_inject(H, O, W, S);
+    brotensor::hyper_inject(gH, to_fp16_gpu(O), W.to(gpu_device()), S);
+    compare_tensors(H, host_f32(gH), "hyper_inject", 1e-5f, 1e-4f);
+}
+
+void run_ple_gate(int R, int S, int D, uint64_t seed) {
+    SplitMix64 rng(seed);
+    Tensor K = rnd(R, S * D, rng), Q = rnd(R, S * D, rng), V = rnd(R, D, rng);
+    Tensor cy, gy;
+    brotensor::ple_gate(K, Q, V, S, cy);
+    brotensor::ple_gate(K.to(gpu_device()), Q.to(gpu_device()), V.to(gpu_device()), S, gy);
+    compare_tensors(cy, host_f32(gy), "ple_gate", 1e-5f, 1e-4f);
+}
+
+void run_route(int R, int E, int k, bool normalize, bool shared, uint64_t seed) {
+    SplitMix64 rng(seed);
+    Tensor L = rnd(R, E + (shared ? 1 : 0), rng, 3.0f);
+    Tensor ci, cw, gi, gw;
+    brotensor::moe_route(L, E, k, normalize, ci, cw);
+    brotensor::moe_route(L.to(gpu_device()), E, k, normalize, gi, gw);
+    Tensor hi = download_to_host(gi);
+    BT_CHECK(hi.rows == ci.rows && hi.cols == ci.cols);
+    const int32_t* a = static_cast<const int32_t*>(ci.data);
+    const int32_t* b = static_cast<const int32_t*>(hi.data);
+    for (int i = 0; i < ci.size(); ++i) BT_CHECK(a[i] == b[i]);
+    compare_tensors(cw, download_to_host(gw), "moe_route", 1e-6f, 1e-5f);
+}
+
+// W: experts * N rows of K, quantized on the host.
+Tensor quant(const Tensor& Wf, Dtype dt) {
+    Tensor W = Tensor::empty_on(brotensor::Device::CPU, Wf.rows, Wf.cols, dt);
+    if (dt == Dtype::Q4_K) brotensor::quantize_q4k_host(Wf.host_f32(), Wf.rows, Wf.cols, W.host_raw_mut());
+    else brotensor::quantize_q8_0_host(Wf.host_f32(), Wf.rows, Wf.cols, W.host_raw_mut());
+    return W;
+}
+
+void run_moe_linear(Dtype dt, int E, int N, int K, int R, int S, bool per_pair, bool swiglu, uint64_t seed) {
+    SplitMix64 rng(seed);
+    Tensor W = quant(rnd(E * N, K, rng, 0.2f), dt);
+    Tensor X = q16(rnd(per_pair ? R * S : R, K, rng));
+    std::vector<int32_t> idx(static_cast<std::size_t>(R * S));
+    for (auto& e : idx) e = static_cast<int32_t>(rng.next_u64() % static_cast<uint64_t>(E));
+    Tensor Idx = Tensor::zeros_on(brotensor::Device::CPU, R, S, Dtype::INT32);
+    std::copy(idx.begin(), idx.end(), static_cast<int32_t*>(Idx.host_raw_mut()));
+    Tensor cy, gy;
+    brotensor::moe_linear(W, E, Idx, X, swiglu, cy);
+    brotensor::moe_linear(W.to(gpu_device()), E, Idx.to(gpu_device()), to_fp16_gpu(X), swiglu, gy);
+    compare_tensors(cy, host_f32(gy), "moe_linear", 2e-2f, 1e-2f);
+}
+
+void run_combine(int R, int S, int D, bool acc, uint64_t seed) {
+    SplitMix64 rng(seed);
+    Tensor Y = rnd(R * S, D, rng), Wt = rnd(R, S, rng), O = rnd(R, D, rng);
+    Tensor gO = O.to(gpu_device());
+    brotensor::moe_combine(Y, Wt, O, acc);
+    brotensor::moe_combine(Y.to(gpu_device()), Wt.to(gpu_device()), gO, acc);
+    compare_tensors(O, download_to_host(gO), "moe_combine", 1e-5f, 1e-4f);
+}
+
+// Quantize -> dequantize: the relative RMS error a format should reach.
+void run_roundtrip(Dtype dt, float max_rel, uint64_t seed) {
+    SplitMix64 rng(seed);
+    Tensor Wf = rnd(16, 512, rng);
+    Tensor W = quant(Wf, dt);
+    Tensor w16;
+    if (dt == Dtype::Q4_K) brotensor::dequant_q4k_to_fp16(W, w16);
+    else brotensor::dequant_q8_0_to_fp16(W, w16);
+    Tensor back = fp16_host_to_f32(w16);
+    double e = 0, s = 0;
+    for (int i = 0; i < Wf.size(); ++i) {
+        e += (back[i] - Wf[i]) * (back[i] - Wf[i]);
+        s += Wf[i] * Wf[i];
+    }
+    const double rel = std::sqrt(e / s);
+    std::printf("    [roundtrip %s] relative RMS error %.4f\n", dt == Dtype::Q4_K ? "Q4_K" : "Q8_0", rel);
+    BT_CHECK(rel < max_rel);
+}
+
+}  // namespace
+
+BT_PARITY_TEST(hyper_norm_f32) { run_hyper_norm(3, 4, 64, false, 0x9100ull); }
+BT_PARITY_TEST(hyper_norm_f16_out) { run_hyper_norm(5, 4, 300, true, 0x9101ull); }
+BT_PARITY_TEST(hyper_mix_f16) { run_hyper_mix(5, 4, 96, 0x9102ull); }
+BT_PARITY_TEST(hyper_inject_mixed) { run_hyper_inject(4, 4, 80, 0x9103ull); }
+BT_PARITY_TEST(ple_gate_f32) { run_ple_gate(3, 4, 128, 0x9104ull); }
+BT_PARITY_TEST(moe_route_norm_shared) { run_route(6, 16, 3, true, true, 0x9105ull); }
+BT_PARITY_TEST(moe_route_256_top8) { run_route(5, 256, 8, true, false, 0x9106ull); }
+BT_PARITY_TEST(moe_route_softmax) { run_route(4, 300, 4, false, true, 0x9107ull); }
+BT_PARITY_TEST(moe_linear_q8_shared_x) { run_moe_linear(Dtype::Q8_0, 5, 64, 128, 3, 4, false, false, 0x9108ull); }
+BT_PARITY_TEST(moe_linear_q8_swiglu) { run_moe_linear(Dtype::Q8_0, 5, 64, 96, 3, 4, false, true, 0x9109ull); }
+BT_PARITY_TEST(moe_linear_q4k_per_pair) { run_moe_linear(Dtype::Q4_K, 6, 48, 512, 2, 3, true, false, 0x910aull); }
+BT_PARITY_TEST(moe_linear_q4k_swiglu) { run_moe_linear(Dtype::Q4_K, 9, 128, 256, 3, 3, false, true, 0x910bull); }
+BT_PARITY_TEST(moe_combine_store) { run_combine(4, 9, 70, false, 0x910cull); }
+BT_PARITY_TEST(moe_combine_accumulate) { run_combine(3, 3, 64, true, 0x910dull); }
+BT_PARITY_TEST(quantize_q8_0_roundtrip) { run_roundtrip(Dtype::Q8_0, 0.01f, 0x910eull); }
+BT_PARITY_TEST(quantize_q4k_roundtrip) { run_roundtrip(Dtype::Q4_K, 0.12f, 0x910full); }
+
+int main() { return run_all("moe / hyper-connection cpu/gpu parity"); }

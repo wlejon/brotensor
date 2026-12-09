@@ -149,6 +149,7 @@ add_library(brotensor_core STATIC
     src/profile_report.cpp
     src/ops.cpp
     src/ops_spatial.cpp
+    src/ops_moe.cpp
     src/ops_attention.cpp
     src/ops_quant_audio.cpp
     src/ops/fused.cpp
@@ -195,6 +196,8 @@ add_library(brotensor_cpu STATIC
     src/cpu/swiglu.cpp
     src/cpu/matmul.cpp
     src/cpu/lstm.cpp
+    src/cpu/moe.cpp
+    src/cpu/gguf_quantize.cpp
     src/cpu/rope.cpp
     src/cpu/rms_norm.cpp
     src/cpu/conv2d.cpp
@@ -324,6 +327,7 @@ elseif(TARGET brass)
         src/gpu/ops_copy.cpp
         src/gpu/ops_rope.cpp
         src/gpu/ops_misc.cpp
+        src/gpu/ops_moe.cpp
         src/gpu/ops_sampling.cpp
         src/gpu/ops_gnorm.cpp
         src/gpu/ops_spatial.cpp
@@ -363,6 +367,7 @@ elseif(TARGET brass)
         src/kernels/mir_topk.cpp
         src/kernels/mir_select.cpp
         src/kernels/mir_misc.cpp
+        src/kernels/mir_moe.cpp
         src/kernels/mir_vision.cpp
         src/kernels/mir_audio.cpp
         src/kernels/mir_spectral.cpp

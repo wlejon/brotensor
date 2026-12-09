@@ -37,6 +37,7 @@
 #include "ops/linear.h"
 #include "ops/loss.h"
 #include "ops/lstm.h"
+#include "ops/moe.h"
 #include "ops/norm.h"
 #include "ops/optim.h"
 #include "ops/pooling.h"

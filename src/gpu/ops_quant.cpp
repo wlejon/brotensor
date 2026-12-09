@@ -466,9 +466,48 @@ void linear_forward_batched_wq_ex(const Tensor& Wq, const Tensor& scales, const 
     quant_linear(q);
 }
 
+// The expert linear: the GEMV with one (row, slot) pair a grid row, its
+// expert read from Idx on the device (so a captured step replays it).
+void moe_linear(const Tensor& W, int experts, const Tensor& Idx, const Tensor& X, bool swiglu, Tensor& Y) {
+    constexpr const char* op = "moe_linear";
+    QuantLinear q = quant_weight(W, nullptr, op);
+    need(op, !byte_fmt(q.fmt), "W must be Q8_0, Q4_K or Q6_K");
+    need(op, X.dtype == Dtype::FP16 || X.dtype == Dtype::BF16, "X must be FP16 or BF16");
+    need(op, addr(X.data) % 16 == 0 && q.k % 8 == 0, "X must be 16-byte aligned with K a multiple of 8");
+    const int N = W.rows / experts;
+    const long long pairs = static_cast<long long>(Idx.rows) * Idx.cols;
+    const int out = swiglu ? N / 2 : N;
+    Y.device = X.device;
+    ensure(Y, static_cast<int>(pairs), out, X.dtype);
+    if (pairs == 0) return;
+    q.rows = N;
+    q.epi = swiglu ? EPI_SWIGLU : EPI_STORE;
+    GemvCfg c = gemv_cfg(q.dev, q.fmt, q.k, 1);
+    if (swiglu && c.nr < 2u) c.nr = 2u;
+    const std::uint32_t code = (static_cast<std::uint32_t>(q.fmt) & 0x0fu) | (1u << 4) | ((c.unr & 0x0fu) << 8) |
+                               ((c.nr & 0x0fu) << 12) | ((static_cast<std::uint32_t>(q.epi) & 0x0fu) << 20);
+    Launch l;
+    l.op = op;
+    l.dev = q.dev;
+    l.key = {MirKind::GemvQ, code, X.dtype, Dtype::FP32, static_cast<std::uint8_t>(c.lpr), Dtype::FP32,
+             static_cast<std::uint8_t>(1u | 8u)};
+    l.subgroup = c.sg;
+    const std::uint64_t groups = cdiv(static_cast<std::uint64_t>(N), 256u / c.lpr * c.nr);
+    need(op, groups <= 65535u && pairs <= 65535, "too many expert rows or pairs for one dispatch");
+    l.grid.x = static_cast<std::uint32_t>(groups);
+    l.grid.y = static_cast<std::uint32_t>(pairs);
+    l.bytes = static_cast<double>(pairs) * (static_cast<double>(N) * q.rowbytes + 2.0 * (q.k + out));
+    l.flops = 2.0 * static_cast<double>(pairs) * N * q.k;
+    const std::int32_t xdiv = X.rows == pairs ? 1 : Idx.cols;
+    const void* none = nullptr;
+    launch(l, {X.data, q.w, static_cast<const void*>(Y.data), none, none, N, q.k, X.cols, out,
+               static_cast<std::int32_t>(q.rowbytes), Idx.data, xdiv});
+}
+
 }  // namespace
 
 void fill_vtable_quant(detail::OpsVTable& v) {
+    fill(v.moe_linear, &moe_linear);
     fill(v.dequant_q4k_to_fp16, &dequant_q4k_to_fp16);
     fill(v.dequant_q8_0_to_fp16, &dequant_q8_0_to_fp16);
     fill(v.dequant_q6k_to_fp16, &dequant_q6k_to_fp16);

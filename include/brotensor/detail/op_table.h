@@ -682,6 +682,21 @@
                                                        const ::brotensor::Tensor& log_A,                                                       \
                                                        int num_heads, int d_k, int d_v,                                                        \
                                                        ::brotensor::Tensor& state, ::brotensor::Tensor& O))                                    \
+    /* ─── Hyper-connections + mixture of experts (ops/moe.h) ─── */                                                                           \
+    X(hyper_norm,                              void,  (const ::brotensor::Tensor& X, const ::brotensor::Tensor& gamma, int D, float eps,       \
+                                                       ::brotensor::Dtype out, ::brotensor::Tensor& Y))                                        \
+    X(hyper_mix,                               void,  (const ::brotensor::Tensor& U, const ::brotensor::Tensor& Hn, int S,                     \
+                                                       ::brotensor::Tensor& Y))                                                                \
+    X(hyper_inject,                            void,  (::brotensor::Tensor& H, const ::brotensor::Tensor& O, const ::brotensor::Tensor& W,     \
+                                                       int S))                                                                                 \
+    X(ple_gate,                                void,  (const ::brotensor::Tensor& K, const ::brotensor::Tensor& Q,                             \
+                                                       const ::brotensor::Tensor& V, int S, ::brotensor::Tensor& Y))                           \
+    X(moe_route,                               void,  (const ::brotensor::Tensor& logits, int E, int k, bool normalize,                        \
+                                                       ::brotensor::Tensor& Idx, ::brotensor::Tensor& Wt))                                     \
+    X(moe_linear,                              void,  (const ::brotensor::Tensor& W, int experts, const ::brotensor::Tensor& Idx,              \
+                                                       const ::brotensor::Tensor& X, bool swiglu, ::brotensor::Tensor& Y))                     \
+    X(moe_combine,                             void,  (const ::brotensor::Tensor& Y, const ::brotensor::Tensor& Wt,                            \
+                                                       ::brotensor::Tensor& Out, bool accumulate))                                             \
     /* ─── BatchNorm (vision backbones: ResNet, DETR-R50, classic Mask2Former) ─── */                                                          \
     X(batch_norm_forward,                      void,  (const ::brotensor::Tensor& X, const ::brotensor::Tensor& gamma,                          \
                                                        const ::brotensor::Tensor& beta,                                                         \

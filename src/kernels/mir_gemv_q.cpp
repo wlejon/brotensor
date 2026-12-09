@@ -41,11 +41,12 @@ std::vector<Value*> load_u16_bytes(Ctx& c, Value* ptr, int nu16) {
 brass::Function* build_gemv_q_mir(brass::Module& mod, Dtype dt, std::uint32_t fmt,
                                   std::uint32_t mb, std::uint32_t lpr, bool vec, bool has_bias,
                                   std::uint32_t unr, std::uint32_t nr,
-                                  std::uint32_t act, std::uint32_t epi) {
+                                  std::uint32_t act, std::uint32_t epi, bool indexed) {
     if (dt != Dtype::FP16 && dt != Dtype::BF16) {
         throw std::runtime_error("brotensor: mir_gemv_q: only FP16 and BF16 activations are supported");
     }
-    if (mb < 1u || mb > 8u || (lpr != 16u && lpr != 32u && lpr != 64u) || nr < 1u || nr > 8u) {
+    if (mb < 1u || mb > 8u || (lpr != 16u && lpr != 32u && lpr != 64u) || nr < 1u || nr > 8u ||
+        (indexed && mb != 1u)) {
         throw std::runtime_error("brotensor: mir_gemv_q: invalid geometry");
     }
     const bool glu = (epi == EPI_GEGLU || epi == EPI_SWIGLU);
@@ -62,17 +63,30 @@ brass::Function* build_gemv_q_mir(brass::Module& mod, Dtype dt, std::uint32_t fm
                              "_l" + std::to_string(lpr) + (vec ? "_v" : "_s") +
                              (has_bias ? "_b" : "") + "_u" + std::to_string(eff_unr) +
                              "_r" + std::to_string(nr) + "_a" + std::to_string(act) +
-                             "_e" + std::to_string(epi);
+                             "_e" + std::to_string(epi) + (indexed ? "_x" : "");
 
     std::vector<Type> params = {
         Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(),
         Type::i32(), Type::i32(), Type::i32(), Type::i32(), Type::i32(),
     };
+    if (indexed) {
+        params.push_back(Type::ptr());
+        params.push_back(Type::i32());
+    }
     Function* fn = mod.create_function(name, Type::void_type(), brass::Span<const Type>(params));
     brass::codegen::KernelBuilder kb(mod, fn);
     Ctx c(kb);
     auto p = entry_params(c, fn);
-    // p[0..4] = x, w, y, bias, scale; p[5..9] = n, k, ldx, ldy, rowbytes
+    // p[0..4] = x, w, y, bias, scale; p[5..9] = n, k, ldx, ldy, rowbytes; indexed: p[10..11] = idx, xdiv
+    if (indexed) {
+        // This pair's expert rows, its X row and its Y row.
+        Value* pair = kb.ctaid_y();
+        Value* e = kb.load_i32(ptr_at(c, p[10], pair, 4));
+        Value* wrows = c.b.build_mul(c.b.build_zext_i64(e), c.b.build_zext_i64(p[5]));
+        p[1] = c.b.build_add(p[1], c.b.build_mul(wrows, c.b.build_zext_i64(p[9])));
+        p[0] = ptr_at(c, p[0], c.b.build_mul(c.b.build_udiv(pair, p[11]), p[7]), elem_bytes(dt));
+        p[2] = ptr_at(c, p[2], c.b.build_mul(pair, p[8]), elem_bytes(dt));
+    }
 
     const std::uint32_t ng = 256u / lpr;
     Value* s_part = (lpr == 64u) ? kb.shared_alloc_f32(ng * 2u * nr * mb) : nullptr;
@@ -88,7 +102,7 @@ brass::Function* build_gemv_q_mir(brass::Module& mod, Dtype dt, std::uint32_t fm
     };
     Value* unit = c.b.build_udiv(tid, c.i32(static_cast<int>(lpr)));
     Value* lane = c.b.build_umod(tid, c.i32(static_cast<int>(lpr)));
-    Value* wg = c.b.build_add(kb.ctaid_x(), c.b.build_mul(kb.ctaid_y(), kb.nctaid_x()));
+    Value* wg = indexed ? kb.ctaid_x() : c.b.build_add(kb.ctaid_x(), c.b.build_mul(kb.ctaid_y(), kb.nctaid_x()));
     Value* rowgroup = c.b.build_add(c.b.build_mul(wg, c.i32(static_cast<int>(ng))), unit);
 
     std::vector<Value*> wrow(nr);
