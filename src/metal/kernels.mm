@@ -108,6 +108,21 @@ private:
                           static_cast<unsigned long long>(env_hash));
             archive_path_ = dir / fname;
 
+            // Metal copies the whole archive into a per-process scratch
+            // directory under com.apple.gpuarchiver that is never reclaimed,
+            // so the archive stays bounded: archives for other devices, OS
+            // builds or codegen fingerprints are deleted, and one past
+            // kMaxArchiveBytes starts over.
+            constexpr std::uintmax_t kMaxArchiveBytes = 128ull << 20;
+            for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
+                if (e.path().filename().string().rfind(fname, 0) != 0) std::filesystem::remove(e.path(), ec);
+            }
+            ec.clear();
+            if (std::filesystem::file_size(archive_path_, ec) > kMaxArchiveBytes && !ec) {
+                std::filesystem::remove(archive_path_, ec);
+            }
+            ec.clear();
+
             MTLBinaryArchiveDescriptor* bdesc = [[MTLBinaryArchiveDescriptor alloc] init];
             if (std::filesystem::exists(archive_path_, ec) && !ec) {
                 NSString* pstr = [NSString stringWithUTF8String:archive_path_.c_str()];
