@@ -7,6 +7,7 @@
 #include <array>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace brotensor::gpu {
 
@@ -56,6 +57,16 @@ std::uint32_t subgroup_lanes(Device dev, std::uint32_t want, std::uint32_t& pin)
     }
     if (c.subgroup == want) return want;
     return std::min(want, std::max<std::uint32_t>(1, c.subgroup));
+}
+
+void launch_args(const Launch& l, std::initializer_list<const void*> ptrs, std::initializer_list<std::int32_t> ints,
+                 std::initializer_list<float> flts) {
+    std::vector<Arg> args;
+    args.reserve(ptrs.size() + ints.size() + flts.size());
+    for (const void* p : ptrs) args.emplace_back(p);
+    for (std::int32_t i : ints) args.emplace_back(i);
+    for (float f : flts) args.emplace_back(f);
+    launch(l, args);
 }
 
 void copy_bytes(Device dev, void* dst, const void* src, std::size_t n) {

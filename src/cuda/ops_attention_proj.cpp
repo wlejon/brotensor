@@ -25,8 +25,7 @@ namespace brotensor::detail::cuda {
 using ::brotensor::Dtype;
 using ::brotensor::Tensor;
 
-// Defined in batched_ops.cu / gemm.cu / int8_quant.cu / matmul.cu / concat.cu /
-// flash_attention.cu / ops_misc.cpp / ops_attention_bwd.cpp / ops_attention_relpos.cpp.
+// Defined in the other CUDA op files.
 void linear_forward_batched(const Tensor& W, const Tensor& bias, const Tensor& X_BD, Tensor& Y_BD);
 void linear_forward_batched_fp16(const Tensor& W, const Tensor* bias, const Tensor& X_BD, Tensor& Y_BD);
 void linear_forward_batched_int8w_fp16(const Tensor& W_int8, const Tensor& scales,
@@ -38,8 +37,6 @@ void flash_attention_qkvo_forward(const Tensor& X, const Tensor* Ctx,
                                   const Tensor& Wv, const Tensor* bv,
                                   const Tensor& Wo, const Tensor* bo,
                                   const float* d_mask, int num_heads, bool causal, Tensor& O);
-void attention_token_moments(const Tensor& Attn, int h_lat, int w_lat,
-                             Tensor& mass, Tensor& centroid);
 void attention_backward(const Tensor& dO, const Tensor& X, const Tensor& Q, const Tensor& K,
                         const Tensor& V, const Tensor& Attn, const Tensor& Y_pre_Wo,
                         const Tensor& Wq, const Tensor& Wk, const Tensor& Wv, const Tensor& Wo,
@@ -613,7 +610,6 @@ void fill_cuda_vtable_attention(::brotensor::detail::OpsVTable& v) {
         &self_attention_decomposed_rel_pos_windowed_forward;
     v.self_attention_forward_train = &self_attention_forward_train;
     v.self_attention_backward = &self_attention_backward;
-    v.attention_token_moments = &attention_token_moments;
 }
 
 }  // namespace brotensor::detail::cuda

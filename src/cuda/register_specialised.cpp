@@ -1,6 +1,6 @@
 // `fill_cuda_vtable_specialised`: the CUDA registration of the batched linear,
-// MSE loss, embedding lookup, KV-cache/decode, INT8 weight-only and GGUF
-// quantised-weight ops, defined across the CUDA op files.
+// KV-cache/decode, INT8 weight-only and GGUF quantised-weight ops, defined
+// across the CUDA op files.
 
 #include <brotensor/tensor.h>
 #include <brotensor/detail/dispatch.h>
@@ -17,12 +17,6 @@ void linear_backward_batched(const Tensor& W, const Tensor& X_BD,
                              const Tensor& dY_BD,
                              Tensor& dX_BD, Tensor& dW, Tensor& dB);
 
-float mse_vec_forward(const Tensor& pred, const Tensor& target);
-void mse_vec_backward(const Tensor& pred, const Tensor& target, Tensor& dPred);
-void mse_vec_per_sample(const Tensor& pred, const Tensor& target,
-                        Tensor& dPred, Tensor& loss_per_sample);
-void embedding_lookup_forward(const Tensor& table, const int32_t* d_idx,
-                              int B, Tensor& out);
 
 void kv_cache_append(const Tensor& K_new, const Tensor& V_new,
                      int cur_len, Tensor& K_cache, Tensor& V_cache);
@@ -74,14 +68,6 @@ void fill_cuda_vtable_specialised(::brotensor::detail::OpsVTable& v) {
     // Batched (inference) + batched backward
     v.linear_forward_batched   = &linear_forward_batched;
     v.linear_backward_batched  = &linear_backward_batched;
-
-    // Losses
-    v.mse_vec_forward          = &mse_vec_forward;
-    v.mse_vec_backward         = &mse_vec_backward;
-    v.mse_vec_per_sample       = &mse_vec_per_sample;
-
-    // Embedding
-    v.embedding_lookup_forward  = &embedding_lookup_forward;
 
     // KV-cache + decode
     v.kv_cache_append                = &kv_cache_append;

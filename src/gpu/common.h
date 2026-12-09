@@ -63,6 +63,11 @@ inline Launch launch_1d(const char* op, Device dev, const kernels::MirKey& key, 
     return l;
 }
 
+// Launches a kernel whose parameters are its pointers, then its 32-bit ints,
+// then its floats (the Misc / Vision / Audio kernel families).
+void launch_args(const Launch& l, std::initializer_list<const void*> ptrs, std::initializer_list<std::int32_t> ints,
+                 std::initializer_list<float> flts = {});
+
 // Copies n bytes on the device's stream (recorded like a kernel).
 void copy_bytes(Device dev, void* dst, const void* src, std::size_t n);
 

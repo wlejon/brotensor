@@ -54,8 +54,6 @@ void resblock_backward(const Tensor& X,
                        Tensor& dGamma2, Tensor& dBeta2,
                        Tensor& dW2, Tensor* db2,
                        Tensor* dWskip, Tensor* dbskip);
-void masked_mean_pool_forward(const Tensor& X, const float* d_mask, Tensor& y);
-void masked_mean_pool_backward(const Tensor& dY, const float* d_mask, int K, Tensor& dX);
 
 void fill_cuda_vtable_norms(::brotensor::detail::OpsVTable& v) {
     v.group_norm_forward          = &group_norm_forward;
@@ -63,8 +61,6 @@ void fill_cuda_vtable_norms(::brotensor::detail::OpsVTable& v) {
     v.resblock_forward            = &resblock_forward;
     v.resblock_backward           = &resblock_backward;
     v.resblock_forward_int8w_fp16 = &resblock_forward_int8w_fp16;
-    v.masked_mean_pool_forward    = &masked_mean_pool_forward;
-    v.masked_mean_pool_backward   = &masked_mean_pool_backward;
 }
 
 }  // namespace brotensor::detail::cuda

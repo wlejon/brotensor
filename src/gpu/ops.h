@@ -28,6 +28,7 @@ void fill_vtable_delta(detail::OpsVTable& v);
 void fill_vtable_loss(detail::OpsVTable& v);
 void fill_vtable_copy(detail::OpsVTable& v);
 void fill_vtable_rope(detail::OpsVTable& v);
+void fill_vtable_misc(detail::OpsVTable& v);
 
 // Shared ops the backends' own op files call directly.
 void add_inplace(Tensor& y, const Tensor& x);

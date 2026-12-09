@@ -383,16 +383,6 @@ void gather_rows(const Tensor& X, const Tensor& Idx, Tensor& Y) {
     row_gather_dispatch(X, static_cast<const std::int32_t*>(Idx.data), M, C, Y, op);
 }
 
-void embedding_lookup_forward(const Tensor& table, const std::int32_t* d_idx, int B, Tensor& out) {
-    constexpr const char* op = "embedding_lookup_forward";
-    require_fp(table.dtype, op);
-    const int D = table.cols;
-    ensure(out, B, D, table.dtype, op);
-    if (B <= 0 || D == 0) return;
-    need(op, table.rows > 0 && d_idx != nullptr, "empty table or null index pointer");
-    row_gather_dispatch(table, d_idx, B, D, out, op);
-}
-
 void scatter_rows(const Tensor& Y, const Tensor& Idx, Tensor& X) {
     constexpr const char* op = "scatter_rows";
     require_fp(Y.dtype, op);

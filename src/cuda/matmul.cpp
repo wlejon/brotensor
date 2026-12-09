@@ -232,13 +232,6 @@ void matmul_int8w_fp16(const ::brotensor::Tensor& W_int8,
 void matmul_backward(const ::brotensor::Tensor& A, const ::brotensor::Tensor& B,
                      const ::brotensor::Tensor& dC,
                      ::brotensor::Tensor& dA, ::brotensor::Tensor& dB);
-void sgd_step(::brotensor::Tensor& param, ::brotensor::Tensor& grad,
-              ::brotensor::Tensor& velocity, float lr, float momentum);
-void adam_step(::brotensor::Tensor& param, const ::brotensor::Tensor& grad,
-               ::brotensor::Tensor& m, ::brotensor::Tensor& v,
-               float lr, float beta1, float beta2, float eps, int step);
-void rows_count_above(const ::brotensor::Tensor& X, float t_lo, float t_hi,
-                      ::brotensor::Tensor& counts);
 void ddim_step(const ::brotensor::Tensor& x_t,
                const ::brotensor::Tensor& eps_pred,
                float alpha_t, float alpha_prev, float sigma_t,
@@ -270,9 +263,6 @@ void fill_cuda_vtable_utils(::brotensor::detail::OpsVTable& v) {
     v.linear_forward_batched_fp16_act     = &linear_forward_batched_fp16_act;
     v.linear_forward_batched_int8w_fp16   = &linear_forward_batched_int8w_fp16;
     v.matmul_int8w_fp16                   = &matmul_int8w_fp16;
-    v.sgd_step                           = &sgd_step;
-    v.adam_step                           = &adam_step;
-    v.rows_count_above                    = &rows_count_above;
     v.ddim_step                           = &ddim_step;
     v.euler_step                          = &euler_step;
     v.dpmpp_2m_step                       = &dpmpp_2m_step;
