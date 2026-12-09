@@ -37,6 +37,9 @@ CUfunction mir_function(const MirKey& key);
 
 // gpu::launch for CUDA devices (the current device, which dispatch has set).
 void launch_mir(const gpu::Launch& l, std::span<const gpu::Arg> args);
+// The gpu::gemm entry and the device Caps (gemm_entry.cpp).
+void gemm_entry(const gpu::Gemm& g);
+gpu::Caps mir_caps(Device dev);
 
 // Chooses 128-bit (lanes=4 f32 / lanes=8 f16,bf16), 64-bit (lanes=4 f16,bf16),
 // or scalar (lanes=1) based on element count and pointer alignment.

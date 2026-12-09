@@ -16,6 +16,7 @@ namespace {
 struct Backend {
     LaunchFn launch = nullptr;
     CapsFn caps = nullptr;
+    GemmFn gemm = nullptr;
 };
 
 // Indexed by DeviceType. Written once per backend at registration, before any
@@ -36,11 +37,23 @@ const Backend& backend(Device dev) {
 }  // namespace
 
 void register_launcher(DeviceType type, LaunchFn fn, CapsFn caps) {
-    backends()[static_cast<std::size_t>(type)] = {fn, caps};
+    Backend& b = backends()[static_cast<std::size_t>(type)];
+    b.launch = fn;
+    b.caps = caps;
+}
+
+void register_gemm(DeviceType type, GemmFn fn) {
+    backends()[static_cast<std::size_t>(type)].gemm = fn;
 }
 
 void launch(const Launch& l, std::span<const Arg> args) {
     backend(l.dev).launch(l, args);
+}
+
+void gemm(const Gemm& g) {
+    const Backend& b = backend(g.dev);
+    if (!b.gemm) fail(g.op, std::string("no GEMM registered for ") + device_name(g.dev));
+    b.gemm(g);
 }
 
 Caps caps(Device dev) {

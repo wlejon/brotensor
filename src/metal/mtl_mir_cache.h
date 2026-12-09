@@ -35,6 +35,8 @@ MirKernel mir_kernel(const MirKey& key);
 
 // gpu::launch for the Metal device.
 void launch_mir(const gpu::Launch& l, std::span<const gpu::Arg> args);
+// The gpu::gemm entry (gemm_entry.mm).
+void gemm_entry(const gpu::Gemm& g);
 
 // Chooses 128-bit (lanes=4 f32 / lanes=8 f16,bf16), 64-bit (lanes=4 f16,bf16),
 // or scalar (lanes=1) based on element count and device pointer alignment.

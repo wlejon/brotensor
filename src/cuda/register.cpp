@@ -32,7 +32,6 @@ void fill_cuda_vtable_conv_transpose2d(::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_loss_legacy    (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_image_preproc  (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_noise          (::brotensor::detail::OpsVTable&);
-void fill_cuda_vtable_lstm           (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_modulated_conv2d(::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_filtered_lrelu (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_packed_encoder (::brotensor::detail::OpsVTable&);
@@ -96,13 +95,13 @@ extern "C" void brotensor_probe_and_register_cuda() {
     dc::fill_cuda_vtable_loss_legacy(ops);
     dc::fill_cuda_vtable_image_preproc(ops);
     dc::fill_cuda_vtable_noise(ops);
-    dc::fill_cuda_vtable_lstm(ops);
     dc::fill_cuda_vtable_modulated_conv2d(ops);
     dc::fill_cuda_vtable_filtered_lrelu(ops);
     dc::fill_cuda_vtable_packed_encoder(ops);
     dc::fill_cuda_vtable_linear_ex(ops);
     dc::fill_cuda_vtable_linear_wq(ops);
-    ::brotensor::gpu::register_launcher(DeviceType::CUDA, &dc::launch_mir);
+    ::brotensor::gpu::register_launcher(DeviceType::CUDA, &dc::launch_mir, &dc::mir_caps);
+    ::brotensor::gpu::register_gemm(DeviceType::CUDA, &dc::gemm_entry);
     ::brotensor::gpu::fill_vtable(ops);
 
     ::brotensor::detail::register_backend(DeviceType::CUDA, ops, dc::cuda_alloc_table());

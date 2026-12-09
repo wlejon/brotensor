@@ -71,6 +71,9 @@ struct Caps {
     std::uint32_t subgroup = 32;
     std::uint32_t min_subgroup = 32;
     std::uint32_t max_subgroup = 32;
+    // Workgroups guaranteed to be resident at once (one per CUDA SM), for
+    // persistent kernels that barrier across the grid; 0 = no such guarantee.
+    std::uint32_t resident_groups = 0;
 };
 
 using CapsFn = Caps (*)(Device dev);
@@ -91,6 +94,42 @@ void launch(const Launch& l, std::span<const Arg> args);
 inline void launch(const Launch& l, std::initializer_list<Arg> args) {
     launch(l, std::span<const Arg>(args.begin(), args.size()));
 }
+
+// One GEMM, C[z](m, n) = op(A[z]) op(B[z]) (+ bias) then the epilogue, z <
+// batch. Each backend owns its GEMM (kernel choice by shape, dtype and
+// device: tensor-core / cooperative-matrix / simdgroup tiles, the GEMV for a
+// few rows, the SIMT fallback) and registers it with register_gemm; the ops
+// in src/gpu/ build on it.
+struct Gemm {
+    const char* op = "gemm";  // for errors and the profiler
+    Device dev = Device::CPU;
+    const void* a = nullptr;  // (m, k) with row pitch lda, or (k, m) when ta
+    const void* b = nullptr;  // (n, k) with row pitch ldb, or (k, n) when nb
+    void* c = nullptr;        // (m, n) with row pitch ldc (n / 2 columns for the GLUs)
+    const void* bias = nullptr;      // n elements in dc, or null
+    const void* residual = nullptr;  // C's shape, added by EPI_RESIDUAL_ADD
+    Dtype da = Dtype::FP32, db = Dtype::FP32, dc = Dtype::FP32;
+    int m = 0, n = 0, k = 0;
+    int lda = 0, ldb = 0, ldc = 0;
+    bool ta = false;
+    bool nb = false;
+    int batch = 1;
+    long long sa = 0, sb = 0, sc = 0;  // batch strides in elements; 0 broadcasts
+    int epi = 0;                       // EPI_* (op_codes.h)
+    int act = 0;                       // LACT_*
+    // An FP32 A that is an op's own intermediate may be rounded to 16 bits to
+    // reach a faster kernel (Vulkan cooperative matrix); public FP32-activation
+    // ops leave it false.
+    bool round_a = false;
+};
+
+using GemmFn = void (*)(const Gemm& g);
+
+void register_gemm(DeviceType type, GemmFn fn);
+
+// Records the GEMM on g.dev. Throws if no backend owns the device or the
+// backend has no kernel for the dtype / layout mix.
+void gemm(const Gemm& g);
 
 // Kernel-visible address of a tensor's data (0 for an empty tensor), for the
 // vector-width checks in kernels::vec_lanes.

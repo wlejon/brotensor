@@ -348,4 +348,33 @@ void gemm(DeviceCtx& d, const GemmArgs& g) {
     }
 }
 
+void gemm_entry(const gpu::Gemm& s) {
+    GemmArgs g;
+    g.op = s.op;
+    g.a = gpu::addr(s.a);
+    g.b = gpu::addr(s.b);
+    g.c = gpu::addr(s.c);
+    g.bias = gpu::addr(s.bias);
+    g.residual = gpu::addr(s.residual);
+    g.da = s.da;
+    g.db = s.db;
+    g.dc = s.dc;
+    g.m = s.m;
+    g.n = s.n;
+    g.k = s.k;
+    g.lda = s.lda;
+    g.ldb = s.ldb;
+    g.ldc = s.ldc;
+    g.ta = s.ta;
+    g.nb = s.nb;
+    g.batch = s.batch;
+    g.sa = s.sa;
+    g.sb = s.sb;
+    g.sc = s.sc;
+    g.epi = s.epi;
+    g.act = s.act;
+    g.round_a = s.round_a;
+    gemm(device(s.dev.index), g);
+}
+
 }  // namespace brotensor::detail::vulkan

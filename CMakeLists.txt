@@ -328,6 +328,7 @@ elseif(TARGET brass)
         src/gpu/ops_sampling.cpp
         src/gpu/ops_gnorm.cpp
         src/gpu/ops_spatial.cpp
+        src/gpu/ops_lstm.cpp
         src/gpu/ops_norm.cpp
         src/kernels/mir_build.cpp
         src/kernels/mir_math.cpp
@@ -406,6 +407,7 @@ if(BROTENSOR_WITH_CUDA)
         src/cuda/cuda_graph.cpp
         src/cuda/side_stream_cuda.cpp
         src/cuda/gemm.cpp
+        src/cuda/gemm_entry.cpp
         src/cuda/fp16_matmul.cpp
         src/cuda/cu_mir_cache.cpp
         src/cuda/ops_attention_bwd.cpp
@@ -414,7 +416,6 @@ if(BROTENSOR_WITH_CUDA)
         src/cuda/ops_audio.cpp
         src/cuda/ops_conv_direct.cpp
         src/cuda/ops_diffusion.cpp
-        src/cuda/ops_lstm.cpp
         src/cuda/ops_norm.cpp
         src/cuda/ops_quant.cpp
         src/cuda/ops_gemm_mir.cpp
@@ -489,6 +490,7 @@ if(BROTENSOR_WITH_METAL)
         src/metal/gemm.mm
         src/metal/mtl_mir_cache.mm
         src/metal/fp16_matmul.mm
+        src/metal/gemm_entry.mm
         src/metal/gemm_fp32.mm
         src/metal/linear_ex.mm
         src/metal/linear_wq.mm
@@ -516,7 +518,6 @@ if(BROTENSOR_WITH_METAL)
         src/metal/q6k.mm
         src/metal/q8_0.mm
         src/metal/filtered_lrelu.mm
-        src/metal/lstm.mm
         src/metal/kernel_interop_mtl.mm
         src/metal/register.mm
     )

@@ -27,7 +27,6 @@ void fill_vulkan_vtable_attention(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_attention_proj(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_attention_bwd(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_fa_bwd(::brotensor::detail::OpsVTable& v);
-void fill_vulkan_vtable_lstm(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_conv(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_diffusion(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_quant(::brotensor::detail::OpsVTable& v);
@@ -63,7 +62,6 @@ void probe_and_register() {
     dv::fill_vulkan_vtable_attention_proj(ops);
     dv::fill_vulkan_vtable_attention_bwd(ops);
     dv::fill_vulkan_vtable_fa_bwd(ops);
-    dv::fill_vulkan_vtable_lstm(ops);
     dv::fill_vulkan_vtable_conv(ops);
     dv::fill_vulkan_vtable_diffusion(ops);
     dv::fill_vulkan_vtable_quant(ops);
@@ -72,6 +70,7 @@ void probe_and_register() {
     dv::fill_vulkan_vtable_spectral(ops);
     dv::fill_vulkan_vtable_vision(ops);
     ::brotensor::gpu::register_launcher(::brotensor::DeviceType::VULKAN, &dv::launch_mir, &dv::mir_caps);
+    ::brotensor::gpu::register_gemm(::brotensor::DeviceType::VULKAN, &dv::gemm_entry);
     ::brotensor::gpu::fill_vtable(ops);
     ::brotensor::detail::register_backend(::brotensor::DeviceType::VULKAN, ops,
                                           dv::vulkan_alloc_table());
