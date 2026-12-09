@@ -53,6 +53,9 @@ struct Launch {
     // Dynamic shared memory in bytes (CUDA only; SPIR-V and MSL size shared
     // memory statically).
     std::uint32_t smem = 0;
+    // A subgroup width the kernel requires (0 = the device's default). Only
+    // a width inside the device's pinnable range (Caps) may be asked for.
+    std::uint32_t subgroup = 0;
     // Bytes the launch reads and writes and the FLOPs it does, for the
     // profiler's roofline report (0 = not reported).
     double bytes = 0.0;
@@ -61,8 +64,27 @@ struct Launch {
 
 using LaunchFn = void (*)(const Launch& l, std::span<const Arg> args);
 
-// Called by a backend when it registers its devices.
-void register_launcher(DeviceType type, LaunchFn fn);
+// What a kernel planner needs to know about a device. CUDA warps and Apple
+// simdgroups are 32 lanes and fixed; a Vulkan device reports its default
+// width and, with subgroup size control, the range a pipeline may pin.
+struct Caps {
+    std::uint32_t subgroup = 32;
+    std::uint32_t min_subgroup = 32;
+    std::uint32_t max_subgroup = 32;
+};
+
+using CapsFn = Caps (*)(Device dev);
+
+// Called by a backend when it registers its devices. caps may be null for a
+// backend whose devices all have the default Caps.
+void register_launcher(DeviceType type, LaunchFn fn, CapsFn caps = nullptr);
+
+Caps caps(Device dev);
+
+// Lanes for a kernel that wants `want`-wide subgroups: want itself when the
+// device runs or can pin it (pin is then set to want if pinning is needed),
+// else the device's narrower default width.
+std::uint32_t subgroup_lanes(Device dev, std::uint32_t want, std::uint32_t& pin);
 
 // Records the kernel on the device. Throws if no backend owns the device.
 void launch(const Launch& l, std::span<const Arg> args);

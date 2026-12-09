@@ -29,6 +29,7 @@ MirKernel mir_kernel(DeviceCtx& d, const MirKey& key, std::uint32_t req_subgroup
 
 // gpu::launch for Vulkan devices.
 void launch_mir(const gpu::Launch& l, std::span<const gpu::Arg> args);
+gpu::Caps mir_caps(Device dev);
 
 int mir_vec_lanes(Dtype dt, std::uint32_t n, std::uint64_t a0, std::uint64_t a1 = 0,
                   std::uint64_t a2 = 0, std::uint64_t a3 = 0);

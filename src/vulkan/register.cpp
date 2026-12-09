@@ -29,10 +29,8 @@ void fill_vulkan_vtable_attention(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_attention_proj(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_attention_bwd(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_fa_bwd(::brotensor::detail::OpsVTable& v);
-void fill_vulkan_vtable_scatter(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_spatial_bwd(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_lstm(::brotensor::detail::OpsVTable& v);
-void fill_vulkan_vtable_xent(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_conv(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_gnorm(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_spatial(::brotensor::detail::OpsVTable& v);
@@ -43,7 +41,6 @@ void fill_vulkan_vtable_audio(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_spectral(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_sampling(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_misc(::brotensor::detail::OpsVTable& v);
-void fill_vulkan_vtable_delta(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_vision(::brotensor::detail::OpsVTable& v);
 void register_vulkan_graph_backend();
 
@@ -75,10 +72,8 @@ void probe_and_register() {
     dv::fill_vulkan_vtable_attention_proj(ops);
     dv::fill_vulkan_vtable_attention_bwd(ops);
     dv::fill_vulkan_vtable_fa_bwd(ops);
-    dv::fill_vulkan_vtable_scatter(ops);
     dv::fill_vulkan_vtable_spatial_bwd(ops);
     dv::fill_vulkan_vtable_lstm(ops);
-    dv::fill_vulkan_vtable_xent(ops);
     dv::fill_vulkan_vtable_conv(ops);
     dv::fill_vulkan_vtable_gnorm(ops);
     dv::fill_vulkan_vtable_spatial(ops);
@@ -89,9 +84,8 @@ void probe_and_register() {
     dv::fill_vulkan_vtable_spectral(ops);
     dv::fill_vulkan_vtable_sampling(ops);
     dv::fill_vulkan_vtable_misc(ops);
-    dv::fill_vulkan_vtable_delta(ops);
     dv::fill_vulkan_vtable_vision(ops);
-    ::brotensor::gpu::register_launcher(::brotensor::DeviceType::VULKAN, &dv::launch_mir);
+    ::brotensor::gpu::register_launcher(::brotensor::DeviceType::VULKAN, &dv::launch_mir, &dv::mir_caps);
     ::brotensor::gpu::fill_vtable(ops);
     ::brotensor::detail::register_backend(::brotensor::DeviceType::VULKAN, ops,
                                           dv::vulkan_alloc_table());

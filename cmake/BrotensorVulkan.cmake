@@ -100,10 +100,8 @@ function(brotensor_vulkan_add_backend)
         ${_src}/ops_attention_proj.cpp
         ${_src}/ops_attention_bwd.cpp
         ${_src}/ops_fa_bwd.cpp
-        ${_src}/ops_scatter.cpp
         ${_src}/ops_spatial_bwd.cpp
         ${_src}/ops_lstm.cpp
-        ${_src}/ops_xent.cpp
         ${_src}/ops_conv.cpp
         ${_src}/ops_gnorm.cpp
         ${_src}/ops_spatial.cpp
@@ -114,7 +112,6 @@ function(brotensor_vulkan_add_backend)
         ${_src}/ops_spectral.cpp
         ${_src}/ops_sampling.cpp
         ${_src}/ops_misc.cpp
-        ${_src}/ops_delta.cpp
         ${_src}/ops_vision.cpp
     )
     target_include_directories(brotensor_vulkan PRIVATE "${_src}" "${_shader_dir}")

@@ -17,8 +17,6 @@ namespace brotensor::detail::cuda {
 using ::brotensor::Dtype;
 using ::brotensor::Tensor;
 
-// Defined in ops_scatter.cpp.
-void scatter_rows_add(const Tensor& dY, const Tensor& Idx, int R, Tensor& dX);
 // Defined in ops_spatial_bwd.cpp.
 void interp2d_backward(const Tensor& dY, int N, int C, int H_in, int W_in, int H_out, int W_out, int mode, Tensor& dX);
 void adaptive_avg_pool2d_backward(const Tensor& dY, int N, int C, int H, int W, int H_out, int W_out, Tensor& dX);
@@ -457,7 +455,6 @@ void fill_cuda_vtable_window_partition(::brotensor::detail::OpsVTable& v) {
 
 void fill_cuda_vtable_gather_scatter(::brotensor::detail::OpsVTable& v) {
     v.gather_rows = &gather_rows;
-    v.scatter_rows_add = &scatter_rows_add;
     v.scatter_rows = &scatter_rows;
 }
 

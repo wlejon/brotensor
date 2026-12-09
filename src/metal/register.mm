@@ -66,7 +66,6 @@ extern "C" void brotensor_probe_and_register_metal() {
 
     ops.adam_step                                   = &dm::adam_step;
     ops.mse_scalar                                  = &dm::mse_scalar;
-    ops.softmax_xent                                = &dm::softmax_xent;
     ops.softmax_xent_segment                        = &dm::softmax_xent_segment;
     ops.xavier_init                                 = &dm::xavier_init;
     ops.flash_attention_packed_qkv_backward         = &dm::flash_attention_packed_qkv_backward;
@@ -126,7 +125,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.dequant_q6k_to_fp16                         = &dm::dequant_q6k_to_fp16;
     ops.dequant_q8_0_to_fp16                        = &dm::dequant_q8_0_to_fp16;
     ops.dpmpp_2m_step                               = &dm::dpmpp_2m_step;
-    ops.embedding_lookup_backward                   = &dm::embedding_lookup_backward;
     ops.embedding_lookup_forward                    = &dm::embedding_lookup_forward;
     ops.euler_step                                  = &dm::euler_step;
     ops.fft                                         = &dm::fft;
@@ -149,8 +147,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.fsq_quantize_backward                       = &dm::fsq_quantize_backward;
     ops.fsq_quantize_forward                        = &dm::fsq_quantize_forward;
     ops.gather_rows                                 = &dm::gather_rows;
-    ops.gated_delta_rule_chunked                    = &dm::gated_delta_rule_chunked;
-    ops.gated_delta_rule_step                       = &dm::gated_delta_rule_step;
     ops.group_norm_backward                         = &dm::group_norm_backward;
     ops.group_norm_forward                          = &dm::group_norm_forward;
     ops.ifft                                        = &dm::ifft;
@@ -218,7 +214,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.sample_logits_into                          = &dm::sample_logits_into;
     ops.masked_diffusion_scores                     = &dm::masked_diffusion_scores;
     ops.masked_diffusion_commit                     = &dm::masked_diffusion_commit;
-    ops.scatter_rows_add                            = &dm::scatter_rows_add;
     ops.scatter_rows                                = &dm::scatter_rows;
     ops.self_attention_backward                     = &dm::self_attention_backward;
     ops.self_attention_bias_forward                 = &dm::self_attention_bias_forward;
@@ -237,9 +232,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.snake_backward                              = &dm::snake_backward;
     ops.snake_forward                               = &dm::snake_forward;
     ops.sine_source_forward                         = &dm::sine_source_forward;
-    ops.softmax_xent_fused                          = &dm::softmax_xent_fused;
-    ops.softmax_xent_fused_batched                  = &dm::softmax_xent_fused_batched;
-    ops.bce_with_logits_fused_batched               = &dm::bce_with_logits_fused_batched;
     ops.split_rows                                  = &dm::split_rows;
     ops.stft                                        = &dm::stft;
     ops.stft_backward                               = &dm::stft_backward;

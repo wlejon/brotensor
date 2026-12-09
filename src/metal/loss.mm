@@ -1,7 +1,7 @@
 // Metal loss ops via single-source brass MIR kernels:
-//   softmax_xent / softmax_xent_fused / softmax_xent_segment /
-//   softmax_xent_fused_batched / bce_with_logits_fused_batched -> MirKind::Xent
-//   mse_vec_forward / mse_vec_backward / mse_vec_per_sample    -> MirKind::Misc
+//   softmax_xent_segment (raw pointers)                     -> MirKind::Xent
+//   mse_vec_forward / mse_vec_backward / mse_vec_per_sample -> MirKind::Misc
+// The Tensor cross-entropy heads are shared in src/gpu/ops_loss.cpp.
 
 #include "mtl_mir_cache.h"
 
@@ -64,24 +64,6 @@ void run_xent_mir(const char* op, const void* logits, const void* target,
                       static_cast<std::uint32_t>(heads), pos_weight);
 }
 
-float run_xent_single(const char* op, const Tensor& logits, const Tensor& target,
-                      const float* mask, Tensor& probs, Tensor& dlog) {
-    need_f32(logits, op, "logits");
-    need_f32(target, op, "target");
-    if (target.size() != logits.size()) fail(op, "target shape mismatch");
-    ensure_f32_like(logits, probs);
-    ensure_f32_like(logits, dlog);
-    const std::uint32_t n = count32(logits, op);
-    if (n == 0) return 0.0f;
-    require_ptr(mask, op, "mask");
-    Tensor loss = Tensor::empty_on(logits.device, 1, 1, Dtype::FP32);
-    run_xent_mir(op, logits.data, target.data, mask, nullptr, 1,
-                 static_cast<int>(n), 1, probs.data, dlog.data, loss.data);
-    float v = 0.0f;
-    loss.copy_to_host_raw(&v, sizeof v);
-    return v;
-}
-
 }  // namespace
 
 float mse_vec_forward(const Tensor& pred, const Tensor& target) {
@@ -141,16 +123,6 @@ void mse_vec_per_sample(const Tensor& pred, const Tensor& target,
     mir_dispatch_args(mk, mir_groups_1d(n, 1), op, ptrs, ints, {});
 }
 
-float softmax_xent_fused(const Tensor& logits, const Tensor& target,
-                         const float* d_mask, Tensor& probs, Tensor& dLogits) {
-    return run_xent_single("softmax_xent_fused", logits, target, d_mask, probs, dLogits);
-}
-
-float softmax_xent(const Tensor& logits, const Tensor& target, Tensor& probs,
-                   Tensor& dLogits, const float* mask) {
-    return run_xent_single("softmax_xent", logits, target, mask, probs, dLogits);
-}
-
 float softmax_xent_segment(const float* logits, const float* target,
                            float* probs, float* dLogits, int n,
                            const float* mask) {
@@ -166,53 +138,6 @@ float softmax_xent_segment(const float* logits, const float* target,
     float v = 0.0f;
     loss.copy_to_host_raw(&v, sizeof v);
     return v;
-}
-
-void softmax_xent_fused_batched(const Tensor& logits_BL, const Tensor& target_BL,
-                                const float* d_mask_BL,
-                                const int* d_head_offsets, int n_heads,
-                                Tensor& probs_BL, Tensor& dLogits_BL,
-                                Tensor& loss_per_sample) {
-    constexpr const char* op = "softmax_xent_fused_batched";
-    need_f32(logits_BL, op, "logits");
-    need_f32(target_BL, op, "target");
-    if (target_BL.size() != logits_BL.size()) fail(op, "target shape mismatch");
-    ensure_f32_like(logits_BL, probs_BL);
-    ensure_f32_like(logits_BL, dLogits_BL);
-    if (loss_per_sample.rows != logits_BL.rows || loss_per_sample.cols != 1 ||
-        loss_per_sample.dtype != Dtype::FP32) {
-        loss_per_sample.resize(logits_BL.rows, 1, Dtype::FP32);
-    }
-    if (logits_BL.rows == 0 || logits_BL.cols == 0 || n_heads <= 0) return;
-    if (!d_head_offsets) fail(op, "d_head_offsets is null");
-    require_ptr(d_mask_BL, op, "mask");
-    require_ptr(d_head_offsets, op, "head_offsets");
-    run_xent_mir(op, logits_BL.data, target_BL.data, d_mask_BL, d_head_offsets,
-                 logits_BL.rows, logits_BL.cols, n_heads,
-                 probs_BL.data, dLogits_BL.data, loss_per_sample.data);
-}
-
-void bce_with_logits_fused_batched(const Tensor& logits_BL,
-                                   const Tensor& target_BL,
-                                   const float* d_mask_BL, float pos_weight,
-                                   Tensor& probs_BL, Tensor& dLogits_BL,
-                                   Tensor& loss_per_sample) {
-    constexpr const char* op = "bce_with_logits_fused_batched";
-    need_f32(logits_BL, op, "logits");
-    need_f32(target_BL, op, "target");
-    if (target_BL.size() != logits_BL.size()) fail(op, "target shape mismatch");
-    ensure_f32_like(logits_BL, probs_BL);
-    ensure_f32_like(logits_BL, dLogits_BL);
-    if (loss_per_sample.rows != logits_BL.rows || loss_per_sample.cols != 1 ||
-        loss_per_sample.dtype != Dtype::FP32) {
-        loss_per_sample.resize(logits_BL.rows, 1, Dtype::FP32);
-    }
-    if (logits_BL.rows == 0 || logits_BL.cols == 0) return;
-    require_ptr(d_mask_BL, op, "mask");
-    run_xent_mir(op, logits_BL.data, target_BL.data, d_mask_BL, nullptr,
-                 logits_BL.rows, logits_BL.cols, 1,
-                 probs_BL.data, dLogits_BL.data, loss_per_sample.data,
-                 /*mode=*/1, pos_weight);
 }
 
 }  // namespace brotensor::detail::metal

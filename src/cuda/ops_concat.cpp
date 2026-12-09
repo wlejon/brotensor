@@ -239,22 +239,8 @@ float mse_vec_forward(const Tensor& pred, const Tensor& target);
 void mse_vec_backward(const Tensor& pred, const Tensor& target, Tensor& dPred);
 void mse_vec_per_sample(const Tensor& pred, const Tensor& target,
                         Tensor& dPred, Tensor& loss_per_sample);
-float softmax_xent_fused(const Tensor& logits, const Tensor& target,
-                         const float* d_mask,
-                         Tensor& probs, Tensor& dLogits);
-void softmax_xent_fused_batched(const Tensor& logits_BL, const Tensor& target_BL,
-                                const float* d_mask_BL, const int* d_head_offsets,
-                                int n_heads, Tensor& probs_BL, Tensor& dLogits_BL,
-                                Tensor& loss_per_sample);
-void bce_with_logits_fused_batched(const Tensor& logits_BL, const Tensor& target_BL,
-                                   const float* d_mask_BL, float pos_weight,
-                                   Tensor& probs_BL, Tensor& dLogits_BL,
-                                   Tensor& loss_per_sample);
-
 void embedding_lookup_forward(const Tensor& table, const int32_t* d_idx,
                               int B, Tensor& out);
-void embedding_lookup_backward(const Tensor& dOut, const int32_t* d_idx,
-                               int B, Tensor& dTable);
 
 void kv_cache_append(const Tensor& K_new, const Tensor& V_new,
                      int cur_len, Tensor& K_cache, Tensor& V_cache);
@@ -313,13 +299,9 @@ void fill_cuda_vtable_specialised(::brotensor::detail::OpsVTable& v) {
     v.mse_vec_forward          = &mse_vec_forward;
     v.mse_vec_backward         = &mse_vec_backward;
     v.mse_vec_per_sample       = &mse_vec_per_sample;
-    v.softmax_xent_fused       = &softmax_xent_fused;
-    v.softmax_xent_fused_batched = &softmax_xent_fused_batched;
-    v.bce_with_logits_fused_batched = &bce_with_logits_fused_batched;
 
     // Embedding
     v.embedding_lookup_forward  = &embedding_lookup_forward;
-    v.embedding_lookup_backward = &embedding_lookup_backward;
 
     // Concat / split / copy
     v.concat_rows                    = &concat_rows;

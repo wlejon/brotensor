@@ -634,7 +634,7 @@ void mir_dispatch_args(DeviceCtx& d, const MirKernel& mk, std::uint32_t gx,
 
 void launch_mir(const gpu::Launch& l, std::span<const gpu::Arg> args) {
     DeviceCtx& d = device(l.dev.index);
-    const MirKernel mk = mir_kernel(d, l.key);
+    const MirKernel mk = mir_kernel(d, l.key, l.subgroup);
     if (args.size() > mk.spv->params.size()) {
         throw std::runtime_error("brotensor: vulkan launch_mir: more arguments than kernel parameters");
     }
@@ -649,6 +649,15 @@ void launch_mir(const gpu::Launch& l, std::span<const gpu::Arg> args) {
         }
     }
     jit_dispatch(d, mk.pipe, buf.data(), l.grid.x, l.grid.y, l.grid.z);
+}
+
+gpu::Caps mir_caps(Device dev) {
+    const PhysInfo& info = device(dev.index).info();
+    gpu::Caps c;
+    c.subgroup = info.subgroup_size;
+    c.min_subgroup = info.subgroup_size_control ? info.min_subgroup : info.subgroup_size;
+    c.max_subgroup = info.subgroup_size_control ? info.max_subgroup : info.subgroup_size;
+    return c;
 }
 
 }  // namespace brotensor::detail::vulkan

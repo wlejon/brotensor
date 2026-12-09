@@ -3,6 +3,7 @@
 
 #include <brotensor/detail/dispatch.h>
 
+#include <algorithm>
 #include <array>
 #include <stdexcept>
 #include <string>
@@ -11,26 +12,50 @@ namespace brotensor::gpu {
 
 namespace {
 
+struct Backend {
+    LaunchFn launch = nullptr;
+    CapsFn caps = nullptr;
+};
+
 // Indexed by DeviceType. Written once per backend at registration, before any
 // op runs; read without a lock on every launch.
-std::array<LaunchFn, 5>& launchers() {
-    static std::array<LaunchFn, 5> fns{};
-    return fns;
+std::array<Backend, 5>& backends() {
+    static std::array<Backend, 5> b{};
+    return b;
+}
+
+const Backend& backend(Device dev) {
+    const auto t = static_cast<std::size_t>(dev.type);
+    if (t >= backends().size() || !backends()[t].launch) {
+        throw std::runtime_error(std::string("brotensor: no GPU launcher for device ") + device_name(dev));
+    }
+    return backends()[t];
 }
 
 }  // namespace
 
-void register_launcher(DeviceType type, LaunchFn fn) {
-    launchers()[static_cast<std::size_t>(type)] = fn;
+void register_launcher(DeviceType type, LaunchFn fn, CapsFn caps) {
+    backends()[static_cast<std::size_t>(type)] = {fn, caps};
 }
 
 void launch(const Launch& l, std::span<const Arg> args) {
-    const auto t = static_cast<std::size_t>(l.dev.type);
-    LaunchFn fn = t < launchers().size() ? launchers()[t] : nullptr;
-    if (!fn) {
-        throw std::runtime_error(std::string("brotensor: no GPU launcher for device ") + device_name(l.dev));
+    backend(l.dev).launch(l, args);
+}
+
+Caps caps(Device dev) {
+    const Backend& b = backend(dev);
+    return b.caps ? b.caps(dev) : Caps{};
+}
+
+std::uint32_t subgroup_lanes(Device dev, std::uint32_t want, std::uint32_t& pin) {
+    const Caps c = caps(dev);
+    pin = 0;
+    if (c.min_subgroup <= want && want <= c.max_subgroup && c.min_subgroup != c.max_subgroup) {
+        pin = want;
+        return want;
     }
-    fn(l, args);
+    if (c.subgroup == want) return want;
+    return std::min(want, std::max<std::uint32_t>(1, c.subgroup));
 }
 
 void copy_bytes(Device dev, void* dst, const void* src, std::size_t n) {
