@@ -263,7 +263,10 @@ struct State {
     // records CUPTI delivered without GPU stamps (a long run of graph
     // replays can outgrow its device-side record buffers)
     std::uint64_t unstamped = 0;
+    std::uint64_t since_drain = 0;  // kernels, copies and sets issued since CUPTI was last drained
 };
+
+constexpr std::uint64_t kDrainEvery = 50000;
 
 State& state() {
     static State* s = new State;  // outlives static destruction: CUPTI may still deliver buffers
@@ -448,12 +451,27 @@ void end(long long slot, const Launch& l, std::int64_t launch_ns) {
         if (it != g.seq.end()) graph = it->second;
     }
     State& s = state();
-    std::lock_guard<std::mutex> lk(s.mu);
-    Rec& r = s.recs[static_cast<std::size_t>(slot)];
-    r.k = take_info(l);
-    r.graph = std::move(graph);
-    r.launch_ns = launch_ns;
-    r.total_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - r.t_begin).count();
+    bool drain = false;
+    {
+        std::lock_guard<std::mutex> lk(s.mu);
+        Rec& r = s.recs[static_cast<std::size_t>(slot)];
+        r.k = take_info(l);
+        s.since_drain += graph ? graph->size() : 1u;
+        r.graph = std::move(graph);
+        r.launch_ns = launch_ns;
+        r.total_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - r.t_begin).count();
+        if (s.since_drain >= kDrainEvery) {
+            s.since_drain = 0;
+            drain = true;
+        }
+    }
+    // CUPTI stamps a graph's kernels into a device buffer of about 100,000
+    // records, sized when the context was made; replays past it fault. So
+    // a long session waits for the GPU and drains the records now and then.
+    if (drain) {
+        drv::cuCtxSynchronize();
+        cupti().flush_all(kFlushForced);
+    }
 }
 
 void session_begin() {
@@ -464,6 +482,7 @@ void session_begin() {
         s.recs.clear();
         s.acts.clear();
         s.ext.clear();
+        s.since_drain = 0;
         s.host_t0 = Clock::now();
     }
     t_work = Pending{};
