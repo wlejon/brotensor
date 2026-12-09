@@ -5,7 +5,6 @@
 #include "kernels/mir_conv_igemm_f32.h"
 #include "kernels/mir_conv_igemm_mma.h"
 #include "kernels/mir_conv_int8w.h"
-#include "kernels/mir_conv_mma.h"
 #include "kernels/mir_decode_gqa.h"
 #include "kernels/mir_fa_aux.h"
 #include "kernels/mir_fa_fused_mma.h"
@@ -250,11 +249,6 @@ void audit_mma_and_aux_mir_kernels(
         kernels::GemmSkinnySpec s;
         s.dt = Dtype::FP16; s.nt = 2u; s.epi = 0u; s.has_bias = true;
         return kernels::build_gemm_skinny_mir(m, s);
-    });
-    push_ptx("conv_mma_f16", 128u, 1u, [](brass::Module& m) {
-        kernels::Conv2dMmaSpec s;
-        s.dt = Dtype::FP16; s.shape_id = 0u; s.cfg = 0u; s.has_bias = true; s.aligned_k8 = true;
-        return kernels::build_conv2d_mma_mir(m, s);
     });
     push_ptx("conv_igemm_mma", 128u, 1u, [](brass::Module& m) {
         return kernels::build_conv2d_igemm_mma_mir(m, true, true, 0, false, false);

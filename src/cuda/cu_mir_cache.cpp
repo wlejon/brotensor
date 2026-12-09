@@ -4,7 +4,7 @@
 #include "cuda_jit_engine.h"
 #include "cuda_profile.h"
 #include "../jit/kernel_disk_cache.h"
-#include "../kernels/mir_conv_mma.h"
+#include "../kernels/mir_conv_igemm_mma.h"
 #include "../kernels/mir_copy.h"
 #include "../kernels/mir_elementwise.h"
 #include "../kernels/mir_fa_fused_mma.h"
@@ -101,11 +101,6 @@ void configure_mir_ptx_options(const MirKey& k, brass::target::PtxOptions& opts)
     } else if (k.kind == MirKind::Conv2dInt8wMma) {
         opts.maxntid[0] = 128u;
         opts.minnctapersm = 3u;
-    } else if (k.kind == MirKind::Conv2dMma) {
-        const auto cfg = static_cast<std::size_t>((k.op >> 4) & 0x0fu);
-        const kernels::Conv2dMmaCfg& tc = kernels::kConv2dMmaCfgs[cfg < 2u ? cfg : 0u];
-        opts.maxntid[0] = tc.threads;
-        opts.minnctapersm = tc.min_ctas_per_sm;
     } else if (k.kind == MirKind::Conv2dIgemmF32 && k.op == 1u) {
         const kernels::Conv2dMmaCfg& tc = kernels::kConv2dMmaCfgs[(k.flags & 8u) != 0 ? 1 : 0];
         opts.maxntid[0] = tc.threads;
@@ -147,7 +142,7 @@ CUfunction compile_mir(const MirKey& k, int dev) {
     const bool needs_sm80 =
         k.kind == MirKind::GemmMma || k.kind == MirKind::GemmMmaNn ||
         k.kind == MirKind::GemmSkinny || k.kind == MirKind::GemmQuantMma ||
-        k.kind == MirKind::Conv2dInt8wMma || k.kind == MirKind::Conv2dMma ||
+        k.kind == MirKind::Conv2dInt8wMma ||
         k.kind == MirKind::DecodeGqa || k.kind == MirKind::FaFusedMma ||
         k.kind == MirKind::FaPackedMma;
     brass::target::PtxOptions ptx_opts = jit::make_ptx_opts(dev, needs_sm80);
@@ -183,7 +178,7 @@ CUfunction compile_mir(const MirKey& k, int dev) {
                 const bool mma_loop =
                     (k.kind == MirKind::GemmMma || k.kind == MirKind::GemmMmaNn ||
                      k.kind == MirKind::GemmSkinny || k.kind == MirKind::GemmQuantMma ||
-                     k.kind == MirKind::Conv2dInt8wMma || k.kind == MirKind::Conv2dMma ||
+                     k.kind == MirKind::Conv2dInt8wMma ||
                      k.kind == MirKind::Conv2dIgemmF32 || k.kind == MirKind::DecodeGqa ||
                      k.kind == MirKind::FaFusedMma || k.kind == MirKind::FaPackedMma ||
                      k.kind == MirKind::FaVarlenF32);

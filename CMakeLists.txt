@@ -335,6 +335,7 @@ elseif(TARGET brass)
         src/gpu/ops_attention_flash_bwd.cpp
         src/gpu/ops_diffusion.cpp
         src/gpu/ops_conv.cpp
+        src/gpu/conv_igemm.cpp
         src/gpu/ops_vision.cpp
         src/gpu/ops_quant.cpp
         src/gpu/ops_audio.cpp
@@ -370,7 +371,6 @@ elseif(TARGET brass)
         src/kernels/mir_conv_igemm_f32.cpp
         src/kernels/mir_conv_igemm_mma.cpp
         src/kernels/mir_conv_int8w.cpp
-        src/kernels/mir_conv_mma.cpp
         src/kernels/mir_filtered_lrelu.cpp
         src/kernels/mir_gemm_mma.cpp
         src/kernels/mir_gemm_mma_nn.cpp
@@ -424,7 +424,6 @@ if(BROTENSOR_WITH_CUDA)
         src/cuda/ops_gemm_mma_mir.cpp
         src/cuda/ops_fa_mir.cpp
         src/cuda/conv2d.cpp
-        src/cuda/conv2d_wmma.cpp
         src/cuda/ops_quant_mma.cpp
         src/cuda/flash_attention_varlen_f32.cpp
         src/cuda/conv2d_igemm_f32.cpp

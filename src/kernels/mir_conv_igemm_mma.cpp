@@ -1,7 +1,6 @@
 #include "mir_conv_igemm_mma.h"
 
 #include "mir_common.h"
-#include "mir_conv_mma.h"
 
 #include <array>
 #include <cstdint>

@@ -34,7 +34,7 @@ void check(bool ok, const std::string& what) {
 bool is_mma_loop_kind(MirKind kind) noexcept {
     return kind == MirKind::GemmMma || kind == MirKind::GemmMmaNn ||
            kind == MirKind::GemmSkinny || kind == MirKind::GemmQuantMma ||
-           kind == MirKind::Conv2dInt8wMma || kind == MirKind::Conv2dMma ||
+           kind == MirKind::Conv2dInt8wMma ||
            kind == MirKind::Conv2dIgemmF32 || kind == MirKind::DecodeGqa ||
            kind == MirKind::FaFusedMma || kind == MirKind::FaPackedMma ||
            kind == MirKind::FaVarlenF32;
@@ -157,9 +157,10 @@ int main() {
          ".entry"},
 
         // Wave 3: Conv2d / ConvAux
-        {"Conv2dMma fp16 3x3p1s1",
-         MirKey{MirKind::Conv2dMma, 0, Dtype::FP16, Dtype::FP16, 1, Dtype::FP16, 1 | 2, 0},
-         "mma.sync"},
+        {"ConvCm fp16 3x3p1s1 64x64",
+         MirKey{MirKind::ConvCm, 3u | (2u << 8), Dtype::FP16, Dtype::FP32, 1, Dtype::FP32, 1 | 2 | 8,
+                0x0101010101010303ull},
+         "wmma.mma"},
         {"Conv2dIgemmF32",
          MirKey{MirKind::Conv2dIgemmF32, 0, Dtype::FP32, Dtype::FP32, 1, Dtype::FP32, 1 | 2, 0},
          ".entry"},

@@ -84,7 +84,6 @@ enum class MirKind : std::uint8_t {
     GemmQuantMma,
     Conv2dInt8wMma,
     Int8QuantAux,
-    Conv2dMma,
     Conv2dIgemmF32,
     DecodeGqa,
     FaFusedMma,

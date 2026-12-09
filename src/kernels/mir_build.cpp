@@ -11,7 +11,6 @@
 #include "mir_conv_igemm_f32.h"
 #include "mir_conv_igemm_mma.h"
 #include "mir_conv_int8w.h"
-#include "mir_conv_mma.h"
 #include "mir_copy.h"
 #include "mir_decode_gqa.h"
 #include "mir_delta.h"
@@ -203,16 +202,6 @@ Function* build_gemm_family(Module& mod, const MirKey& k) {
                                               bit(k, 2u));
         case MirKind::Int8QuantAux:
             return build_matmul_int8w_fp16_mir(mod);
-        case MirKind::Conv2dMma: {
-            Conv2dMmaSpec spec;
-            spec.dt = k.dt0;
-            spec.shape_id = static_cast<std::uint8_t>(k.op & 0x0fu);
-            spec.cfg = static_cast<std::uint8_t>((k.op >> 4) & 0x0fu);
-            spec.has_bias = bit(k, 1u);
-            spec.aligned_k8 = bit(k, 2u);
-            spec.split_k = bit(k, 4u);
-            return build_conv2d_mma_mir(mod, spec);
-        }
         case MirKind::Conv2dIgemmF32:
             if (k.op == 1u) {
                 return build_conv2d_igemm_mma_mir(mod, bit(k, 1u), bit(k, 2u), bit(k, 8u) ? 1 : 0, bit(k, 16u),

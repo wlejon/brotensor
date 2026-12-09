@@ -13,7 +13,18 @@
 
 #include <brass/mir/module.hpp>
 
+#include <cstdint>
+
 namespace brotensor::kernels {
+
+struct Conv2dMmaCfg {
+    std::uint32_t bm, bn, warps_m, warps_n, threads, min_ctas_per_sm;
+};
+
+inline constexpr Conv2dMmaCfg kConv2dMmaCfgs[2] = {
+    {64u, 64u, 2u, 2u, 128u, 3u},   // cfg 0: 4 warps
+    {128u, 64u, 4u, 2u, 256u, 2u},  // cfg 1: 8 warps (larger M)
+};
 
 // cfg 0: 64 pixels x 64 channels, 4 warps; cfg 1: 128 x 64, 8 warps.
 // aligned_k4: K % 4 == 0 and Wt (and X in GEMM mode) 16-byte aligned.

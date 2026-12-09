@@ -1,8 +1,9 @@
 #pragma once
 
-// 16x16x16 cooperative-matrix 2D implicit-GEMM convolution MIR builder replacing:
-//   conv_cm.comp (FP16 / BF16, optional INT8 weights QA=QF_INT8, BVEC=0/1/2,
-//   DIRECT fragment epilogue & shared-scratch epilogue, bias, accum, act).
+// 16x16x16 cooperative-matrix 2D implicit-GEMM convolution MIR builder
+// (MirKind::ConvCm): FP16 / BF16, optional INT8 weights (QA=QF_INT8),
+// BVEC=0/1/2 B gathers, the DIRECT fragment epilogue and the shared-scratch
+// epilogue, bias, accum, act. Launched by src/gpu/conv_igemm.cpp.
 
 #include "mir_gemm_cm.h"
 
