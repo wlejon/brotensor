@@ -1,7 +1,7 @@
 // Micro-benchmark: causal vs non-causal prefill attention.
 //
 // flash_attention_forward routes both cases to the fused FlashAttention-2
-// WMMA kernel (src/cuda/flash_attention_fused.cu). It used to gate that path
+// MMA kernel (src/kernels/mir_fa_fused_mma). It used to gate that path
 // on !causal, so every LLM prefill — causal by definition — fell through to a
 // scalar fallback computing each score as a serial per-thread head_dim dot
 // product straight from global memory: a 25-30x cliff, at 0.7% of the part's

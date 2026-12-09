@@ -174,7 +174,7 @@ bool scale_a(const GemmArgs& g) {
 }
 
 // Writes the exponent of every row of A (per batch slice, or once when A is
-// broadcast) into `out` (INT32): gemm_rowscale.comp.
+// broadcast) into `out` (INT32): the rowscale kernel (mir_quant_helpers).
 void row_scales(DeviceCtx& d, const GemmArgs& g, std::uint64_t out) {
     const bool vec = !g.ta && g.a % 16 == 0 && g.lda % 8 == 0 && g.k % 8 == 0 && g.sa % 8 == 0;
     const std::uint8_t flags = static_cast<std::uint8_t>((g.ta ? 1u : 0u) | (vec ? 2u : 0u));

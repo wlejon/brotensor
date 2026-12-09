@@ -1,7 +1,7 @@
-// ─── CPU RMSNorm ops (CHUNK 2) ─────────────────────────────────────────────
+// ─── CPU RMSNorm ops ───────────────────────────────────────────────────────
 //
-// FP32 scalar host implementations. Ports src/cuda/rms_norm.cu — FP32 path
-// only. Per-row (one block per row on the GPU).
+// FP32 scalar host implementations. Per-row (one workgroup per row on the
+// GPU).
 //
 //   rms[b]    = sqrt(mean_j x[b, j]^2 + eps)
 //   y[b, j]   = x[b, j] * gamma[j] / rms[b]

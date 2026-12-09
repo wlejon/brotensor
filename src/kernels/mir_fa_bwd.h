@@ -1,7 +1,7 @@
 #pragma once
 
-// FlashAttention FMA backward MIR builder replacing:
-//   fa_bwd.comp (FP32 / FP16 / BF16, PASS 0 = stats + dQ, PASS 1 = dK + dV)
+// FlashAttention FMA backward MIR builder (FP32 / FP16 / BF16, PASS 0 =
+// stats + dQ, PASS 1 = dK + dV).
 
 #include "../jit/gpu_mir_emit_detail.h"
 

@@ -1,7 +1,7 @@
-// ─── CPU loss ops (CHUNK 1) ────────────────────────────────────────────────
+// ─── CPU loss ops ──────────────────────────────────────────────────────────
 //
-// FP32 scalar host implementations. Ports the GPU loss kernels in
-// src/cuda/loss.cu — formulas reproduced verbatim, FP32 path only.
+// FP32 scalar host implementations, the parity reference for the GPU loss
+// kernels (same formulas, FP32 path only).
 //
 //   mse_vec_forward    — mean of squared error over all elements.
 //   mse_vec_backward   — dPred = (2/n) * (pred - target), overwrite.

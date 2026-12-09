@@ -8,7 +8,7 @@
 // Device-neutral despite the name (kept so existing capture sites compile
 // unchanged): the classes are defined in brotensor's core (src/graph.cpp) and
 // forward to the backend the capture's device belongs to — a cudaGraph on
-// CUDA (src/cuda/cuda_graph.cu), a re-submitted command buffer on Vulkan (VulkanGraph, vulkan.h). Metal and the
+// CUDA (src/cuda/cuda_graph.cpp), a re-submitted command buffer on Vulkan (VulkanGraph, vulkan.h). Metal and the
 // CPU have no graph capture: graph_capture_available() says whether the
 // default device (or a given one) has one, and a capture on a device without
 // it throws. BROTENSOR_GRAPHS=0 makes graph_capture_available() false

@@ -1,8 +1,7 @@
 #pragma once
 
 // Register-only FlashAttention-2 MIR builder (mma.sync.m16n8k16 + ldmatrix +
-// cp.async + ex2 online softmax, zero S/P shared memory) replacing
-// flash_attention_fused.cu.
+// cp.async + ex2 online softmax, zero S/P shared memory).
 
 #include "../jit/gpu_mir_emit_detail.h"
 

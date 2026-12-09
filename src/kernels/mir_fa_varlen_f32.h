@@ -1,7 +1,6 @@
 #pragma once
 
-// FP32 flash_attention_varlen_forward MIR builder for head_dim=64, non-causal
-// replacing flash_attention_varlen_f32.cu.
+// FP32 flash_attention_varlen_forward MIR builder for head_dim=64, non-causal.
 
 #include "../jit/gpu_mir_emit_detail.h"
 

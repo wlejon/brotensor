@@ -1,9 +1,7 @@
-// ─── CPU diffusion sampler steps + timestep embedding (CHUNK 4) ────────────
+// ─── CPU diffusion sampler steps + timestep embedding ──────────────────────
 //
-// Scalar host implementations supporting FP32, FP16, and BF16 tensors.
-// Ports the elementwise sampler kernels:
-//   src/cuda/ddim_step.cu, euler_step.cu, dpmpp_2m_step.cu,
-//   src/cuda/timestep_embedding.cu
+// Scalar host implementations supporting FP32, FP16, and BF16 tensors: the
+// DDIM, Euler and DPM++ 2M steps and the sinusoidal timestep embedding.
 //
 // Arithmetic is evaluated in FP32; inputs/outputs are converted to/from FP32
 // when using FP16 or BF16 storage, matching GPU sampler behavior.

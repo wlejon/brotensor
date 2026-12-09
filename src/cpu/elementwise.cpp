@@ -1,7 +1,7 @@
-// ─── CPU elementwise ops (CHUNK 1) ─────────────────────────────────────────
+// ─── CPU elementwise ops ───────────────────────────────────────────────────
 //
-// FP32 scalar host implementations. Ports the GPU elementwise kernels in
-// src/cuda/elementwise.cu — kernel math reproduced verbatim, FP32 path only.
+// FP32 scalar host implementations, the parity reference for the GPU
+// elementwise kernels (same math, FP32 path only).
 //
 //   clamp         — in-place per-element clamp to [lo, hi].
 //   mul_inplace   — in-place per-element multiply y *= x.

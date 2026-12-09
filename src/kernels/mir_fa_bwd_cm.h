@@ -1,7 +1,7 @@
 #pragma once
 
-// 16x16x16 cooperative-matrix FlashAttention backward MIR builder replacing:
-//   fa_bwd_cm.comp (FP16 / BF16, PASS 0 statistics, PASS 1 dK/dV, PASS 2 dQ,
+// 16x16x16 cooperative-matrix FlashAttention backward MIR builder
+//   (FP16 / BF16, PASS 0 statistics, PASS 1 dK/dV, PASS 2 dQ,
 //   FA_MODE_{ROWS, VARLEN, PACKED}, optional key mask, VEC=0/1, AREG=0/1,
 //   both 16-lane clustered-layout fast path and layout-agnostic path).
 

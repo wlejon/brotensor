@@ -1,10 +1,8 @@
-// CPU backend — diffusion ResBlock (CHUNK 6).
-//
-// Ground truth: src/cuda/resblock.cu — the FP32-weight resblock_forward and
-// resblock_backward (NOT resblock_forward_int8w_fp16).
+// CPU backend — diffusion ResBlock: the FP32-weight resblock_forward and
+// resblock_backward (not resblock_forward_int8w_fp16).
 //
 // DTYPE DECISIONS
-//   The CUDA resblock runs FP16 internally (GroupNorm/SiLU/conv2d all FP16,
+//   The GPU resblock runs FP16 internally (GroupNorm/SiLU/conv2d all FP16,
 //   FP32 accumulators). The CPU backend is FP32-only (per AGENTS.md). Both
 //   CPU impls run the FP32 scalar math; the parity test quantises inputs
 //   through FP16 so both backends start identical and compares with a loose
@@ -13,7 +11,7 @@
 //   (two GroupNorms + two 3x3 convs), so FP16 rounding compounds — a tight
 //   FP32 tolerance would not survive the FP16/FP32 cross-backend comparison.
 //
-// EXACT OP ORDER (verified against resblock.cu)
+// EXACT OP ORDER (as the GPU op)
 //   forward:
 //     h1 = SiLU(GroupNorm(X, gamma1, beta1))                      [C_in]
 //     h2 = conv2d(h1, W1, b1, 3x3 stride-1 pad-1)                 [C_out]
@@ -26,8 +24,8 @@
 //   Wskip is required when C_in != C_out; null skip is the identity (C_in
 //   must equal C_out).
 //
-// ACCUMULATION (verified against resblock.cu's composition of the conv2d /
-// group_norm backward kernels)
+// ACCUMULATION (as the GPU op's composition of the conv2d / group_norm
+// backward kernels)
 //   * dX                 — OVERWRITTEN by the GN1 backward, then the skip
 //                           path is added on top (dX += dY or dX += dX_skip).
 //   * dGamma1/dBeta1/2    — ACCUMULATE (+=)   (group_norm_backward contract).
@@ -91,7 +89,7 @@ using ::brotensor::Dtype;
 
 // Resolve a t_emb_shift tensor's broadcast mode. Returns true and sets has_N
 // if the shape is (N, C_out); false (per-channel) if (C_out,) / (C_out,1) /
-// (1,C_out). Throws on any other shape — mirrors resblock.cu.
+// (1,C_out). Throws on any other shape, as the GPU op does.
 bool temb_has_N(const Tensor& t, int N, int C_out) {
     if (t.rows == N && t.cols == C_out) return true;
     if ((t.rows == C_out && t.cols == 1) ||
@@ -212,7 +210,7 @@ void resblock_backward(const ::brotensor::Tensor& X,
     // Forward biases b2/bskip do not affect any backward quantity (the conv2
     // and skip-conv outputs are never recomputed in the backward, and a bias
     // grad is a pure reduction of the downstream grad); accepted for API
-    // symmetry with the forward and resblock.cu. b1 IS used — conv1 is
+    // symmetry with the forward and the GPU op. b1 IS used — conv1 is
     // recomputed to obtain h2.
     (void)b2; (void)bskip;
     if (Wskip == nullptr && C_in != C_out)

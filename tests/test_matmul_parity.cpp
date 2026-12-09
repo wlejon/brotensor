@@ -142,7 +142,7 @@ void run_matmul_bwd_bf16(int M, int K, int N, uint64_t seed) {
 // ─── FP16 parity (GPU-only): FP16-on-CUDA vs FP32 CPU reference ────────────
 //
 // Mirrors the BF16 helpers above. FP16-on-row-major-matmul exercises the
-// WMMA tensor-core path in matmul.cu (`matmul_rm_wmma_kernel`) whenever K/N
+// tensor-core GEMM path whenever K/N
 // are 8-aligned and the problem is large enough; the nonsquare case below
 // (K=19, not 8-aligned) exercises the scalar fallback instead.
 
@@ -233,9 +233,9 @@ BT_PARITY_TEST(matmul_bwd_bf16_nonsquare) { run_matmul_bwd_bf16(7, 19, 11, 0x503
 
 // ─── FP16 parity ─────────────────────────────────────────────────────────────
 // matmul_fp16_square and matmul_fp16_wmma_multitile are 8-aligned and large
-// enough to take the new WMMA tensor-core path in matmul.cu; the multitile
-// case (M=100, K=64, N=96) spans multiple CTA tiles in all three dims (BM=64,
-// BN=64, BK=32) so it also exercises the WMMA kernel's edge-tile bounds
+// enough to take the tensor-core GEMM path; the multitile case (M=100, K=64,
+// N=96) spans multiple tiles in all three dims so it also exercises the
+// kernel's edge-tile bounds
 // checks. matmul_fp16_nonsquare / matmul_fp16_rowvec use a non-8-aligned K
 // (19 / 13) and so exercise the scalar fallback path instead.
 BT_PARITY_TEST(matmul_fp16_square)          { run_matmul_fp16(16, 16, 16, 0x5040ull); }

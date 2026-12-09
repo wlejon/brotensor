@@ -1,7 +1,4 @@
-// CPU backend — cross-attention family (CHUNK 5).
-//
-// Ground truth: src/cuda/cross_attention.cu and
-// src/cuda/cross_attention_with_attn.cu.
+// CPU backend — cross-attention family.
 //
 // Four ops:
 //   * cross_attention_forward            — public forward, O only.
@@ -13,18 +10,18 @@
 // DTYPE DECISIONS
 //   The op_table groups these as "FP16 inference + FP32 train". The CPU
 //   backend is FP32-only (per AGENTS.md). All four CPU impls run the FP32
-//   scalar math identical to cross_attention.cu's FP32 train-core kernels.
-//     - cross_attention_forward:  the CUDA op delegates to the FP16 flash
+//   scalar math of the GPU's FP32 train-core.
+//     - cross_attention_forward:  the GPU op delegates to the FP16 flash
 //       path for FP16 inputs and to the FP32 train-core for FP32 inputs. The
 //       CPU op always runs the FP32 train-core math. The parity test feeds
 //       FP32 to CPU and FP16 to GPU, comparing with a loose FP16-scale
 //       tolerance.
-//     - cross_attention_forward_with_attn: CUDA op is FP16-only. CPU runs
+//     - cross_attention_forward_with_attn: GPU op is FP16-only. CPU runs
 //       FP32; parity test quantises through FP16 and uses loose tolerance.
 //     - cross_attention_forward_train / cross_attention_backward: FP32 on
 //       both backends — straightforward FP32<->FP32 parity.
 //
-// CONVENTIONS (verified against cross_attention.cu)
+// CONVENTIONS (shared with the GPU ops)
 //   * Weight layout: Wq/Wo are (D, D); Wk/Wv are (D, D_ctx). Projection is
 //     out(hh,i,j) = sum_k In(i,k) * W(hh*dh + j, k)  — i.e. In @ W^T with the
 //     head slice taken as contiguous rows hh*dh..hh*dh+dh of W.

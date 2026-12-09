@@ -1,7 +1,7 @@
-// ─── CPU GEGLU ops (CHUNK 2) ───────────────────────────────────────────────
+// ─── CPU GEGLU ops ─────────────────────────────────────────────────────────
 //
-// FP32 scalar host implementations. Ports the GEGLU kernels in
-// src/cuda/elementwise.cu — kernel math reproduced verbatim, FP32 path only.
+// FP32 scalar host implementations, the parity reference for the GPU GEGLU
+// kernels (same math, FP32 path only).
 //
 //   X is (B, 2D); split along the last dim into A = X[:, :D] (the value half)
 //   and B_half = X[:, D:] (the gate half).

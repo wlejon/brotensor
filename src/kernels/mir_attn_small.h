@@ -1,10 +1,10 @@
 #pragma once
 
-// Small / subgroup-reduction attention MIR builders replacing:
-//   attn_aux.comp      (AUX_ROW_GATE, AUX_HEAD_MEAN)
-//   attn_bwd.comp      (row softmax backward in place over dP)
-//   fa_combine.comp    (split-key flash-attention partial merge)
-//   attn_softmax.comp  (dense masked/biased/relpos attention row softmax)
+// Small / subgroup-reduction attention MIR builders:
+//   aux       (AUX_ROW_GATE, AUX_HEAD_MEAN)
+//   bwd       (row softmax backward in place over dP)
+//   combine   (split-key flash-attention partial merge)
+//   softmax   (dense masked/biased/relpos attention row softmax)
 
 #include "../jit/gpu_mir_emit_detail.h"
 

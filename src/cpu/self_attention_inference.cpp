@@ -1,14 +1,13 @@
-// CPU backend — self_attention_forward (CHUNK 6).
+// CPU backend — self_attention_forward.
 //
-// Ground truth: src/cuda/cross_attention.cu — self_attention_forward.
-// The CUDA op runs the FP16 flash path for FP16 inputs (delegating to
+// The GPU op runs the FP16 flash path for FP16 inputs (delegating to
 // flash_attention_qkvo_forward, self-attention, no biases, non-causal) and
 // the FP32 mha_forward train-core for FP32 inputs. Either way the underlying
 // math is identical to multi-head self-attention.
 //
 // The CPU backend is FP32-only (per AGENTS.md). This op delegates straight to
 // the existing CPU mha_forward (ops_impl.cpp) — the same FP32 train-core the
-// CUDA op uses on its FP32 path — discarding the per-head intermediates that
+// GPU op uses on its FP32 path — discarding the per-head intermediates that
 // the forward-only public surface does not expose.
 //
 // DTYPE: GPU runs FP16 internally, CPU runs FP32. The parity test quantises

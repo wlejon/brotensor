@@ -1,14 +1,14 @@
-// ─── CPU GroupNorm ops (CHUNK 3) ───────────────────────────────────────────
+// ─── CPU GroupNorm ops ─────────────────────────────────────────────────────
 //
-// FP32 scalar host implementations. Ports src/cuda/group_norm.cu — FP32 path
-// only. NCHW activations; one tile per (sample, group).
+// FP32 scalar host implementations. NCHW activations; one tile per
+// (sample, group).
 //
 // A tile spans channels_per_group * spatial elements, where
 //   channels_per_group = C / num_groups   and   spatial = H * W.
 //
 // Forward:
 //   mean    = (1/M) Σ x
-//   var     = (1/M) Σ x² - mean²            (GPU's biased estimator)
+//   var     = (1/M) Σ (x - mean)²           (biased, two passes)
 //   rstd    = 1 / sqrt(var + eps)
 //   y[c,s]  = (x - mean) * rstd * gamma[c] + beta[c]
 //

@@ -1,6 +1,6 @@
 #pragma once
 
-// Grouped-query decode attention MIR builder replacing decode_gqa.cu.
+// Grouped-query decode attention MIR builder.
 
 #include "../jit/gpu_mir_emit_detail.h"
 

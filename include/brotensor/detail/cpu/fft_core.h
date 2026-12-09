@@ -74,9 +74,7 @@ inline std::vector<Cd> make_twiddles(int N, int sign) {
 // The cache is `thread_local` rather than behind a mutex: this codebase's
 // convention (see AGENTS.md — "no mutexes") is single-owner/thread-local
 // state, and the CPU backend already uses exactly this
-// `thread_local static` reusable-scratch pattern elsewhere (mirrored from
-// src/cuda/resblock.cu and src/metal/resblock.mm, which cache per-thread
-// scratch tensors across calls). A thread_local table means each thread that
+// `thread_local static` reusable-scratch pattern elsewhere. A thread_local table means each thread that
 // calls into the CPU FFT backend gets its own private cache — no shared
 // mutable state, so nothing to race on, without needing any locking
 // machinery that single-threaded CPU-backend use doesn't need.

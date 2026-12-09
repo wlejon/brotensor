@@ -1,7 +1,6 @@
-// ─── CPU public reductions (CHUNK 1) ───────────────────────────────────────
+// ─── CPU public reductions ─────────────────────────────────────────────────
 //
-// FP32 scalar host implementations. Ports the GPU kernels in
-// src/cuda/public_reductions.cu — FP32 path only.
+// FP32 scalar host implementations.
 //
 //   sum_rows         — per-row sum; out is (M, 1).
 //   sum_cols         — per-column sum; out is (1, N).

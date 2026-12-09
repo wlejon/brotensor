@@ -1,8 +1,7 @@
 // ─── CPU packed-encoder ops ─────────────────────────────────────────────────
 //
 // FP32 reference implementations of the ops a packed (variable-length,
-// unpadded) encoder batch needs — the parity oracle for the CUDA kernels in
-// src/cuda/flash_attention_packed.cu and src/cuda/packed_encoder.cu:
+// unpadded) encoder batch needs — the parity oracle for the GPU kernels:
 //
 //   flash_attention_packed_qkv_forward — bidirectional (optionally windowed)
 //       self-attention off a fused (L, 3*H*hd) QKV, per-row sequence bounds.

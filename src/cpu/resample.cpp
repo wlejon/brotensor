@@ -1,7 +1,6 @@
-// ─── CPU resample ops (CHUNK 4) ────────────────────────────────────────────
+// ─── CPU resample ops ──────────────────────────────────────────────────────
 //
-// FP32 scalar host implementations. Ports src/cuda/resample.cu — FP32 path
-// only (CPU is FP32-only). 2x spatial nearest / bilinear upsample, 2x average
+// FP32 scalar host implementations (CPU is FP32-only). 2x spatial nearest / bilinear upsample, 2x average
 // downsample, plus their backward passes. All tensors NCHW row-major.
 //
 // Memory layout (matches the GPU exactly):

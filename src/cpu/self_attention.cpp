@@ -1,14 +1,14 @@
-// CPU backend — self-attention training ops (CHUNK 5).
+// CPU backend — self-attention training ops.
 //
-// Ground truth: src/cuda/cross_attention.cu — self_attention_forward_train
-// and self_attention_backward are thin wrappers over mha_forward /
+// On the GPU, self_attention_forward_train and self_attention_backward are
+// thin wrappers over mha_forward /
 // mha_backward (the self-attention degenerate case: Lq == Lk, Ctx == X,
 // D_ctx == D). The CPU backend follows the same delegation: these forward
 // straight to the existing CPU mha_forward / mha_backward in ops_impl.cpp.
 //
 // DTYPE: FP32 on both backends — straightforward FP32<->FP32 parity.
 //
-// CONVENTIONS (inherited from the CPU mha impl, which matches the CUDA mha
+// CONVENTIONS (inherited from the CPU mha impl, which matches the GPU mha
 // kernels):
 //   * Weight layout: Wq/Wk/Wv/Wo are all (D, D); per-head projection takes
 //     contiguous weight rows hh*dh..hh*dh+dh.

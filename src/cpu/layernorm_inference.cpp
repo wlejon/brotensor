@@ -1,14 +1,13 @@
-// ─── CPU inference-batched layernorm + causal-mask helper (CHUNK 1) ────────
+// ─── CPU inference-batched layernorm + causal-mask helper ──────────────────
 //
 // FP32 scalar host implementations.
 //
 //   layernorm_forward_inference_batched — per-row LayerNorm over an (R, D)
-//       tensor. Ports src/cuda/layernorm.cu's
-//       layernorm_forward_inference_batched_kernel: mean/variance per row,
-//       rstd = 1/sqrt(var + eps), y = gamma * xhat + beta. FP32 only.
+//       tensor: mean/variance per row, rstd = 1/sqrt(var + eps),
+//       y = gamma * xhat + beta. FP32 only.
 //
 //   build_causal_mask_row — fills an (L, 1) mask: mask[k] = (k <= q) ? 1 : 0.
-//       Ports src/cuda/elementwise.cu's causal_mask_row_kernel. Its only
+//       Its only
 //       Tensor operand is the output; the dispatcher resolves the device
 //       from `mask` itself (see src/ops.cpp::build_causal_mask_row).
 

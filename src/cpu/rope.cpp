@@ -1,6 +1,6 @@
-// ─── CPU RoPE ops (CHUNK 2) ────────────────────────────────────────────────
+// ─── CPU RoPE ops ──────────────────────────────────────────────────────────
 //
-// FP32 scalar host implementations. Ports src/cuda/rope.cu — FP32 path only.
+// FP32 scalar host implementations.
 //
 // Rotary position embedding: per head, rotate consecutive pairs
 // (x_{2i}, x_{2i+1}) by angle theta = pos * theta_base^{-2i/head_dim}, where
@@ -120,7 +120,7 @@ void rope_backward(const ::brotensor::Tensor& dY, int head_dim, int num_heads,
 
 // ─── RoPE with explicit cos/sin tables ─────────────────────────────────────
 //
-// Ports src/cuda/rope.cu — rope_apply / rope_apply_backward, FP32 path.
+// rope_apply / rope_apply_backward, FP32 path.
 // cos_tbl / sin_tbl are (L, head_dim/2): one rotation angle per (row, pair),
 // shared across all heads. The caller owns position semantics (this is what
 // supports 2D axial RoPE). Both directions overwrite their output.

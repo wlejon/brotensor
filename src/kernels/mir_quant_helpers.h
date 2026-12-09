@@ -1,9 +1,9 @@
 #pragma once
 
-// Quantization / scaling helper MIR builders replacing:
-//   gemm_rowscale.comp  (per-row power-of-two A exponents for CoopMat BF16/FP32)
-//   wq_rows.comp        (quantize_rows / dequantize_rows INT8 & FP8 E4M3)
-//   dequant.comp        (QF_INT8 / QF_FP8 / QF_Q8_0 / QF_Q4K / QF_Q6K -> FP16)
+// Quantization / scaling helper MIR builders:
+//   rowscale  (per-row power-of-two A exponents for CoopMat BF16/FP32)
+//   wq_rows   (quantize_rows / dequantize_rows INT8 & FP8 E4M3)
+//   dequant   (QF_INT8 / QF_FP8 / QF_Q8_0 / QF_Q4K / QF_Q6K -> FP16)
 
 #include "../jit/gpu_mir_emit_detail.h"
 

@@ -1,7 +1,4 @@
-// CPU backend — flash-attention family (CHUNK 6).
-//
-// Ground truth: src/cuda/flash_attention.cu and
-// src/cuda/flash_attention_backward.cu.
+// CPU backend — flash-attention family.
 //
 // Six ops:
 //   * flash_attention_forward                  — SDPA over pre-projected QKV.
@@ -13,7 +10,7 @@
 //                                                project through Wo.
 //
 // DTYPE DECISIONS
-//   Every CUDA op in this family runs FP16 internally (Q/K/V/weights all FP16,
+//   Every GPU op in this family runs FP16 internally (Q/K/V/weights all FP16,
 //   attention core in FP16). The CPU backend is FP32-only (per AGENTS.md), so
 //   all six CPU impls run the straightforward FP32 scalar math that produces
 //   the SAME mathematical result as the GPU's tiled flash kernels — flash
@@ -22,7 +19,7 @@
 //   through FP16 (so both backends start identical), feed FP16 to the GPU and
 //   FP32 to the CPU, and compare with a loose FP16-scale tolerance.
 //
-// CONVENTIONS (verified against flash_attention.cu / *_backward.cu)
+// CONVENTIONS (shared with the GPU ops)
 //   * Q/K/V are (Lq|Lk, D) with D = num_heads * head_dim, the head dimension
 //     contiguous within each row: element (l, h*head_dim + d).
 //   * Softmax scale: 1/sqrt(head_dim).
@@ -36,10 +33,10 @@
 //   * flash_attention_qkvo_forward: Ctx==null ⇒ self-attention (kv_src = X);
 //     non-null ⇒ cross-attention.
 //
-// ACCUMULATION (verified against the CUDA backward kernels)
-//   * flash_attention_backward:        dQ/dK/dV OVERWRITTEN (CUDA zeros then
-//                                      fills each per-head slot).
-//   * flash_attention_qkvo_backward:   dX OVERWRITTEN (CUDA zeros it, then the
+// ACCUMULATION (as the GPU backward ops)
+//   * flash_attention_backward:        dQ/dK/dV OVERWRITTEN (the GPU zeros
+//                                      then fills each per-head slot).
+//   * flash_attention_qkvo_backward:   dX OVERWRITTEN (the GPU zeros it, then the
 //                                      single fa_fp16_add of dX_from_Q makes
 //                                      it equal that path; self-attn adds the
 //                                      K/V paths on top). dCtx OVERWRITTEN

@@ -1,6 +1,6 @@
-// ─── CPU KV-cache append + flash-attention decode (CHUNK 4) ────────────────
+// ─── CPU KV-cache append + flash-attention decode ──────────────────────────
 //
-// FP32 scalar host implementations. Ports src/cuda/kv_cache.cu.
+// FP32 scalar host implementations.
 //
 // IMPORTANT — dtype: the GPU kv-cache ops run FP16 internally (their tensors
 // must be FP16). The CPU backend is FP32-only, so the CPU impls require FP32

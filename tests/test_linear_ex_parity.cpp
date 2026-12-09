@@ -152,7 +152,7 @@ BT_PARITY_TEST(swiglu_parity) {
     check(300, 1536, 1024, 0, kSwiglu | kFast, true, false, Dtype::FP16, 0x6b);
 }
 
-// M = 9..64 take the weight-streaming tensor-core kernel (gemm_skinny.cu):
+// M = 9..64 take the weight-streaming tensor-core kernel (CUDA's gemm_skinny):
 // every row-tile count, every epilogue, N past a 128-column block edge (and a
 // SwiGLU half past a 64-row one), K off the 128 chunk and the 32 step, split
 // and unsplit, both 16-bit types.

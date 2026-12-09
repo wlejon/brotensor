@@ -103,8 +103,8 @@ static void test_linear_fp16() {
     check_fp16(got2, Ref2, "linear-nobias");
 }
 
-// Reference for the fused epilogue activation (FP32 domain), matching
-// src/cuda/detail/activations.cuh.
+// Reference for the fused epilogue activation (FP32 domain), matching the
+// kernels' LACT_* codes (src/kernels/op_codes.h).
 static float ref_linear_act(int act, float v) {
     switch (act) {
         case 1: return v > 0.0f ? v : 0.0f;

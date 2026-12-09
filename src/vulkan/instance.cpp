@@ -134,8 +134,8 @@ bool probe_physical(const LoaderFns& f, VkPhysicalDevice pd, PhysInfo& info, std
     info.memory_model = f12.vulkanMemoryModel == VK_TRUE && f12.vulkanMemoryModelDeviceScope == VK_TRUE;
 
     // The GEMM kernels use 16x16x16 FP16 x FP16 -> FP32 subgroup fragments
-    // at a pinned subgroup size of 32 (shaders/gemm_cm.comp). Without that
-    // shape, the memory model GLSL's coopmat needs, or the subgroup size,
+    // at a pinned subgroup size of 32 (mir_gemm_cm). Without that shape, the
+    // memory model the cooperative-matrix SPIR-V needs, or the subgroup size,
     // the matrix ops run the SIMT kernels.
     if (info.cooperative_matrix && info.memory_model && info.subgroup_size_control &&
         info.min_subgroup <= 32 && info.max_subgroup >= 32 &&

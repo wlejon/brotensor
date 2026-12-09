@@ -1,8 +1,8 @@
 #pragma once
 
-// Shared SIMT tiled GEMM & implicit-GEMM 2D convolution MIR builders replacing:
-//   gemm_simt.comp  (tiled FP32-acc GEMM: 64x64/4x4 or 128x128/8x8, WG=256)
-//   conv_simt.comp  (implicit-GEMM 2D conv: 64x64/4x4 or 128x128/8x8, WG=256)
+// Shared SIMT tiled GEMM & implicit-GEMM 2D convolution MIR builders:
+//   GemmSimt  (tiled FP32-acc GEMM: 64x64/4x4 or 128x128/8x8, WG=256)
+//   ConvSimt  (implicit-GEMM 2D conv: 64x64/4x4 or 128x128/8x8, WG=256)
 
 #include "../jit/gpu_mir_emit_detail.h"
 

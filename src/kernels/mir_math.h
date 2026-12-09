@@ -1,7 +1,7 @@
 #pragma once
 
-// Shared FP32 math & workgroup reduction MIR helpers matching
-// common.glsl / math_acc.glsl accuracy across SPIR-V, PTX, and MSL targets.
+// Shared FP32 math & workgroup reduction MIR helpers, with the same accuracy
+// on the SPIR-V, PTX, and MSL targets.
 
 #include "../jit/gpu_mir_emit_detail.h"
 

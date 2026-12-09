@@ -104,7 +104,7 @@ void unpack_word(Ctx& c, Dtype dt, Value* w, std::vector<Value*>& out) {
 
 // One FP32 value as the 16 bits of `dt` (in the low half of an i32, zeros
 // above). BF16 rounds to nearest even and keeps NaNs quiet — bit-identical to
-// f32_to_bf16 in shaders/common.glsl and to brotensor::fp32_to_bf16_bits.
+// brotensor::fp32_to_bf16_bits.
 Value* pack_half(Ctx& c, Dtype dt, Value* x) {
     if (dt == Dtype::FP16) return c.kb.f32_to_f16(x);
     return c.kb.f32_to_bf16(x);

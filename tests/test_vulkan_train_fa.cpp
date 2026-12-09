@@ -1,15 +1,15 @@
-// Vulkan parity for the flash-attention backwards (ops_fa_bwd.cpp,
-// fa_bwd.comp) against the CPU backend: flash_attention_backward (masked,
+// Vulkan parity for the flash-attention backwards (ops_fa_bwd.cpp, the
+// shared src/gpu/flash_bwd_kernels.cpp) against the CPU backend: flash_attention_backward (masked,
 // causal, cross-length, head widths 16-256), flash_attention_varlen_backward
 // (empty and one-row sequences), flash_attention_packed_qkv_backward
 // (windowed and not) and flash_attention_qkvo_backward (self and cross, with
 // and without biases). 16-bit inputs are rounded to the dtype before both
 // backends see them; the CPU computes in FP32. `--only=train`.
 //
-// Every 16-bit case runs three times: on the automatic kernel (fa_bwd_cm.comp
-// on a cooperative-matrix device up to head width 128), on fa_bwd_cm.comp
-// without its clustered-layout fast path, and forced onto the FMA kernel
-// (fa_bwd.comp); each call checks which kernel ran
+// Every 16-bit case runs three times: on the automatic kernel (FaBwdCm on a
+// cooperative-matrix device up to head width 128), on FaBwdCm without its
+// clustered-layout fast path, and forced onto the FMA kernel (FaBwd); each
+// call checks which kernel ran
 // (dv::fa_backward_last_path). BROTENSOR_VK_NO_COOPMAT=1 makes all three FMA.
 
 #include "test_vulkan_common.h"

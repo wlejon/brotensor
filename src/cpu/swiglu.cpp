@@ -1,7 +1,7 @@
-// ─── CPU SwiGLU ops (CHUNK 2) ──────────────────────────────────────────────
+// ─── CPU SwiGLU ops ────────────────────────────────────────────────────────
 //
-// FP32 scalar host implementations. Ports src/cuda/swiglu.cu — kernel math
-// reproduced verbatim, FP32 path only.
+// FP32 scalar host implementations, the parity reference for the GPU SwiGLU
+// kernels (same math, FP32 path only).
 //
 //   X is (B, 2D); split along the last dim into A = X[:, :D] (the value half
 //   that is gated through silu) and B_half = X[:, D:] (the linear half).

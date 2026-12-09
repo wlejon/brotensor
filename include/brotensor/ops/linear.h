@@ -74,8 +74,8 @@ void linear_forward_batched_fp16(const Tensor& W, const Tensor* bias,
 
 // Activation applied in the GEMM epilogue (fused into the output write) by
 // linear_forward_batched_fp16_act. Plain-int values so the op surface stays
-// int-typed (mirrors the `int mode` convention); kept in sync with the kernel
-// selector in src/cuda/detail/activations.cuh.
+// int-typed (mirrors the `int mode` convention); kept in sync with the
+// kernels' LACT_* codes in src/kernels/op_codes.h.
 enum LinearActivation {
     kLinearActNone      = 0,
     kLinearActRelu      = 1,

@@ -1,7 +1,6 @@
-// ─── CPU NCHW <-> sequence transposes (CHUNK 4) ────────────────────────────
+// ─── CPU NCHW <-> sequence transposes ──────────────────────────────────────
 //
-// FP32 scalar host implementations. Ports src/cuda/transpose.cu — FP32 path
-// only (CPU is FP32-only). Pure gathers — no arithmetic, no rounding.
+// FP32 scalar host implementations (CPU is FP32-only). Pure gathers — no arithmetic, no rounding.
 //
 // Layout convention (matches the GPU verbatim):
 //   NCHW form     : X[((n*C + c) * H + h) * W + w], shape (N, C*H*W).

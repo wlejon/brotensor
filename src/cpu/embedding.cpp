@@ -1,7 +1,6 @@
-// ─── CPU embedding lookup ops (CHUNK 1) ────────────────────────────────────
+// ─── CPU embedding lookup ops ──────────────────────────────────────────────
 //
-// FP32 scalar host implementations. Ports the GPU kernels in
-// src/cuda/embedding.cu — FP32 path only.
+// FP32 scalar host implementations.
 //
 // `d_idx` is a host int32 pointer on the CPU backend (the dispatcher keeps
 // raw-pointer args on the host).

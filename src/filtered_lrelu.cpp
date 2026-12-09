@@ -31,9 +31,9 @@
 
 namespace brotensor {
 
-// Composite fallback, also reused by the CUDA backend for configs its fused
+// Composite fallback, also reused by the GPU backends for configs the fused
 // kernel does not cover. Declared here (not in the public header) and called
-// from src/cuda/filtered_lrelu.cu via a matching forward declaration.
+// from src/gpu/ops_filtered_lrelu.cpp via a matching forward declaration.
 void filtered_lrelu_forward_composite(const Tensor& X, const Tensor& fu,
                                       const Tensor& fd, const Tensor* b,
                                       int N, int C, int H, int W, int up, int down,

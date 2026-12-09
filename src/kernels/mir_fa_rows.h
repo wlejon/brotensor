@@ -1,7 +1,7 @@
 #pragma once
 
-// FlashAttention row-parallel split-K forward MIR builder replacing:
-//   fa_rows.comp (FP32 / FP16 / BF16, ROWS / VARLEN / PACKED / LEN, GQA, mask, softcap, maskpos)
+// FlashAttention row-parallel split-K forward MIR builder
+//   (FP32 / FP16 / BF16, ROWS / VARLEN / PACKED / LEN, GQA, mask, softcap, maskpos)
 
 #include "../jit/gpu_mir_emit_detail.h"
 

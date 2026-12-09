@@ -1,7 +1,7 @@
-// ─── CPU activation ops (CHUNK 2) ──────────────────────────────────────────
+// ─── CPU activation ops ────────────────────────────────────────────────────
 //
-// FP32 scalar host implementations. Ports the GPU activation kernels in
-// src/cuda/elementwise.cu — kernel math reproduced verbatim, FP32 path only.
+// FP32 scalar host implementations, the parity reference for the GPU
+// activation kernels (same math, FP32 path only).
 //
 //   silu        — x * sigmoid(x)
 //   gelu        — tanh-approximation GELU (PyTorch approximate="tanh")

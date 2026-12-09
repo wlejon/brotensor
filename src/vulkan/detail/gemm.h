@@ -1,17 +1,17 @@
 #pragma once
 
 // The one GEMM entry point every matrix op goes through (gemm.cpp). It picks
-//   * gemv.comp       NT layout, at most 8 rows of A, one batch: the decode
+//   * Gemv            NT layout, at most 8 rows of A, one batch: the decode
 //                     regime, bound by reading B once;
-//   * gemm_cm.comp    FP16 / BF16 operands, C in their dtype or FP32, on a
+//   * GemmCm          FP16 / BF16 operands, C in their dtype or FP32, on a
 //                     device with 16x16x16 cooperative-matrix fragments (BF16
 //                     converted to FP16 at load, A with a per-row power-of-two
-//                     scale computed by gemm_rowscale.comp first:
-//                     docs/vulkan-bf16.md); also an FP32 A against 16-bit B
+//                     scale computed by the rowscale kernel first:
+//                     docs/vulkan.md); also an FP32 A against 16-bit B
 //                     when the caller sets round_a;
-//   * gemm_simt.comp  everything else: FP32, FP32 activations against 16-bit
+//   * GemmSimt        everything else: FP32, FP32 activations against 16-bit
 //                     weights, and 16-bit operands without cooperative matrix.
-// C[z](M, N) = op(A[z]) op(B[z]) + epilogue, see shaders/gemm_common.glsl.
+// C[z](M, N) = op(A[z]) op(B[z]) + epilogue (EPI_*, kernels/op_codes.h).
 
 #include "device.h"
 
@@ -35,7 +35,7 @@ struct GemmArgs {
     long long sa = 0, sb = 0, sc = 0;   // batch strides in elements; 0 broadcasts
     int epi = 0;                 // EPI_* (op_codes.h); GLUs need the NT layout
     std::uint64_t residual = 0;  // device address of residual tensor (same shape/ld/batch stride as C) for EPI_RESIDUAL_ADD
-    // Quantised B (QF_* of shaders/quant_decode.glsl, 0 = none): the
+    // Quantised B (QF_* of op_codes.h, 0 = none): the
     // cooperative-matrix kernel only, NT layout, one batch, db ignored; ldb
     // is then B's row pitch in bytes and `scale` the INT8 / FP8 per-row scales.
     int qb = 0;

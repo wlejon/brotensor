@@ -1,7 +1,6 @@
-// ─── CPU concat ops (CHUNK 1) ──────────────────────────────────────────────
+// ─── CPU concat ops ────────────────────────────────────────────────────────
 //
-// FP32 scalar host implementations. Ports the GPU kernels in
-// src/cuda/concat.cu — same layout/contracts, FP32 path only.
+// FP32 scalar host implementations, with the GPU ops' layout and contracts.
 //
 //   concat_batched_rows          — concat parts along the column axis; all
 //                                  parts share row count B, out is

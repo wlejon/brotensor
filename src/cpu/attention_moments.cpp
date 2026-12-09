@@ -1,6 +1,4 @@
-// CPU backend — attention_token_moments (CHUNK 5).
-//
-// Ground truth: src/cuda/attention_moments.cu.
+// CPU backend — attention_token_moments.
 //
 // Per-text-token spatial moments of a cross-attention map. Attn is (Lq, Lk)
 // where Lq = h_lat * w_lat spatial query tokens and Lk text tokens. For each

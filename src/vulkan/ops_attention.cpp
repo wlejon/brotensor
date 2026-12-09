@@ -214,7 +214,7 @@ void run_cm(DeviceCtx& d, const AttnProblem& p, const AttnTuneCfg& cfg) {
     if (split) combine(d, p, part_addr, nsplit);
 }
 
-// ─── fa_rows.comp (+ fa_combine.comp) ──────────────────────────────────────
+// ─── FaRows (+ the split-key combine) ──────────────────────────────────────
 
 void run_rows(DeviceCtx& d, const AttnProblem& p, std::uint64_t nsplit_target = 80) {
     const int group = p.hq / p.hkv;

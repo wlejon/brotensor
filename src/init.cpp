@@ -27,7 +27,7 @@ extern "C" void brotensor_probe_and_register_vulkan();
 #endif
 
 #if defined(BROTENSOR_HAS_CUDA)
-// Defined in src/cuda/init.cu.
+// Defined in src/cuda/register.cpp.
 extern "C" void brotensor_probe_and_register_cuda();
 #endif
 

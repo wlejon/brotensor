@@ -1,7 +1,7 @@
 #pragma once
 
-// 16x16x16 cooperative-matrix FlashAttention forward MIR builder replacing:
-//   fa_cm.comp (FP16 / BF16, FA_MODE_{ROWS, VARLEN, PACKED, LEN}, optional mask,
+// 16x16x16 cooperative-matrix FlashAttention forward MIR builder
+//   (FP16 / BF16, FA_MODE_{ROWS, VARLEN, PACKED, LEN}, optional mask,
 //   VEC=0/1, DIRECT fragment store & shared-scratch store, SPLIT-K partials).
 
 #include "../jit/gpu_mir_emit_detail.h"

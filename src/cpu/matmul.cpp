@@ -1,7 +1,6 @@
-// ─── CPU matmul ops (CHUNK 2) ──────────────────────────────────────────────
+// ─── CPU matmul ops ────────────────────────────────────────────────────────
 //
-// FP32 scalar host implementations. Ports src/cuda/matmul.cu and
-// src/cuda/matmul_backward.cu — FP32 path only, row-major throughout.
+// FP32 scalar host implementations, row-major throughout.
 //
 //   forward:  C(M, N) = A(M, K) @ B(K, N)
 //   backward: dA(M, K) += dC(M, N) @ B^T(N, K)

@@ -1,7 +1,7 @@
 #pragma once
 
-// Quantized GEMV (1..8 activation rows) MIR builder replacing:
-//   gemv_q.comp (QF_INT8 / QF_FP8 / QF_Q8_0 / QF_Q4K / QF_Q6K)
+// Quantized GEMV (1..8 activation rows) MIR builder
+//   (QF_INT8 / QF_FP8 / QF_Q8_0 / QF_Q4K / QF_Q6K).
 
 #include "../jit/gpu_mir_emit_detail.h"
 
