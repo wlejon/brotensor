@@ -618,6 +618,7 @@ gpu::Caps mir_caps(Device dev) {
     c.subgroup = info.subgroup_size;
     c.min_subgroup = info.subgroup_size_control ? info.min_subgroup : info.subgroup_size;
     c.max_subgroup = info.subgroup_size_control ? info.max_subgroup : info.subgroup_size;
+    c.shared_bytes = info.props.limits.maxComputeSharedMemorySize;
     return c;
 }
 

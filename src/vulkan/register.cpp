@@ -26,8 +26,6 @@ namespace brotensor::detail::vulkan {
 
 const ::brotensor::detail::AllocVTable& vulkan_alloc_table();
 void fill_vulkan_vtable_diffusion(::brotensor::detail::OpsVTable& v);
-void fill_vulkan_vtable_audio(::brotensor::detail::OpsVTable& v);
-void fill_vulkan_vtable_spectral(::brotensor::detail::OpsVTable& v);
 bool conv_entry(const ::brotensor::gpu::Conv2d& p);
 void register_vulkan_graph_backend();
 
@@ -53,8 +51,6 @@ void probe_and_register() {
 
     ::brotensor::detail::OpsVTable ops{};   // every slot starts null
     dv::fill_vulkan_vtable_diffusion(ops);
-    dv::fill_vulkan_vtable_audio(ops);
-    dv::fill_vulkan_vtable_spectral(ops);
     ::brotensor::gpu::register_launcher(::brotensor::DeviceType::VULKAN, &dv::launch_mir, &dv::mir_caps);
     ::brotensor::gpu::register_gemm(::brotensor::DeviceType::VULKAN, &dv::gemm_entry);
     ::brotensor::gpu::register_flash(::brotensor::DeviceType::VULKAN, &dv::flash_entry, &dv::flash_bwd_entry);

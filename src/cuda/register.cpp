@@ -18,12 +18,6 @@ void register_cuda_graph_backend();
 void register_cuda_interop_backend();
 void register_cuda_side_stream_backend();
 void fill_cuda_vtable_norms          (::brotensor::detail::OpsVTable&);
-void fill_cuda_vtable_vocoder       (::brotensor::detail::OpsVTable&);
-void fill_cuda_vtable_fft            (::brotensor::detail::OpsVTable&);
-void fill_cuda_vtable_stft           (::brotensor::detail::OpsVTable&);
-void fill_cuda_vtable_conv1d         (::brotensor::detail::OpsVTable&);
-void fill_cuda_vtable_codec_quant    (::brotensor::detail::OpsVTable&);
-void fill_cuda_vtable_resample1d     (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_loss_legacy    (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_filtered_lrelu (::brotensor::detail::OpsVTable&);
 void flash_entry(const ::brotensor::gpu::AttnProblem& p);
@@ -71,12 +65,6 @@ extern "C" void brotensor_probe_and_register_cuda() {
 
     OpsVTable ops{};
     dc::fill_cuda_vtable_norms(ops);
-    dc::fill_cuda_vtable_vocoder(ops);
-    dc::fill_cuda_vtable_fft(ops);
-    dc::fill_cuda_vtable_stft(ops);
-    dc::fill_cuda_vtable_conv1d(ops);
-    dc::fill_cuda_vtable_codec_quant(ops);
-    dc::fill_cuda_vtable_resample1d(ops);
     dc::fill_cuda_vtable_loss_legacy(ops);
     dc::fill_cuda_vtable_filtered_lrelu(ops);
     ::brotensor::gpu::register_launcher(DeviceType::CUDA, &dc::launch_mir, &dc::mir_caps);

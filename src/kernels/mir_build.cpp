@@ -15,7 +15,6 @@
 #include "mir_copy.h"
 #include "mir_decode_gqa.h"
 #include "mir_delta.h"
-#include "mir_dft64.h"
 #include "mir_diffusion.h"
 #include "mir_elementwise.h"
 #include "mir_fa_aux.h"
@@ -304,8 +303,6 @@ Function* build_matmul_family(Module& mod, const MirKey& k) {
             return build_filtered_lrelu_mir(mod, k.op, k.dt0, bit(k, 1u), bit(k, 2u), k.aux);
         case MirKind::ConvAux:
             return build_conv_aux_mir(mod, k.op, k.dt0, k.flags);
-        case MirKind::Dft64:
-            return build_dft64_mir(mod, k.op, bit(k, 1u), bit(k, 2u));
         default:
             return build_gemm_family(mod, k);
     }

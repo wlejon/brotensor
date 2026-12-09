@@ -24,6 +24,8 @@ void fill_vtable(detail::OpsVTable& v) {
     fill_vtable_conv(v);
     fill_vtable_vision(v);
     fill_vtable_quant(v);
+    fill_vtable_audio(v);
+    fill_vtable_spectral(v);
 }
 
 }  // namespace brotensor::gpu

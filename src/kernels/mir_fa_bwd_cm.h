@@ -30,4 +30,8 @@ struct FaBwdCmSpec {
 //   flts[19..20]: scale (log2(e)/sqrt(hd)), oscale (1/sqrt(hd))
 brass::Function* build_fa_bwd_cm_mir(brass::Module& mod, const FaBwdCmSpec& spec);
 
+// The kernel's workgroup shared memory in bytes, for planners that must stay
+// under a device's limit.
+std::uint32_t fa_bwd_cm_shared_bytes(const FaBwdCmSpec& spec);
+
 }  // namespace brotensor::kernels

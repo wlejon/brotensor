@@ -42,6 +42,12 @@ void fill_vtable_diffusion(detail::OpsVTable& v);
 void fill_vtable_conv(detail::OpsVTable& v);
 void fill_vtable_vision(detail::OpsVTable& v);
 void fill_vtable_quant(detail::OpsVTable& v);
+void fill_vtable_audio(detail::OpsVTable& v);
+void fill_vtable_spectral(detail::OpsVTable& v);
+
+// pad1d of rows single-channel rows of length L (the STFT's centring); no
+// argument checks beyond the kernel's.
+void audio_pad1d(const Tensor& X, int rows, int L, int pad_left, int pad_right, int mode, Tensor& Y);
 
 // Shared ops the backends' own op files call directly.
 void add_inplace(Tensor& y, const Tensor& x);

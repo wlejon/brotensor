@@ -338,6 +338,8 @@ elseif(TARGET brass)
         src/gpu/ops_conv.cpp
         src/gpu/ops_vision.cpp
         src/gpu/ops_quant.cpp
+        src/gpu/ops_audio.cpp
+        src/gpu/ops_spectral.cpp
         src/gpu/ops_norm.cpp
         src/kernels/mir_build.cpp
         src/kernels/mir_math.cpp
@@ -386,7 +388,6 @@ elseif(TARGET brass)
         src/kernels/mir_fa_rows.cpp
         src/kernels/mir_fa_varlen_f32.cpp
         src/kernels/mir_fa_bwd.cpp
-        src/kernels/mir_dft64.cpp
         src/kernels/mir_coop_common.cpp
         src/kernels/mir_gemm_cm.cpp
         src/kernels/mir_conv_cm.cpp
@@ -418,12 +419,10 @@ if(BROTENSOR_WITH_CUDA)
         src/cuda/gemm_entry.cpp
         src/cuda/fp16_matmul.cpp
         src/cuda/cu_mir_cache.cpp
-        src/cuda/ops_audio.cpp
         src/cuda/ops_norm.cpp
         src/cuda/ops_gemm_mir.cpp
         src/cuda/ops_gemm_mma_mir.cpp
         src/cuda/ops_fa_mir.cpp
-        src/cuda/ops_spectral.cpp
         src/cuda/ops_xent.cpp
         src/cuda/conv2d.cpp
         src/cuda/conv2d_wmma.cpp
@@ -483,8 +482,6 @@ if(BROTENSOR_WITH_METAL)
         src/metal/flash_attention.mm
         src/metal/flash_attention_backward.mm
         src/metal/resblock.mm
-        src/metal/audio.mm
-        src/metal/spectral.mm
         src/metal/filtered_lrelu.mm
         src/metal/kernel_interop_mtl.mm
         src/metal/register.mm

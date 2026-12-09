@@ -70,7 +70,6 @@ enum class MirKind : std::uint8_t {
     FaBwd,
     FilteredLrelu,
     ConvAux,
-    Dft64,
     // Cooperative-matrix kernels (VK_KHR_cooperative_matrix, Metal simdgroup matrices).
     GemmCm,
     ConvCm,

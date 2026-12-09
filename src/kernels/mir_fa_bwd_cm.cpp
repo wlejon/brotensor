@@ -151,7 +151,32 @@ Value* load8_bwd(Ctx& c, Dtype dt, std::uint32_t hd, bool vec, Value* base, Valu
         [&]() -> std::vector<Value*> { return {emit_v4_zero(c)}; })[0];
 }
 
+// The shared arrays' element counts (SM and SH in 16-byte vectors, SF in
+// floats), for the builder and fa_bwd_cm_shared_bytes.
+struct SharedSizes {
+    std::uint32_t nsm, nsf, nsh_v4;
+};
+
+SharedSizes shared_sizes(const FaBwdCmSpec& s) {
+    const std::uint32_t SD = ((s.hd + 15u) / 16u) * 2u + 1u;
+    const std::uint32_t BO = s.nsg * 16u;
+    const std::uint32_t HS_V4 = (s.bn + 8u) / 8u;
+    const std::uint32_t FS = s.bn + 4u;
+    SharedSizes z;
+    z.nsm = 2u * (s.areg ? std::max(BO, s.bn) : (BO + s.bn)) * SD;
+    z.nsf = (s.pass == 0u) ? std::max(256u * s.nsg, 2u * BO * FS) : (256u * s.nsg);
+    z.nsh_v4 = (s.pass == 0u) ? 1u : ((s.pass == 1u ? 2u : 1u) * BO * HS_V4);
+    return z;
+}
+
 }  // namespace
+
+std::uint32_t fa_bwd_cm_shared_bytes(const FaBwdCmSpec& s) {
+    const SharedSizes z = shared_sizes(s);
+    const std::uint32_t BO = s.nsg * 16u, WG = s.nsg * 32u;
+    return 16u * z.nsm + 4u * z.nsf + (s.pass != 0u ? 16u * z.nsh_v4 : 0u) + 20u * (BO + s.bn) +
+           (s.pass != 1u ? 8u * WG : 0u) + (s.pass == 1u ? 4u * s.nsg : 0u) + (!s.agnostic ? 4u : 0u);
+}
 
 brass::Function* build_fa_bwd_cm_mir(brass::Module& mod, const FaBwdCmSpec& s) {
     if ((s.nsg != 2u && s.nsg != 4u) || (s.bn != 16u && s.bn != 32u) || s.pass > 2u) {
@@ -170,9 +195,8 @@ brass::Function* build_fa_bwd_cm_mir(brass::Module& mod, const FaBwdCmSpec& s) {
     const std::uint32_t HS_V4 = HS / 8u;
     const std::uint32_t FS = s.bn + 4u;
     const std::uint32_t KVO = s.areg ? 0u : (2u * BO * SD);
-    const std::uint32_t NSM = 2u * (s.areg ? std::max(BO, s.bn) : (BO + s.bn)) * SD;
-    const std::uint32_t NSF = (s.pass == 0u) ? std::max(256u * s.nsg, 2u * BO * FS) : (256u * s.nsg);
-    const std::uint32_t NSH_V4 = (s.pass == 0u) ? 1u : ((s.pass == 1u ? 2u : 1u) * BO * HS_V4);
+    const SharedSizes sz = shared_sizes(s);
+    const std::uint32_t NSM = sz.nsm, NSF = sz.nsf, NSH_V4 = sz.nsh_v4;
 
     const std::string name = std::string("mir_fa_bwd_cm_") + (s.dt == Dtype::FP16 ? "f16" : "bf16") +
                              "_p" + std::to_string(s.pass) + "_hd" + std::to_string(HD) +

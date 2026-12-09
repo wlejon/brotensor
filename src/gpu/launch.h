@@ -74,6 +74,8 @@ struct Caps {
     // Workgroups guaranteed to be resident at once (one per CUDA SM), for
     // persistent kernels that barrier across the grid; 0 = no such guarantee.
     std::uint32_t resident_groups = 0;
+    // Static shared (threadgroup) memory a workgroup may use, in bytes.
+    std::uint32_t shared_bytes = 32768;
 };
 
 using CapsFn = Caps (*)(Device dev);

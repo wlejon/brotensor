@@ -9,6 +9,7 @@
 #include "detail/attention.h"
 #include "detail/kernels.h"
 #include "vk_mir_cache.h"
+#include "../kernels/mir_fa_bwd_cm.h"
 
 #include <algorithm>
 #include <atomic>
@@ -97,10 +98,32 @@ CmCfg pick_cm(const BwdProblem& p) {
     return CmCfg{{4, 4, 4}, {32, 16, 16}, {1, 0, 0}};
 }
 
+// The measured tiles, each pass narrowed (16-key blocks, then two subgroups)
+// until its kernel fits the device's shared memory.
+CmCfg fit_cm(const BwdProblem& p, std::uint32_t max_shared) {
+    CmCfg c = pick_cm(p);
+    constexpr std::uint32_t kPass[3] = {0u, 2u, 1u};
+    for (int i = 0; i < 3; ++i) {
+        auto bytes = [&] {
+            kernels::FaBwdCmSpec s;
+            s.dt = p.dt;
+            s.hd = static_cast<std::uint32_t>(p.hd);
+            s.nsg = c.nsg[i];
+            s.bn = c.bn[i];
+            s.pass = kPass[i];
+            s.areg = c.areg[i] != 0;
+            return kernels::fa_bwd_cm_shared_bytes(s);
+        };
+        if (bytes() > max_shared) c.bn[i] = 16;
+        if (bytes() > max_shared) c.nsg[i] = 2;
+    }
+    return c;
+}
+
 // The statistics (pass 0), then dQ (pass 2, query-major) and dK / dV (pass
 // 1, key-major), both reading them.
 void run_cm(DeviceCtx& d, const BwdProblem& p, const Tensor& stats) {
-    const CmCfg c = pick_cm(p);
+    const CmCfg c = fit_cm(p, d.info().props.limits.maxComputeSharedMemorySize);
     const bool vec = p.hd % 8 == 0 && p.q % 16 == 0 && p.k % 16 == 0 && p.v % 16 == 0 && p.g % 16 == 0 &&
                      p.ldq % 8 == 0 && p.ldk % 8 == 0 && p.ldg % 8 == 0;
     const std::uint64_t stats_addr = addr(stats.data);

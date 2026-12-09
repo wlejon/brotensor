@@ -207,7 +207,7 @@
 #define AU_SINE_CYC         12   // sine_source_forward: per-frame cycle prefix
 #define AU_SINE_SRC         13   // sine_source_forward: the samples
 
-// Spectral (mir_spectral, mir_dft64) and SP_BASIS's modes
+// Spectral (mir_spectral) and SP_BASIS's modes
 #define SP_BASIS            0
 #define SP_OLA              1
 #define SP_STFT_ADJ         2

@@ -188,6 +188,7 @@ gpu::Caps mir_caps(Device dev) {
     }
     gpu::Caps c;
     c.resident_groups = n;
+    c.shared_bytes = 49152;  // without the opt-in dynamic carve-out
     return c;
 }
 
