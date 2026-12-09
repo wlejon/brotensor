@@ -368,6 +368,7 @@ elseif(TARGET brass)
         src/kernels/mir_select.cpp
         src/kernels/mir_misc.cpp
         src/kernels/mir_moe.cpp
+        src/kernels/mir_qsa.cpp
         src/kernels/mir_vision.cpp
         src/kernels/mir_audio.cpp
         src/kernels/mir_spectral.cpp

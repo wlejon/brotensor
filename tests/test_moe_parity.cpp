@@ -131,7 +131,59 @@ void run_roundtrip(Dtype dt, float max_rel, uint64_t seed) {
     BT_CHECK(rel < max_rel);
 }
 
+Tensor ints(int r, int c) { return Tensor::zeros_on(brotensor::Device::CPU, r, c, Dtype::INT32); }
+
+void check_same_ints(const Tensor& c, const Tensor& g, const char* what) {
+    Tensor h = download_to_host(g);
+    BT_CHECK(h.rows == c.rows && h.cols == c.cols);
+    const int32_t* a = static_cast<const int32_t*>(c.data);
+    const int32_t* b = static_cast<const int32_t*>(h.data);
+    int bad = 0;
+    for (int i = 0; i < c.size(); ++i) bad += a[i] != b[i];
+    if (bad) std::printf("    [%s] %d of %d indices differ\n", what, bad, c.size());
+    BT_CHECK(bad == 0);
+}
+
+// `levels` > 0 rounds the scores to that many values, so ties are common.
+void run_qsa_select(int R, int G, int ratio, int k, int pos0, int levels, uint64_t seed) {
+    SplitMix64 rng(seed);
+    Tensor S = rnd(R, G, rng, 4.0f);
+    float* s = S.host_f32_mut();
+    for (int i = 0; i < S.size(); ++i) {
+        s[i] = std::fabs(s[i]);
+        if (levels > 0) s[i] = std::floor(s[i] * levels / 4.0f);
+    }
+    Tensor P = ints(1, 1);
+    *static_cast<int32_t*>(P.data) = pos0;
+    Tensor ci, gi;
+    brotensor::qsa_select(S, P, ratio, k, ci);
+    brotensor::qsa_select(S.to(gpu_device()), P.to(gpu_device()), ratio, k, gi);
+    check_same_ints(ci, gi, "qsa_select");
+}
+
+void run_attn_indexed(int R, int nq, int nkv, int hd, int rows, int n, uint64_t seed) {
+    SplitMix64 rng(seed);
+    Tensor Q = q16(rnd(R, nq * hd, rng)), K = q16(rnd(rows, nkv * hd, rng)), V = q16(rnd(rows, nkv * hd, rng));
+    Tensor I = ints(R, n);
+    auto* ip = static_cast<int32_t*>(I.data);
+    for (int i = 0; i < I.size(); ++i) {
+        const int v = static_cast<int>(rng.next_u64() % static_cast<uint64_t>(rows + rows / 4));
+        ip[i] = (i % n == 0 || v < rows) ? v % rows : -1;
+    }
+    Tensor co, go;
+    brotensor::attention_indexed(Q, K, V, I, nq, nkv, co);
+    brotensor::attention_indexed(to_fp16_gpu(Q), to_fp16_gpu(K), to_fp16_gpu(V), I.to(gpu_device()), nq, nkv, go);
+    compare_tensors(co, host_f32(go), "attention_indexed", 2e-3f, 1e-2f);
+}
+
 }  // namespace
+
+BT_PARITY_TEST(qsa_select_all_groups) { run_qsa_select(6, 64, 4, 16, 40, 0, 0x9110ull); }
+BT_PARITY_TEST(qsa_select_top_k) { run_qsa_select(5, 300, 4, 16, 1000, 0, 0x9111ull); }
+BT_PARITY_TEST(qsa_select_ties) { run_qsa_select(4, 300, 4, 16, 1000, 3, 0x9112ull); }
+BT_PARITY_TEST(qsa_select_budget_2048) { run_qsa_select(3, 3000, 4, 512, 11990, 0, 0x9113ull); }
+BT_PARITY_TEST(attention_indexed_gqa) { run_attn_indexed(3, 8, 2, 64, 200, 70, 0x9114ull); }
+BT_PARITY_TEST(attention_indexed_wide) { run_attn_indexed(2, 4, 1, 256, 3000, 2051, 0x9115ull); }
 
 BT_PARITY_TEST(hyper_norm_f32) { run_hyper_norm(3, 4, 64, false, 0x9100ull); }
 BT_PARITY_TEST(hyper_norm_f16_out) { run_hyper_norm(5, 4, 300, true, 0x9101ull); }

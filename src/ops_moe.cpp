@@ -102,4 +102,30 @@ void moe_combine(const Tensor& Y, const Tensor& Wt, Tensor& Out, bool accumulate
     v.moe_combine(Y, Wt, Out, accumulate);
 }
 
+void qsa_select(const Tensor& Scores, const Tensor& Pos, int ratio, int k, Tensor& Idx) {
+    constexpr const char* op = "qsa_select";
+    need(Scores.dtype == Dtype::FP32, op, "Scores must be FP32");
+    need(Pos.dtype == Dtype::INT32 && Pos.size() >= 1, op, "Pos must hold an INT32 position");
+    need(ratio >= 1 && k >= 1, op, "ratio and k must be positive");
+    const auto& v = detail::dispatch(Scores, Pos, Idx);
+    if (!v.qsa_select) detail::throw_not_implemented(op, Scores.device);
+    detail::adopt_output(Idx, Scores.device);
+    v.qsa_select(Scores, Pos, ratio, k, Idx);
+}
+
+void attention_indexed(const Tensor& Q, const Tensor& K, const Tensor& V, const Tensor& Idx, int nq, int nkv,
+                       Tensor& O) {
+    constexpr const char* op = "attention_indexed";
+    need(nq > 0 && nkv > 0 && nq % nkv == 0 && Q.cols % nq == 0, op, "nq must be a multiple of nkv dividing Q.cols");
+    const int hd = Q.cols / nq;
+    need(K.cols == nkv * hd && V.cols == K.cols && V.rows == K.rows, op, "K and V must be (rows, nkv * hd)");
+    need(K.dtype == Q.dtype && V.dtype == Q.dtype && is_float(Q.dtype), op, "Q, K, V must share a float dtype");
+    need(Idx.dtype == Dtype::INT32 && Idx.rows == Q.rows, op, "Idx must be (Q.rows, n) INT32");
+    need(Idx.cols >= 1 && Idx.cols <= 4096, op, "Idx must list 1 to 4096 rows per query");
+    const auto& v = detail::dispatch(Q, K, V, Idx, O);
+    if (!v.attention_indexed) detail::throw_not_implemented(op, Q.device);
+    detail::adopt_output(O, Q.device);
+    v.attention_indexed(Q, K, V, Idx, nq, nkv, O);
+}
+
 }  // namespace brotensor

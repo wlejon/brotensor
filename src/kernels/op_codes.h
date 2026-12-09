@@ -198,6 +198,8 @@
 #define MOE_PLE_GATE        3    // signed-sqrt dot gate per (row, stream)
 #define MOE_ROUTE           4    // top-k router, one workgroup per row
 #define MOE_COMBINE         5    // out (+)= sum over slots of wt * y
+#define MOE_QSA_SELECT      6    // per-query top-k of complete token groups (mir_qsa)
+#define MOE_ATTN_INDEXED    7    // attention over a query's listed cache rows (mir_qsa)
 
 // Audio (mir_audio)
 #define AU_SNAKE            0

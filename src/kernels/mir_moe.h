@@ -8,8 +8,14 @@
 namespace brotensor::kernels {
 
 inline constexpr std::uint32_t kMoeBlock = 256;
+// attention_indexed stages a query's listed rows in shared memory: at most this many.
+inline constexpr std::uint32_t kQsaMaxKeys = 4096;
 
 // dt0 / dt1 / dt2: the storage dtypes each op documents in mir_moe.cpp.
 brass::Function* build_moe_mir(brass::Module& mod, std::uint32_t op, Dtype dt0, Dtype dt1, Dtype dt2);
+
+// The sparse-attention bodies (mir_qsa.cpp), built into build_moe_mir's function.
+void build_qsa_select(Ctx& c, const std::vector<Value*>& p);
+void build_attn_indexed(Ctx& c, const std::vector<Value*>& p, Dtype dt);
 
 }  // namespace brotensor::kernels

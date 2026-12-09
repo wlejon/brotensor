@@ -101,9 +101,34 @@ void moe_combine(const Tensor& Y, const Tensor& Wt, Tensor& Out, bool accumulate
                 {Wt.rows, Wt.cols, Y.cols, accumulate ? 1 : 0});
 }
 
+void qsa_select(const Tensor& Scores, const Tensor& Pos, int ratio, int k, Tensor& Idx) {
+    constexpr const char* op = "qsa_select";
+    const int ncol = k * ratio + ratio - 1;
+    Idx.device = Scores.device;
+    ensure(Idx, Scores.rows, ncol, Dtype::INT32);
+    if (Scores.rows == 0) return;
+    launch_args(launch_1d(op, Scores.device, key(MOE_QSA_SELECT, Dtype::FP32), rows_grid(Scores.rows)),
+                {Scores.data, Pos.data, Idx.data}, {Scores.rows, Scores.cols, ratio, k, ncol});
+}
+
+void attention_indexed(const Tensor& Q, const Tensor& K, const Tensor& V, const Tensor& Idx, int nq, int nkv,
+                       Tensor& O) {
+    constexpr const char* op = "attention_indexed";
+    const int hd = Q.cols / nq;
+    O.device = Q.device;
+    ensure(O, Q.rows, Q.cols, Q.dtype);
+    const long long rh = static_cast<long long>(Q.rows) * nq;
+    if (rh == 0) return;
+    launch_args(launch_1d(op, Q.device, key(MOE_ATTN_INDEXED, Q.dtype), rows_grid(rh)),
+                {Q.data, K.data, V.data, Idx.data, O.data}, {i32(Q.rows, op), Idx.cols, nq, nkv, hd, Q.cols, K.cols},
+                {1.0f / std::sqrt(static_cast<float>(hd))});
+}
+
 }  // namespace
 
 void fill_vtable_moe(detail::OpsVTable& v) {
+    fill(v.qsa_select, &qsa_select);
+    fill(v.attention_indexed, &attention_indexed);
     fill(v.hyper_norm, &hyper_norm);
     fill(v.hyper_mix, &hyper_mix);
     fill(v.hyper_inject, &hyper_inject);

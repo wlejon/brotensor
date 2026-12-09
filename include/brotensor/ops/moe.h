@@ -61,4 +61,25 @@ void moe_linear(const Tensor& W, int experts, const Tensor& Idx, const Tensor& X
 //   not `accumulate`.
 void moe_combine(const Tensor& Y, const Tensor& Wt, Tensor& Out, bool accumulate = false);
 
+// ─── Query-selected sparse attention ───────────────────────────────────────
+// A query attends to the token groups an indexer scores highest, plus the
+// tokens of its own unfinished group.
+
+// Row r is the query at position pos = Pos[0] + r. Of the groups of `ratio`
+// tokens complete by then (cg = (pos + 1) / ratio, at most Scores.cols), all
+// when cg <= k, else the k scoring highest (ties to the smaller index), in
+// ascending order, each as its `ratio` positions; then the positions
+// cg * ratio .. pos of the unfinished group. Unused slots hold -1.
+//   Scores: (R, G) FP32.  Pos: INT32, element 0 read on the device (graph-capturable).
+//   Idx: (R, k * ratio + ratio - 1) INT32, resized.
+void qsa_select(const Tensor& Scores, const Tensor& Pos, int ratio, int k, Tensor& Idx);
+
+// Attention of each query over the cache rows its Idx row lists (-1 skipped),
+// query head h reading key / value head h / (nq / nkv), scale 1 / sqrt(hd):
+//   Q: (R, nq * hd).  K, V: (rows, nkv * hd) of Q's dtype — FP16 / BF16 on a
+//   GPU, FP32 on the CPU.  Idx: (R, n) INT32, n <= 4096, at least one row
+//   listed per query.  O: (R, nq * hd) of Q's dtype, resized.
+void attention_indexed(const Tensor& Q, const Tensor& K, const Tensor& V, const Tensor& Idx, int nq, int nkv,
+                       Tensor& O);
+
 }  // namespace brotensor

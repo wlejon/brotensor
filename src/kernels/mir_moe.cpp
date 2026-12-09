@@ -215,6 +215,14 @@ brass::Function* build_moe_mir(brass::Module& mod, std::uint32_t op, Dtype dt0, 
         case MOE_COMBINE:
             params = {Type::ptr(), Type::ptr(), Type::ptr(), Type::i32(), Type::i32(), Type::i32(), Type::i32()};
             break;
+        case MOE_QSA_SELECT:
+            params = {Type::ptr(), Type::ptr(), Type::ptr(), Type::i32(), Type::i32(), Type::i32(), Type::i32(),
+                      Type::i32()};
+            break;
+        case MOE_ATTN_INDEXED:
+            params = {Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(), Type::i32(), Type::i32(),
+                      Type::i32(), Type::i32(), Type::i32(), Type::i32(), Type::i32(), Type::f32()};
+            break;
         default:
             return nullptr;
     }
@@ -231,6 +239,8 @@ brass::Function* build_moe_mir(brass::Module& mod, std::uint32_t op, Dtype dt0, 
         case MOE_PLE_GATE: build_ple_gate(c, p, dt0, dt1); break;
         case MOE_ROUTE: build_route(c, p); break;
         case MOE_COMBINE: build_combine(c, p, dt0); break;
+        case MOE_QSA_SELECT: build_qsa_select(c, p); break;
+        case MOE_ATTN_INDEXED: build_attn_indexed(c, p, dt0); break;
         default: break;
     }
     c.b.build_ret_void();

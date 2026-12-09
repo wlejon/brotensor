@@ -697,6 +697,11 @@
                                                        const ::brotensor::Tensor& X, bool swiglu, ::brotensor::Tensor& Y))                     \
     X(moe_combine,                             void,  (const ::brotensor::Tensor& Y, const ::brotensor::Tensor& Wt,                            \
                                                        ::brotensor::Tensor& Out, bool accumulate))                                             \
+    X(qsa_select,                              void,  (const ::brotensor::Tensor& Scores, const ::brotensor::Tensor& Pos, int ratio, int k,    \
+                                                       ::brotensor::Tensor& Idx))                                                              \
+    X(attention_indexed,                       void,  (const ::brotensor::Tensor& Q, const ::brotensor::Tensor& K,                             \
+                                                       const ::brotensor::Tensor& V, const ::brotensor::Tensor& Idx, int nq, int nkv,          \
+                                                       ::brotensor::Tensor& O))                                                                \
     /* ─── BatchNorm (vision backbones: ResNet, DETR-R50, classic Mask2Former) ─── */                                                          \
     X(batch_norm_forward,                      void,  (const ::brotensor::Tensor& X, const ::brotensor::Tensor& gamma,                          \
                                                        const ::brotensor::Tensor& beta,                                                         \

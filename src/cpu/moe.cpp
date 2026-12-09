@@ -201,9 +201,79 @@ void moe_combine(const ::brotensor::Tensor& Y, const ::brotensor::Tensor& Wt, ::
         }
 }
 
+void qsa_select(const ::brotensor::Tensor& Scores, const ::brotensor::Tensor& Pos, int ratio, int k,
+                ::brotensor::Tensor& Idx) {
+    const int R = Scores.rows, G = Scores.cols, ncol = k * ratio + ratio - 1;
+    if (Idx.rows != R || Idx.cols != ncol || Idx.dtype != Dtype::INT32) Idx.resize(R, ncol, Dtype::INT32);
+    const float* s = Scores.host_f32();
+    const int32_t pos0 = *static_cast<const int32_t*>(Pos.data);
+    auto* idx = static_cast<int32_t*>(Idx.data);
+    std::vector<int> order;
+    for (int r = 0; r < R; ++r) {
+        const int pos = pos0 + r, cg = (pos + 1) / ratio, cgv = std::min(cg, G);
+        int32_t* o = idx + static_cast<long long>(r) * ncol;
+        std::fill(o, o + ncol, -1);
+        order.resize(static_cast<std::size_t>(cgv));
+        for (int g = 0; g < cgv; ++g) order[static_cast<std::size_t>(g)] = g;
+        if (cgv > k) {
+            const float* sr = s + static_cast<long long>(r) * G;
+            std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return sr[a] > sr[b]; });
+            order.resize(static_cast<std::size_t>(k));
+            std::sort(order.begin(), order.end());
+        }
+        for (std::size_t i = 0; i < order.size(); ++i)
+            for (int t = 0; t < ratio; ++t) o[i * ratio + t] = order[i] * ratio + t;
+        for (int t = 0; t < ratio - 1; ++t)
+            if (cg * ratio + t <= pos) o[k * ratio + t] = cg * ratio + t;
+    }
+}
+
+void attention_indexed(const ::brotensor::Tensor& Q, const ::brotensor::Tensor& K, const ::brotensor::Tensor& V,
+                       const ::brotensor::Tensor& Idx, int nq, int nkv, ::brotensor::Tensor& O) {
+    fp32(Q, "attention_indexed");
+    const int R = Q.rows, hd = Q.cols / nq, n = Idx.cols, ldk = K.cols, grp = nq / nkv;
+    out(O, R, Q.cols);
+    const float *q = Q.host_f32(), *k = K.host_f32(), *v = V.host_f32();
+    const auto* idx = static_cast<const int32_t*>(Idx.data);
+    float* o = O.host_f32_mut();
+    const float scale = 1.0f / std::sqrt(static_cast<float>(hd));
+    std::vector<double> p(static_cast<std::size_t>(n));
+    for (int r = 0; r < R; ++r)
+        for (int h = 0; h < nq; ++h) {
+            const float* qr = q + static_cast<long long>(r) * Q.cols + h * hd;
+            const int kof = (h / grp) * hd;
+            double m = -1e300;
+            for (int j = 0; j < n; ++j) {
+                const int id = idx[static_cast<long long>(r) * n + j];
+                if (id < 0) continue;
+                double d = 0.0;
+                for (int e = 0; e < hd; ++e) d += static_cast<double>(qr[e]) * k[static_cast<long long>(id) * ldk + kof + e];
+                p[static_cast<std::size_t>(j)] = d * scale;
+                m = std::max(m, d * scale);
+            }
+            double l = 0.0;
+            for (int j = 0; j < n; ++j) {
+                const int id = idx[static_cast<long long>(r) * n + j];
+                p[static_cast<std::size_t>(j)] = id < 0 ? 0.0 : std::exp(p[static_cast<std::size_t>(j)] - m);
+                l += p[static_cast<std::size_t>(j)];
+            }
+            float* orow = o + static_cast<long long>(r) * Q.cols + h * hd;
+            for (int e = 0; e < hd; ++e) {
+                double acc = 0.0;
+                for (int j = 0; j < n; ++j) {
+                    const int id = idx[static_cast<long long>(r) * n + j];
+                    if (id >= 0) acc += p[static_cast<std::size_t>(j)] * v[static_cast<long long>(id) * ldk + kof + e];
+                }
+                orow[e] = static_cast<float>(acc / l);
+            }
+        }
+}
+
 }  // namespace
 
 void register_cpu_moe_ops(::brotensor::detail::OpsVTable& ops) {
+    ops.qsa_select = &qsa_select;
+    ops.attention_indexed = &attention_indexed;
     ops.hyper_norm = &hyper_norm;
     ops.hyper_mix = &hyper_mix;
     ops.hyper_inject = &hyper_inject;
