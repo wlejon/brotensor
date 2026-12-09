@@ -39,6 +39,8 @@ void fill_vtable_attention_bwd(detail::OpsVTable& v);
 void fill_vtable_attention_flash(detail::OpsVTable& v);
 void fill_vtable_attention_flash_bwd(detail::OpsVTable& v);
 void fill_vtable_diffusion(detail::OpsVTable& v);
+void fill_vtable_conv(detail::OpsVTable& v);
+void fill_vtable_vision(detail::OpsVTable& v);
 
 // Shared ops the backends' own op files call directly.
 void add_inplace(Tensor& y, const Tensor& x);
@@ -84,5 +86,24 @@ void pad2d_forward(const Tensor& X, int N, int C, int H, int W, int pad_top, int
                    int pad_right, int mode, Tensor& Y);
 void group_norm_backward(const Tensor& X, const Tensor& gamma, const Tensor& dY, int N, int C, int H, int W,
                          int num_groups, float eps, Tensor& dX, Tensor& dGamma, Tensor& dBeta);
+
+// The convolutions the resblocks, audio ops and INT8 fallbacks compose
+// (ops_conv.cpp, ops_vision.cpp).
+void conv2d_forward(const Tensor& X, const Tensor& Wt, const Tensor* bias, int N, int C_in, int H, int W, int C_out,
+                    int kH, int kW, int stride_h, int stride_w, int pad_h, int pad_w, int dil_h, int dil_w, int groups,
+                    Tensor& Y);
+void conv2d_backward_input(const Tensor& Wt, const Tensor& dY, int N, int C_in, int H, int W, int C_out, int kH,
+                           int kW, int stride_h, int stride_w, int pad_h, int pad_w, int dil_h, int dil_w, int groups,
+                           Tensor& dX);
+void conv2d_backward_weight(const Tensor& X, const Tensor& dY, int N, int C_in, int H, int W, int C_out, int kH,
+                            int kW, int stride_h, int stride_w, int pad_h, int pad_w, int dil_h, int dil_w, int groups,
+                            Tensor& dWt);
+void conv2d_backward_bias(const Tensor& dY, int N, int C_out, int H_out, int W_out, Tensor& dB);
+void conv3d_forward(const Tensor& X, const Tensor& Wt, const Tensor* bias, int N, int C_in, int T, int H, int W,
+                    int C_out, int kT, int kH, int kW, int stride_t, int stride_h, int stride_w, int pad_t,
+                    int pad_h, int pad_w, int dil_t, int dil_h, int dil_w, int groups, Tensor& Y);
+bool conv_transpose2d_gemm(const Tensor& X, const Tensor& Wt, const Tensor* bias, int N, int C_in, int H, int W,
+                           int C_out, int kH, int kW, int sh, int sw, int ph, int pw, int dh, int dw, int groups,
+                           int Ho, int Wo, Tensor& Y);
 
 }  // namespace brotensor::gpu

@@ -32,9 +32,7 @@ namespace brotensor::detail::vulkan {
 using ::brotensor::Dtype;
 using ::brotensor::Tensor;
 
-void conv3d_forward(const Tensor& X, const Tensor& Wt, const Tensor* bias, int N, int C_in, int T, int H, int W,
-                    int C_out, int kT, int kH, int kW, int stride_t, int stride_h, int stride_w, int pad_t,
-                    int pad_h, int pad_w, int dil_t, int dil_h, int dil_w, int groups, Tensor& Y);   // ops_conv.cpp
+using ::brotensor::gpu::conv3d_forward;
 
 namespace {
 

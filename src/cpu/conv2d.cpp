@@ -1,7 +1,7 @@
 // ─── CPU conv2d ops (CHUNK 3) ──────────────────────────────────────────────
 //
-// FP32 scalar host implementations. Ports src/cuda/conv2d.cu — the plain
-// direct-conv kernels (NOT the WMMA implicit-GEMM fast path), FP32 path only.
+// FP32 scalar host implementations of the direct convolutions, the GPU
+// backends' reference.
 //
 // Memory layout (matches the GPU exactly):
 //   X   : NCHW              — ((n*C_in  + c_in)  * H     + h)     * W     + w

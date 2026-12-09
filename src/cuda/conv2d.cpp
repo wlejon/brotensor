@@ -1,271 +1,87 @@
-// Pure C++ CUDA conv2d forward/backward dispatchers backed by Brass MIR,
-// replacing src/cuda/conv2d.cu.
+// CUDA's gpu::conv2d entry: a tensor-core GEMM for a pointwise convolution
+// with enough tiles, the tensor-core implicit GEMM (MirKind::Conv2dMma) for
+// FP16 / BF16, the FP32 implicit GEMM (Conv2dIgemmF32); everything else
+// (grouped, activations, accumulation, INT8 weights) falls to the shared
+// direct kernel. The convolution ops themselves are src/gpu/ops_conv.cpp.
 
 #include "cu_mir_cache.h"
 #include "cuda_driver.h"
-#include "detail/cuda_check.h"
 
-#include <brotensor/detail/dispatch.h>
+#include "../gpu/conv.h"
+
 #include <brotensor/tensor.h>
 
+#include <cstddef>
 #include <cstdint>
-#include <stdexcept>
 
 namespace brotensor {
 
 void* cuda_current_stream();
 
-using detail::cuda::Fp16;
 using detail::cuda::Bf16;
+using detail::cuda::Fp16;
 
 namespace conv2d_wmma_internal {
-bool launch_conv2d_implicit_gemm_wmma(
-        const Fp16* X, const Fp16* Wt, const Fp16* bias, Fp16* Y,
-        int N, int C_in, int H, int W,
-        int C_out, int kH, int kW,
-        int stride_h, int stride_w,
-        int pad_h, int pad_w,
-        int dil_h, int dil_w,
-        int H_out, int W_out);
-bool launch_conv2d_implicit_gemm_wmma_bf16(
-        const Bf16* X, const Bf16* Wt,
-        const Bf16* bias, Bf16* Y,
-        int N, int C_in, int H, int W,
-        int C_out, int kH, int kW,
-        int stride_h, int stride_w,
-        int pad_h, int pad_w,
-        int dil_h, int dil_w,
-        int H_out, int W_out);
-}
+bool launch_conv2d_implicit_gemm_wmma(const Fp16* X, const Fp16* Wt, const Fp16* bias, Fp16* Y, int N, int C_in,
+                                      int H, int W, int C_out, int kH, int kW, int stride_h, int stride_w, int pad_h,
+                                      int pad_w, int dil_h, int dil_w, int H_out, int W_out);
+bool launch_conv2d_implicit_gemm_wmma_bf16(const Bf16* X, const Bf16* Wt, const Bf16* bias, Bf16* Y, int N,
+                                           int C_in, int H, int W, int C_out, int kH, int kW, int stride_h,
+                                           int stride_w, int pad_h, int pad_w, int dil_h, int dil_w, int H_out,
+                                           int W_out);
+}  // namespace conv2d_wmma_internal
 
 namespace detail::cuda::matmul_rm_internal {
-bool launch_matmul_rm_wmma(const Fp16* A, const Fp16* B, Fp16* C,
-                           int M, int N, int K);
-bool launch_matmul_rm_wmma_bf16(const Bf16* A, const Bf16* B,
-                                Bf16* C, int M, int N, int K);
+bool launch_matmul_rm_wmma(const Fp16* A, const Fp16* B, Fp16* C, int M, int N, int K);
+bool launch_matmul_rm_wmma_bf16(const Bf16* A, const Bf16* B, Bf16* C, int M, int N, int K);
 int rm_wmma_grid_ctas(int M, int N);
-}
+}  // namespace detail::cuda::matmul_rm_internal
 
 namespace detail::cuda {
 
-bool conv2d_igemm_f32(const float* X, const float* Wt, const float* bias, float* Y, int N,
-                      int Cin, int H, int W, int Cout, int kH, int kW, int sh, int sw, int ph,
-                      int pw, int dh, int dw, int Ho, int Wo, CUstream stream);
+bool conv2d_igemm_f32(const float* X, const float* Wt, const float* bias, float* Y, int N, int Cin, int H, int W,
+                      int Cout, int kH, int kW, int sh, int sw, int ph, int pw, int dh, int dw, int Ho, int Wo,
+                      CUstream stream);
 
-void dispatch_conv_direct(std::uint32_t mode, Dtype dt,
-                          const void* x, const void* w, void* y, const void* bias,
-                          int N, int Cin, int T, int H, int Wd,
-                          int Cout, int To, int Ho, int Wo,
-                          int kT, int kH, int kW,
-                          int st, int sh, int sw,
-                          int pt, int ph, int pw,
-                          int dt_, int dh, int dw, int groups);
-
-namespace {
-
-std::uintptr_t addr(const void* p) noexcept {
-    return reinterpret_cast<std::uintptr_t>(p);
-}
-
-}  // namespace
-
-void conv2d_forward(const ::brotensor::Tensor& X,
-                    const ::brotensor::Tensor& Wt,
-                    const ::brotensor::Tensor* bias,
-                    int N, int C_in, int H, int W,
-                    int C_out, int kH, int kW,
-                    int stride_h, int stride_w,
-                    int pad_h, int pad_w,
-                    int dil_h, int dil_w,
-                    int groups,
-                    ::brotensor::Tensor& Y) {
-    if (X.dtype != Dtype::FP16 && X.dtype != Dtype::FP32 && X.dtype != Dtype::BF16) {
-        throw std::runtime_error("conv2d_forward: X must be FP16, BF16 or FP32");
-    }
-    if (Wt.dtype != X.dtype) throw std::runtime_error("conv2d_forward: Wt dtype must match X");
-    if (bias && bias->dtype != X.dtype) throw std::runtime_error("conv2d_forward: bias dtype must match X");
-    if (groups < 1 || C_in % groups != 0 || C_out % groups != 0) {
-        throw std::runtime_error("conv2d_forward: groups must be >=1 and divide both C_in and C_out");
-    }
-    const int H_out = (H + 2 * pad_h - dil_h * (kH - 1) - 1) / stride_h + 1;
-    const int W_out = (W + 2 * pad_w - dil_w * (kW - 1) - 1) / stride_w + 1;
-    if (H_out <= 0 || W_out <= 0) {
-        throw std::runtime_error("conv2d_forward: non-positive output shape");
-    }
-    const int out_cols = C_out * H_out * W_out;
-    if (Y.rows != N || Y.cols != out_cols || Y.dtype != X.dtype) {
-        Y.resize(N, out_cols, X.dtype);
-    }
-    const int total = N * out_cols;
-    if (total == 0) return;
-
-    CUstream stream = reinterpret_cast<CUstream>(cuda_current_stream());
-
+bool conv_entry(const gpu::Conv2d& p) {
+    if (p.groups != 1 || p.act != 0 || p.accum || p.scale) return false;
+    const bool half = p.dt == Dtype::FP16 || p.dt == Dtype::BF16;
     constexpr int kMinGemmCtas = 128;
-    if (groups == 1 && bias == nullptr && kH == 1 && kW == 1 &&
-        pad_h == 0 && pad_w == 0 && stride_h == 1 && stride_w == 1 &&
-        dil_h == 1 && dil_w == 1 &&
-        (X.dtype == Dtype::FP16 || X.dtype == Dtype::BF16) &&
-        detail::cuda::matmul_rm_internal::rm_wmma_grid_ctas(C_out, H * W) >= kMinGemmCtas) {
-        const int HW = H * W;
-        const std::size_t x_stride = static_cast<std::size_t>(C_in) * HW;
-        const std::size_t y_stride = static_cast<std::size_t>(C_out) * HW;
+    if (!p.bias && half && p.kh == 1 && p.kw == 1 && p.ph == 0 && p.pw == 0 && p.sh == 1 && p.sw == 1 &&
+        matmul_rm_internal::rm_wmma_grid_ctas(p.cout, p.h * p.wd) >= kMinGemmCtas) {
+        const int HW = p.h * p.wd;
+        const std::size_t xs = static_cast<std::size_t>(p.cin) * HW, ys = static_cast<std::size_t>(p.cout) * HW;
         bool taken = true;
-        for (int n = 0; n < N && taken; ++n) {
-            if (X.dtype == Dtype::FP16) {
-                taken = detail::cuda::matmul_rm_internal::launch_matmul_rm_wmma(
-                    static_cast<const Fp16*>(Wt.data),
-                    static_cast<const Fp16*>(X.data) + n * x_stride,
-                    static_cast<Fp16*>(Y.data) + n * y_stride,
-                    C_out, HW, C_in);
+        for (int n = 0; n < p.n && taken; ++n) {
+            if (p.dt == Dtype::FP16) {
+                taken = matmul_rm_internal::launch_matmul_rm_wmma(static_cast<const Fp16*>(p.w),
+                                                                  static_cast<const Fp16*>(p.x) + n * xs,
+                                                                  static_cast<Fp16*>(p.y) + n * ys, p.cout, HW, p.cin);
             } else {
-                taken = detail::cuda::matmul_rm_internal::launch_matmul_rm_wmma_bf16(
-                    static_cast<const Bf16*>(Wt.data),
-                    static_cast<const Bf16*>(X.data) + n * x_stride,
-                    static_cast<Bf16*>(Y.data) + n * y_stride,
-                    C_out, HW, C_in);
+                taken = matmul_rm_internal::launch_matmul_rm_wmma_bf16(static_cast<const Bf16*>(p.w),
+                                                                       static_cast<const Bf16*>(p.x) + n * xs,
+                                                                       static_cast<Bf16*>(p.y) + n * ys, p.cout, HW,
+                                                                       p.cin);
             }
         }
-        if (taken) {
-            return;
-        }
+        if (taken) return true;
     }
-
-    if (X.dtype == Dtype::FP16) {
-        const Fp16* b_p = (bias && bias->size() > 0) ? static_cast<const Fp16*>(bias->data) : nullptr;
-        if (groups == 1 &&
-            conv2d_wmma_internal::launch_conv2d_implicit_gemm_wmma(
-                static_cast<const Fp16*>(X.data), static_cast<const Fp16*>(Wt.data),
-                b_p, static_cast<Fp16*>(Y.data),
-                N, C_in, H, W, C_out, kH, kW,
-                stride_h, stride_w, pad_h, pad_w, dil_h, dil_w, H_out, W_out)) {
-            return;
-        }
-    } else if (X.dtype == Dtype::BF16) {
-        const Bf16* b_p = (bias && bias->size() > 0)
-            ? static_cast<const Bf16*>(bias->data) : nullptr;
-        if (groups == 1 &&
-            conv2d_wmma_internal::launch_conv2d_implicit_gemm_wmma_bf16(
-                static_cast<const Bf16*>(X.data), static_cast<const Bf16*>(Wt.data),
-                b_p, static_cast<Bf16*>(Y.data),
-                N, C_in, H, W, C_out, kH, kW,
-                stride_h, stride_w, pad_h, pad_w, dil_h, dil_w, H_out, W_out)) {
-            return;
-        }
-    } else {
-        if (groups == 1 &&
-            conv2d_igemm_f32(
-                static_cast<const float*>(X.data), static_cast<const float*>(Wt.data),
-                (bias && bias->size() > 0) ? static_cast<const float*>(bias->data) : nullptr,
-                static_cast<float*>(Y.data),
-                N, C_in, H, W, C_out, kH, kW,
-                stride_h, stride_w, pad_h, pad_w, dil_h, dil_w, H_out, W_out, stream)) {
-            return;
-        }
+    if (p.dt == Dtype::FP16) {
+        return conv2d_wmma_internal::launch_conv2d_implicit_gemm_wmma(
+            static_cast<const Fp16*>(p.x), static_cast<const Fp16*>(p.w), static_cast<const Fp16*>(p.bias),
+            static_cast<Fp16*>(p.y), p.n, p.cin, p.h, p.wd, p.cout, p.kh, p.kw, p.sh, p.sw, p.ph, p.pw, p.dh, p.dw,
+            p.ho, p.wo);
     }
-    dispatch_conv_direct(
-        0u, X.dtype, X.data, Wt.data, Y.data, bias ? bias->data : nullptr,
-        N, C_in, 1, H, W, C_out, 1, H_out, W_out, 1, kH, kW,
-        1, stride_h, stride_w, 0, pad_h, pad_w, 1, dil_h, dil_w, groups);
-}
-
-void conv2d_backward_input(const ::brotensor::Tensor& Wt,
-                           const ::brotensor::Tensor& dY,
-                           int N, int C_in, int H, int W,
-                           int C_out, int kH, int kW,
-                           int stride_h, int stride_w,
-                           int pad_h, int pad_w,
-                           int dil_h, int dil_w,
-                           int groups,
-                           ::brotensor::Tensor& dX) {
-    if (Wt.dtype != Dtype::FP16 && Wt.dtype != Dtype::FP32 && Wt.dtype != Dtype::BF16) {
-        throw std::runtime_error("conv2d_backward_input: Wt must be FP16, BF16 or FP32");
+    if (p.dt == Dtype::BF16) {
+        return conv2d_wmma_internal::launch_conv2d_implicit_gemm_wmma_bf16(
+            static_cast<const Bf16*>(p.x), static_cast<const Bf16*>(p.w), static_cast<const Bf16*>(p.bias),
+            static_cast<Bf16*>(p.y), p.n, p.cin, p.h, p.wd, p.cout, p.kh, p.kw, p.sh, p.sw, p.ph, p.pw, p.dh, p.dw,
+            p.ho, p.wo);
     }
-    if (dY.dtype != Wt.dtype) throw std::runtime_error("conv2d_backward_input: dY dtype must match Wt");
-    if (groups < 1 || C_in % groups != 0 || C_out % groups != 0) {
-        throw std::runtime_error("conv2d_backward_input: groups must be >=1 and divide both C_in and C_out");
-    }
-    const int H_out = (H + 2 * pad_h - dil_h * (kH - 1) - 1) / stride_h + 1;
-    const int W_out = (W + 2 * pad_w - dil_w * (kW - 1) - 1) / stride_w + 1;
-    if (H_out <= 0 || W_out <= 0) throw std::runtime_error("conv2d_backward_input: non-positive output shape");
-    const int in_cols = C_in * H * W;
-    if (dX.rows != N || dX.cols != in_cols || dX.dtype != Wt.dtype) {
-        dX.resize(N, in_cols, Wt.dtype);
-    }
-    if (N == 0 || in_cols == 0) return;
-
-    dispatch_conv_direct(
-        1u, Wt.dtype, dY.data, Wt.data, dX.data, nullptr,
-        N, C_out, 1, H_out, W_out, C_in, 1, H, W, 1, kH, kW,
-        1, stride_h, stride_w, 0, pad_h, pad_w, 1, dil_h, dil_w, groups);
-}
-
-void conv2d_backward_weight(const ::brotensor::Tensor& X,
-                            const ::brotensor::Tensor& dY,
-                            int N, int C_in, int H, int W,
-                            int C_out, int kH, int kW,
-                            int stride_h, int stride_w,
-                            int pad_h, int pad_w,
-                            int dil_h, int dil_w,
-                            int groups,
-                            ::brotensor::Tensor& dWt) {
-    if (X.dtype != Dtype::FP16 && X.dtype != Dtype::FP32 && X.dtype != Dtype::BF16) {
-        throw std::runtime_error("conv2d_backward_weight: X must be FP16, BF16 or FP32");
-    }
-    if (dY.dtype != X.dtype || dWt.dtype != X.dtype) {
-        throw std::runtime_error("conv2d_backward_weight: X, dY, dWt dtype must match");
-    }
-    if (groups < 1 || C_in % groups != 0 || C_out % groups != 0) {
-        throw std::runtime_error("conv2d_backward_weight: groups must be >=1 and divide both C_in and C_out");
-    }
-    const int Cg_in = C_in / groups;
-    const int Cg_out = C_out / groups;
-    const int H_out = (H + 2 * pad_h - dil_h * (kH - 1) - 1) / stride_h + 1;
-    const int W_out = (W + 2 * pad_w - dil_w * (kW - 1) - 1) / stride_w + 1;
-    if (H_out <= 0 || W_out <= 0) throw std::runtime_error("conv2d_backward_weight: non-positive output shape");
-    if (dWt.rows != C_out || dWt.cols != Cg_in * kH * kW) {
-        throw std::runtime_error("conv2d_backward_weight: dWt shape mismatch");
-    }
-    const int total = C_out * Cg_in * kH * kW;
-    if (total == 0) return;
-
-    const bool block_per_elem = (total < 65536);
-    CUfunction fn = mir_function({MirKind::ConvAux, block_per_elem ? 0u : 1u, X.dtype});
-    const std::uintptr_t ptrs[] = {addr(X.data), addr(dY.data), addr(dWt.data)};
-    if (block_per_elem) {
-        const std::int32_t ints[] = {
-            N, C_in, H, W, C_out, kH, kW, H_out, W_out,
-            stride_h, stride_w, pad_h, pad_w, dil_h, dil_w, Cg_in, Cg_out};
-        mir_dispatch_args_3d(fn, static_cast<std::uint32_t>(total), 1u, 1u, 256u, ptrs, ints, {});
-    } else {
-        const std::int32_t ints[] = {
-            N, C_in, H, W, C_out, kH, kW, H_out, W_out,
-            stride_h, stride_w, pad_h, pad_w, dil_h, dil_w, Cg_in, Cg_out, total};
-        mir_dispatch_args_3d(fn, static_cast<std::uint32_t>((total + 255) / 256), 1u, 1u, 256u, ptrs, ints, {});
-    }
-}
-
-void conv2d_backward_bias(const ::brotensor::Tensor& dY,
-                          int N, int C_out, int H_out, int W_out,
-                          ::brotensor::Tensor& dB) {
-    if (dY.dtype != Dtype::FP16 && dY.dtype != Dtype::FP32 && dY.dtype != Dtype::BF16) {
-        throw std::runtime_error("conv2d_backward_bias: dY must be FP16, BF16 or FP32");
-    }
-    if (dB.dtype != dY.dtype) throw std::runtime_error("conv2d_backward_bias: dB dtype must match dY");
-    if (dB.rows != C_out || dB.cols != 1) throw std::runtime_error("conv2d_backward_bias: dB shape mismatch");
-    if (C_out == 0 || N == 0 || H_out == 0 || W_out == 0) return;
-
-    CUfunction fn = mir_function({MirKind::ConvAux, 2u, dY.dtype});
-    const std::uintptr_t ptrs[] = {addr(dY.data), addr(dB.data)};
-    const std::int32_t ints[] = {N, C_out, H_out, W_out};
-    mir_dispatch_args_3d(fn, static_cast<std::uint32_t>(C_out), 1u, 1u, 256u, ptrs, ints, {});
-}
-
-void fill_cuda_vtable_conv(::brotensor::detail::OpsVTable& v) {
-    v.conv2d_forward                = &conv2d_forward;
-    v.conv2d_backward_input         = &conv2d_backward_input;
-    v.conv2d_backward_weight        = &conv2d_backward_weight;
-    v.conv2d_backward_bias          = &conv2d_backward_bias;
+    return conv2d_igemm_f32(static_cast<const float*>(p.x), static_cast<const float*>(p.w),
+                            static_cast<const float*>(p.bias), static_cast<float*>(p.y), p.n, p.cin, p.h, p.wd, p.cout,
+                            p.kh, p.kw, p.sh, p.sw, p.ph, p.pw, p.dh, p.dw, p.ho, p.wo,
+                            reinterpret_cast<CUstream>(cuda_current_stream()));
 }
 
 }  // namespace detail::cuda

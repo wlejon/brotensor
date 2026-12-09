@@ -32,7 +32,7 @@ namespace brotensor::detail::vulkan {
 using ::brotensor::Dtype;
 using ::brotensor::Tensor;
 
-void conv2d_backward_bias(const Tensor& dY, int N, int C_out, int H_out, int W_out, Tensor& dB);   // ops_conv.cpp
+using ::brotensor::gpu::conv2d_backward_bias;
 
 namespace {
 
@@ -208,7 +208,7 @@ void conv_transpose1d_backward_bias(const Tensor& dY, int N, int C_out, int L_ou
     const char* op = "conv_transpose1d_backward_bias";
     need(op, dB.rows == C_out && dB.cols == 1 && dB.dtype == dY.dtype, "dB shape must be (C_out, 1) of dY's dtype");
     need(op, dY.rows == N && dY.cols == static_cast<long long>(C_out) * L_out, "dY shape must be (N, C_out*L_out)");
-    vulkan::conv2d_backward_bias(dY, N, C_out, 1, L_out, dB);   // dB += per-channel sums
+    ::brotensor::gpu::conv2d_backward_bias(dY, N, C_out, 1, L_out, dB);   // dB += per-channel sums
 }
 
 void causal_conv1d_update(const Tensor& X, const Tensor& Wt, const Tensor* bias, int N, int C, int L_step, int kL,

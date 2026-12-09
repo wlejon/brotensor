@@ -12,16 +12,6 @@
 
 namespace brotensor::detail::cuda {
 
-void conv2d_forward(const ::brotensor::Tensor& X,
-                    const ::brotensor::Tensor& Wt,
-                    const ::brotensor::Tensor* bias,
-                    int N, int C_in, int H, int W,
-                    int C_out, int kH, int kW,
-                    int stride_h, int stride_w,
-                    int pad_h, int pad_w,
-                    int dil_h, int dil_w,
-                    int groups,
-                    ::brotensor::Tensor& Y);
 inline void conv2d_forward(const ::brotensor::Tensor& X,
                            const ::brotensor::Tensor& Wt,
                            const ::brotensor::Tensor* bias,
@@ -31,19 +21,10 @@ inline void conv2d_forward(const ::brotensor::Tensor& X,
                            int pad_h, int pad_w,
                            int dil_h, int dil_w,
                            ::brotensor::Tensor& Y) {
-    conv2d_forward(X, Wt, bias, N, C_in, H, W, C_out, kH, kW,
-                   stride_h, stride_w, pad_h, pad_w, dil_h, dil_w, 1, Y);
+    ::brotensor::gpu::conv2d_forward(X, Wt, bias, N, C_in, H, W, C_out, kH, kW,
+                                     stride_h, stride_w, pad_h, pad_w, dil_h, dil_w, 1, Y);
 }
 
-void conv2d_backward_input(const ::brotensor::Tensor& Wt,
-                           const ::brotensor::Tensor& dY,
-                           int N, int C_in, int H, int W,
-                           int C_out, int kH, int kW,
-                           int stride_h, int stride_w,
-                           int pad_h, int pad_w,
-                           int dil_h, int dil_w,
-                           int groups,
-                           ::brotensor::Tensor& dX);
 inline void conv2d_backward_input(const ::brotensor::Tensor& Wt,
                                   const ::brotensor::Tensor& dY,
                                   int N, int C_in, int H, int W,
@@ -52,19 +33,10 @@ inline void conv2d_backward_input(const ::brotensor::Tensor& Wt,
                                   int pad_h, int pad_w,
                                   int dil_h, int dil_w,
                                   ::brotensor::Tensor& dX) {
-    conv2d_backward_input(Wt, dY, N, C_in, H, W, C_out, kH, kW,
-                          stride_h, stride_w, pad_h, pad_w, dil_h, dil_w, 1, dX);
+    ::brotensor::gpu::conv2d_backward_input(Wt, dY, N, C_in, H, W, C_out, kH, kW,
+                                            stride_h, stride_w, pad_h, pad_w, dil_h, dil_w, 1, dX);
 }
 
-void conv2d_backward_weight(const ::brotensor::Tensor& X,
-                            const ::brotensor::Tensor& dY,
-                            int N, int C_in, int H, int W,
-                            int C_out, int kH, int kW,
-                            int stride_h, int stride_w,
-                            int pad_h, int pad_w,
-                            int dil_h, int dil_w,
-                            int groups,
-                            ::brotensor::Tensor& dWt);
 inline void conv2d_backward_weight(const ::brotensor::Tensor& X,
                                    const ::brotensor::Tensor& dY,
                                    int N, int C_in, int H, int W,
@@ -73,13 +45,11 @@ inline void conv2d_backward_weight(const ::brotensor::Tensor& X,
                                    int pad_h, int pad_w,
                                    int dil_h, int dil_w,
                                    ::brotensor::Tensor& dWt) {
-    conv2d_backward_weight(X, dY, N, C_in, H, W, C_out, kH, kW,
-                           stride_h, stride_w, pad_h, pad_w, dil_h, dil_w, 1, dWt);
+    ::brotensor::gpu::conv2d_backward_weight(X, dY, N, C_in, H, W, C_out, kH, kW,
+                                             stride_h, stride_w, pad_h, pad_w, dil_h, dil_w, 1, dWt);
 }
 
-void conv2d_backward_bias(const ::brotensor::Tensor& dY,
-                          int N, int C_out, int H_out, int W_out,
-                          ::brotensor::Tensor& dB);
+using ::brotensor::gpu::conv2d_backward_bias;
 
 void conv2d_int8w_fp16_forward(const ::brotensor::Tensor& X,
                                const ::brotensor::Tensor& W_int8,

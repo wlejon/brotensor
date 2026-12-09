@@ -1,6 +1,7 @@
 #include "launch.h"
 #include "attention.h"
 #include "common.h"
+#include "conv.h"
 
 #include <brotensor/detail/dispatch.h>
 
@@ -20,6 +21,7 @@ struct Backend {
     GemmFn gemm = nullptr;
     FlashFn flash = nullptr;
     FlashBwdFn flash_bwd = nullptr;
+    ConvFn conv = nullptr;
 };
 
 // Indexed by DeviceType. Written once per backend at registration, before any
@@ -75,6 +77,14 @@ void flash_backward(const FlashBwd& p) {
     const Backend& b = backend(p.dev);
     if (!b.flash_bwd) fail(p.op, std::string("no flash attention backward registered for ") + device_name(p.dev));
     b.flash_bwd(p);
+}
+
+void register_conv(DeviceType type, ConvFn fn) {
+    backends()[static_cast<std::size_t>(type)].conv = fn;
+}
+
+ConvFn conv_entry(Device dev) {
+    return backend(dev).conv;
 }
 
 Caps caps(Device dev) {

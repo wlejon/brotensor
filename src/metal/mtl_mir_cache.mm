@@ -685,32 +685,4 @@ void mir_dispatch_dequant(std::uint32_t fmt, const char* op,
     mir_dispatch_args(mk, gx, op, ptrs, ints, {});
 }
 
-void mir_dispatch_conv_direct(std::uint32_t mode, Dtype dt, const char* op,
-                              const void* x, const void* w, const void* y, const void* bias,
-                              int n, int cin, int t, int h, int wd,
-                              int cout, int to, int ho, int wo,
-                              int kt, int kh, int kw,
-                              int st, int sh, int sw, int pt, int ph, int pw,
-                              int dt_d, int dh, int dw, int groups) {
-    const std::uint64_t total =
-        std::uint64_t(n) * std::uint64_t(cout) * std::uint64_t(to) *
-        std::uint64_t(ho) * std::uint64_t(wo);
-    if (total == 0) return;
-    if (total > 0xffffffffULL) {
-        throw std::runtime_error(std::string("brotensor: ") + op +
-                                 ": output too large for one dispatch");
-    }
-    const MirKernel mk = mir_kernel(
-        {MirKind::ConvDirect, mode, dt, Dtype::FP32, 1, Dtype::FP32,
-         static_cast<std::uint8_t>(bias != nullptr ? 1u : 0u)});
-    const std::uint32_t gx = static_cast<std::uint32_t>(
-        std::clamp<std::uint64_t>((total + 255u) / 256u, 1u, 65535u));
-    const void* ptrs[] = {x, w, y, bias};
-    const std::int32_t ints[] = {
-        n, cin, t, h, wd, cout, to, ho, wo, kt, kh, kw,
-        st, sh, sw, pt, ph, pw, dt_d, dh, dw, groups,
-    };
-    mir_dispatch_args(mk, gx, op, ptrs, ints, {});
-}
-
 }  // namespace brotensor::detail::metal

@@ -99,7 +99,6 @@ function(brotensor_vulkan_add_backend)
         ${_src}/ops_quant.cpp
         ${_src}/ops_audio.cpp
         ${_src}/ops_spectral.cpp
-        ${_src}/ops_vision.cpp
     )
     target_include_directories(brotensor_vulkan PRIVATE "${_src}" "${_shader_dir}")
     target_link_libraries(brotensor_vulkan PUBLIC brotensor_core

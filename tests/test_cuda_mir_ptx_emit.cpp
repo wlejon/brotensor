@@ -163,8 +163,8 @@ int main() {
         {"Conv2dIgemmF32",
          MirKey{MirKind::Conv2dIgemmF32, 0, Dtype::FP32, Dtype::FP32, 1, Dtype::FP32, 1 | 2, 0},
          ".entry"},
-        {"ConvAux bwd_weight",
-         MirKey{MirKind::ConvAux, 0, Dtype::FP16, Dtype::FP16, 1, Dtype::FP32, 0, 0},
+        {"ConvAux splitk_fold",
+         MirKey{MirKind::ConvAux, 7, Dtype::FP16, Dtype::FP16, 1, Dtype::FP32, 0, 0},
          ".entry"},
 
         // Wave 4: Attention / FlashAttention

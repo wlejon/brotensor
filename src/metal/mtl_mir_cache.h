@@ -3,6 +3,7 @@
 // Metal runtime pipeline cache for backend-neutral brass MIR kernels.
 
 #include "../gpu/attention.h"
+#include "../gpu/conv.h"
 #include "../gpu/launch.h"
 #include "../kernels/mir_key.h"
 
@@ -190,17 +191,13 @@ void mir_dispatch_gemv_q(std::uint32_t fmt, Dtype dt, const char* op,
                          const void* bias, const void* scale,
                          int rows, int k, int B, int ldx, int ldy,
                          int rowbytes, int act, int epi);
-void mir_dispatch_conv_direct(std::uint32_t mode, Dtype dt, const char* op,
-                              const void* x, const void* w, const void* y, const void* bias,
-                              int n, int cin, int t, int h, int wd,
-                              int cout, int to, int ho, int wo,
-                              int kt, int kh, int kw,
-                              int st, int sh, int sw, int pt, int ph, int pw,
-                              int dt_d, int dh, int dw, int groups);
 
 // gpu::flash and gpu::flash_backward on the Metal device
 // (flash_attention.mm, flash_attention_backward.mm).
 void flash_entry(const gpu::AttnProblem& p);
 void flash_bwd_entry(const gpu::FlashBwd& p);
+
+// The backend's gpu::conv2d kernels (conv2d.mm).
+bool conv_entry(const gpu::Conv2d& p);
 
 }  // namespace brotensor::detail::metal

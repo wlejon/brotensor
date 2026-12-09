@@ -110,21 +110,12 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.complex_from_polar                          = &dm::complex_from_polar;
     ops.complex_mul                                 = &dm::complex_mul;
     ops.complex_mul_backward                        = &dm::complex_mul_backward;
-    ops.conv2d_backward_bias                        = &dm::conv2d_backward_bias;
-    ops.conv2d_backward_input                       = &dm::conv2d_backward_input;
-    ops.conv2d_backward_weight                      = &dm::conv2d_backward_weight;
-    ops.conv2d_forward                              = &dm::conv2d_forward;
     ops.conv2d_int8w_fp16_forward                   = &dm::conv2d_int8w_fp16_forward;
-    ops.conv3d_forward                              = &dm::conv3d_forward;
     ops.conv3d_int8w_fp16_forward                   = &dm::conv3d_int8w_fp16_forward;
     ops.conv_transpose1d_backward_bias              = &dm::conv_transpose1d_backward_bias;
     ops.conv_transpose1d_backward_input             = &dm::conv_transpose1d_backward_input;
     ops.conv_transpose1d_backward_weight            = &dm::conv_transpose1d_backward_weight;
     ops.conv_transpose1d_forward                    = &dm::conv_transpose1d_forward;
-    ops.conv_transpose2d_backward_bias              = &dm::conv_transpose2d_backward_bias;
-    ops.conv_transpose2d_backward_input             = &dm::conv_transpose2d_backward_input;
-    ops.conv_transpose2d_backward_weight            = &dm::conv_transpose2d_backward_weight;
-    ops.conv_transpose2d_forward                    = &dm::conv_transpose2d_forward;
     ops.dequant_q4k_to_fp16                         = &dm::dequant_q4k_to_fp16;
     ops.dequant_q6k_to_fp16                         = &dm::dequant_q6k_to_fp16;
     ops.dequant_q8_0_to_fp16                        = &dm::dequant_q8_0_to_fp16;
@@ -163,14 +154,11 @@ extern "C" void brotensor_probe_and_register_metal() {
     // StyleGAN3-R synthesis surface.
     ops.filtered_lrelu_forward                      = &dm::filtered_lrelu_forward;
     ops.filtered_lrelu_backward                     = &dm::filtered_lrelu_backward;
-    ops.modulated_conv2d_forward                    = &dm::modulated_conv2d_forward;
-    ops.modulated_conv2d_backward                   = &dm::modulated_conv2d_backward;
-    // Deformable conv (fwd), LSTM cell, fused fp16 linear+activation.
-    ops.deform_conv2d_forward                       = &dm::deform_conv2d_forward;
 
     ::brotensor::gpu::register_launcher(::brotensor::DeviceType::Metal, &dm::launch_mir);
     ::brotensor::gpu::register_gemm(::brotensor::DeviceType::Metal, &dm::gemm_entry);
     ::brotensor::gpu::register_flash(::brotensor::DeviceType::Metal, &dm::flash_entry, &dm::flash_bwd_entry);
+    ::brotensor::gpu::register_conv(::brotensor::DeviceType::Metal, &dm::conv_entry);
     ::brotensor::gpu::fill_vtable(ops);
 
     dm::register_metal_interop_backend();

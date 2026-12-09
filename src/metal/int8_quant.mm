@@ -3,6 +3,7 @@
 
 #include "mtl_mir_cache.h"
 
+#include "../gpu/ops.h"
 #include "../vulkan/shaders/op_codes.h"
 
 #include <brotensor/runtime.h>
@@ -18,10 +19,6 @@
 namespace brotensor::detail::metal {
 
 void dequantize_rows(const Tensor& Wq, const Tensor& scales, Dtype out, Tensor& W);
-void conv2d_forward(const Tensor& X, const Tensor& Wt, const Tensor* bias,
-                    int N, int C_in, int H, int W, int C_out, int kH, int kW,
-                    int stride_h, int stride_w, int pad_h, int pad_w,
-                    int dil_h, int dil_w, int groups, Tensor& Y);
 
 using metal_impl::buffer_for;
 using metal_impl::buffer_offset_for;
@@ -152,8 +149,8 @@ void conv2d_int8w_fp16_forward(const Tensor& X,
 
     Tensor Wf = Tensor::empty_on(Device::Metal, C_out, Cg_in * kH * kW, Dtype::FP16);
     dequantize_rows(W_int8, scales, Dtype::FP16, Wf);
-    conv2d_forward(X, Wf, bias, N, C_in, H, W, C_out, kH, kW,
-                   stride_h, stride_w, pad_h, pad_w, dil_h, dil_w, groups, Y);
+    ::brotensor::gpu::conv2d_forward(X, Wf, bias, N, C_in, H, W, C_out, kH, kW,
+                                     stride_h, stride_w, pad_h, pad_w, dil_h, dil_w, groups, Y);
 }
 
 void linear_forward_batched_int8w_fp16(const Tensor& W_int8,

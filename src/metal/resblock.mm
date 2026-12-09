@@ -2,6 +2,7 @@
 // (group_norm_silu_forward + MirKind::ConvAux), with zero raw MSL shaders.
 
 #include "mtl_mir_cache.h"
+#include "../gpu/ops.h"
 #include "../gpu_common/resblock.h"
 
 #include <brotensor/runtime.h>
@@ -30,24 +31,24 @@ inline void conv2d_forward(const Tensor& X, const Tensor& Wt, const Tensor* bias
                            int N, int C_in, int H, int W, int C_out, int kH, int kW,
                            int stride_h, int stride_w, int pad_h, int pad_w,
                            int dil_h, int dil_w, Tensor& Y) {
-    conv2d_forward(X, Wt, bias, N, C_in, H, W, C_out, kH, kW,
-                   stride_h, stride_w, pad_h, pad_w, dil_h, dil_w, 1, Y);
+    ::brotensor::gpu::conv2d_forward(X, Wt, bias, N, C_in, H, W, C_out, kH, kW,
+                                     stride_h, stride_w, pad_h, pad_w, dil_h, dil_w, 1, Y);
 }
 inline void conv2d_backward_input(const Tensor& Wt, const Tensor& dY,
                                   int N, int C_in, int H, int W,
                                   int C_out, int kH, int kW,
                                   int stride_h, int stride_w, int pad_h, int pad_w,
                                   int dil_h, int dil_w, Tensor& dX) {
-    conv2d_backward_input(Wt, dY, N, C_in, H, W, C_out, kH, kW,
-                          stride_h, stride_w, pad_h, pad_w, dil_h, dil_w, 1, dX);
+    ::brotensor::gpu::conv2d_backward_input(Wt, dY, N, C_in, H, W, C_out, kH, kW,
+                                            stride_h, stride_w, pad_h, pad_w, dil_h, dil_w, 1, dX);
 }
 inline void conv2d_backward_weight(const Tensor& X, const Tensor& dY,
                                    int N, int C_in, int H, int W,
                                    int C_out, int kH, int kW,
                                    int stride_h, int stride_w, int pad_h, int pad_w,
                                    int dil_h, int dil_w, Tensor& dWt) {
-    conv2d_backward_weight(X, dY, N, C_in, H, W, C_out, kH, kW,
-                           stride_h, stride_w, pad_h, pad_w, dil_h, dil_w, 1, dWt);
+    ::brotensor::gpu::conv2d_backward_weight(X, dY, N, C_in, H, W, C_out, kH, kW,
+                                             stride_h, stride_w, pad_h, pad_w, dil_h, dil_w, 1, dWt);
 }
 
 namespace {
@@ -272,7 +273,7 @@ void resblock_backward(const Tensor& X,
     conv2d_backward_weight(h3, dY, N, C_out, H, Wd,
                                C_out, 3, 3, 1, 1, 1, 1, 1, 1, dW2);
     if (db2) {
-        conv2d_backward_bias(dY, N, C_out, H, Wd, *db2);
+        ::brotensor::gpu::conv2d_backward_bias(dY, N, C_out, H, Wd, *db2);
     }
 
     Tensor dh3_pre_silu = Tensor::empty_on(Device::Metal, 0, 0);
@@ -290,7 +291,7 @@ void resblock_backward(const Tensor& X,
         if (has_N) {
             launch_sum_hw_per_NC(dt, dh2, *dt_emb_shift, N, C_out, spatial);
         } else {
-            conv2d_backward_bias(dh2, N, C_out, H, Wd, *dt_emb_shift);
+            ::brotensor::gpu::conv2d_backward_bias(dh2, N, C_out, H, Wd, *dt_emb_shift);
         }
     }
 
@@ -300,7 +301,7 @@ void resblock_backward(const Tensor& X,
     conv2d_backward_weight(h1, dh2, N, C_in, H, Wd,
                                C_out, 3, 3, 1, 1, 1, 1, 1, 1, dW1);
     if (db1) {
-        conv2d_backward_bias(dh2, N, C_out, H, Wd, *db1);
+        ::brotensor::gpu::conv2d_backward_bias(dh2, N, C_out, H, Wd, *db1);
     }
 
     Tensor dh1_pre_silu = Tensor::empty_on(Device::Metal, 0, 0);
@@ -323,7 +324,7 @@ void resblock_backward(const Tensor& X,
                                        C_out, 1, 1, 1, 1, 0, 0, 1, 1, *dWskip);
         }
         if (dbskip) {
-            conv2d_backward_bias(dY, N, C_out, H, Wd, *dbskip);
+            ::brotensor::gpu::conv2d_backward_bias(dY, N, C_out, H, Wd, *dbskip);
         }
         add_inplace(dX, dX_skip);
     }

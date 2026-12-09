@@ -1,8 +1,8 @@
 #pragma once
 
-// Internal entry points of the spatial family, shared by the op files that
-// compose them (ops_conv.cpp, ops_diffusion.cpp's ResBlock) and by the
-// tests / benchmark.
+// Vulkan's internal convolution entry, for the op files that compose it
+// (ops_diffusion.cpp's ResBlock, ops_audio.cpp, ops_quant.cpp's INT8
+// convolution) and the tests / benchmark.
 
 #include "device.h"
 
@@ -30,9 +30,7 @@ void conv2d(DeviceCtx& d, const Conv2dArgs& a);
 // Which kernel conv2d() uses for `a`: "coopmat", "simt" or "direct".
 const char* conv2d_path(DeviceCtx& d, const Conv2dArgs& a);
 
-// Test / benchmark hook, process-wide: 0 = automatic, 1 = never the
-// cooperative-matrix kernel (SIMT implicit GEMM), 2 = always the direct
-// kernel (also conv_transpose2d's direct gather instead of its GEMM form).
+// gpu::set_conv_override (src/gpu/conv.h), for the Vulkan tests and benches.
 void set_conv_override(int mode);
 
 }  // namespace brotensor::detail::vulkan

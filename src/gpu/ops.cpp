@@ -21,6 +21,8 @@ void fill_vtable(detail::OpsVTable& v) {
     fill_vtable_attention_flash(v);
     fill_vtable_attention_flash_bwd(v);
     fill_vtable_diffusion(v);
+    fill_vtable_conv(v);
+    fill_vtable_vision(v);
 }
 
 }  // namespace brotensor::gpu

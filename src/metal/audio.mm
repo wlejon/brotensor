@@ -10,6 +10,7 @@
 
 #include "mtl_mir_cache.h"
 
+#include "../gpu/ops.h"
 #include "../vulkan/shaders/op_codes.h"
 
 #include <brotensor/ops.h>
@@ -30,11 +31,6 @@ namespace brotensor::detail::metal {
 using metal_impl::buffer_for;
 using metal_impl::buffer_offset_for;
 
-void conv2d_forward(const Tensor& X, const Tensor& Wt, const Tensor* bias,
-                    int N, int C_in, int H, int W, int C_out, int kH, int kW,
-                    int stride_h, int stride_w, int pad_h, int pad_w,
-                    int dil_h, int dil_w, int groups, Tensor& Y);
-void conv2d_backward_bias(const Tensor& dY, int N, int C_out, int H_out, int W_out, Tensor& dB);
 void copy_d2d_strided(const Tensor& src, int src_off, int src_pitch, Tensor& dst,
                       int dst_off, int dst_pitch, int width, int height);
 
@@ -253,13 +249,13 @@ void conv_transpose1d_backward_input(const Tensor& Wt, const Tensor& dY, int N, 
     if (N == 0 || C_in * L == 0) return;
     const int Lc = (L_out + 2 * padding - dilation * (kL - 1) - 1) / stride + 1;
     if (Lc == L) {
-        metal::conv2d_forward(dY, Wt, nullptr, N, C_out, 1, L_out, C_in, 1, kL,
-                              1, stride, 0, padding, 1, dilation, groups, dX);
+        ::brotensor::gpu::conv2d_forward(dY, Wt, nullptr, N, C_out, 1, L_out, C_in, 1, kL,
+                                         1, stride, 0, padding, 1, dilation, groups, dX);
         return;
     }
     Tensor t = Tensor::empty_on(dY.device, N, C_in * Lc, dY.dtype);
-    metal::conv2d_forward(dY, Wt, nullptr, N, C_out, 1, L_out, C_in, 1, kL,
-                          1, stride, 0, padding, 1, dilation, groups, t);
+    ::brotensor::gpu::conv2d_forward(dY, Wt, nullptr, N, C_out, 1, L_out, C_in, 1, kL,
+                                     1, stride, 0, padding, 1, dilation, groups, t);
     metal::copy_d2d_strided(t, 0, Lc, dX, 0, L, L, N * C_in);
 }
 
@@ -295,7 +291,7 @@ void conv_transpose1d_backward_bias(const Tensor& dY, int N, int C_out, int L_ou
          "dB shape must be (C_out, 1) of dY's dtype");
     need(op, dY.rows == N && dY.cols == static_cast<long long>(C_out) * L_out,
          "dY shape must be (N, C_out*L_out)");
-    metal::conv2d_backward_bias(dY, N, C_out, 1, L_out, dB);
+    ::brotensor::gpu::conv2d_backward_bias(dY, N, C_out, 1, L_out, dB);
 }
 
 void causal_conv1d_update(const Tensor& X, const Tensor& Wt, const Tensor* bias, int N, int C,

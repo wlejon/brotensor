@@ -6,6 +6,7 @@
 //   vq_encode_{forward,backward}, fsq_quantize_{forward,backward}
 
 #include "cu_mir_cache.h"
+#include "../gpu/ops.h"
 #include "../kernels/mir_audio.h"
 #include "../vulkan/shaders/op_codes.h"
 
@@ -25,12 +26,8 @@ namespace brotensor::detail::cuda {
 using ::brotensor::Dtype;
 using ::brotensor::Tensor;
 
-// Defined in conv2d.cu / concat.cu / matmul.cu / ops_elementwise.cpp.
-void conv2d_forward(const Tensor& X, const Tensor& Wt, const Tensor* bias,
-                    int N, int C_in, int H, int W, int C_out, int kH, int kW,
-                    int stride_h, int stride_w, int pad_h, int pad_w,
-                    int dil_h, int dil_w, int groups, Tensor& Y);
-void conv2d_backward_bias(const Tensor& dY, int N, int C_out, int H_out, int W_out, Tensor& dB);
+using ::brotensor::gpu::conv2d_backward_bias;
+using ::brotensor::gpu::conv2d_forward;
 
 namespace {
 
