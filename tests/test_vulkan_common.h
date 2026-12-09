@@ -176,7 +176,16 @@ inline bool expect_scaled(const std::vector<float>& got, const std::vector<float
 
 inline bool expect_equal_bits(const void* a, const void* b, std::size_t n, const std::string& tag) {
     if (std::memcmp(a, b, n) != 0) {
-        std::printf("  FAIL  %s: bytes differ\n", tag.c_str());
+        const auto* pa = static_cast<const unsigned char*>(a);
+        const auto* pb = static_cast<const unsigned char*>(b);
+        std::size_t i = 0;
+        while (pa[i] == pb[i]) ++i;
+        std::size_t diffs = 0;
+        for (std::size_t j = 0; j < n; ++j) diffs += pa[j] != pb[j];
+        // The first differing byte and the 16-bit words around it.
+        const std::size_t w = i & ~std::size_t(1);
+        std::printf("  FAIL  %s: %zu bytes differ, first at byte %zu (got %02x%02x, want %02x%02x)\n", tag.c_str(),
+                    diffs, i, pa[w + 1 < n ? w + 1 : w], pa[w], pb[w + 1 < n ? w + 1 : w], pb[w]);
         ++failures();
         return false;
     }

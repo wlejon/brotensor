@@ -276,6 +276,20 @@ void test_cast() {
                               1.00390625f, 1.01171875f, 1e-30f};
     v.insert(v.end(), std::begin(specials), std::end(specials));
     const int n = static_cast<int>(v.size());
+    // A NaN is any NaN: the payload a GPU conversion writes is its own.
+    auto canon16 = [](std::vector<std::uint16_t> x, bool bf) {
+        for (auto& e : x) {
+            const bool nan = bf ? ((e & 0x7f80u) == 0x7f80u && (e & 0x7fu)) : ((e & 0x7c00u) == 0x7c00u && (e & 0x3ffu));
+            if (nan) e = 0x7fffu;
+        }
+        return x;
+    };
+    auto canon32 = [](std::vector<float> x) {
+        for (auto& e : x) {
+            if (std::isnan(e)) e = std::numeric_limits<float>::quiet_NaN();
+        }
+        return x;
+    };
     std::vector<std::uint16_t> f16(v.size()), bf16(v.size());
     for (std::size_t i = 0; i < v.size(); ++i) {
         f16[i] = brotensor::fp32_to_fp16_bits(v[i]);
@@ -285,30 +299,35 @@ void test_cast() {
     Tensor h, b, back32, h2b, b2h;
     brotensor::cast(x32, h, Dtype::FP16);
     brotensor::cast(x32, b, Dtype::BF16);
-    const auto hb = h.to_host_vector_fp16();
-    const auto bb = b.to_host_vector_bf16();
-    expect_equal_bits(hb.data(), f16.data(), f16.size() * 2, "cast f32->f16 bit-exact (RNE, specials)");
-    expect_equal_bits(bb.data(), bf16.data(), bf16.size() * 2, "cast f32->bf16 bit-exact (RNE, specials)");
+    const auto hb = canon16(h.to_host_vector_fp16(), false);
+    const auto bb = canon16(b.to_host_vector_bf16(), true);
+    const auto f16c = canon16(f16, false), bf16c = canon16(bf16, true);
+    expect_equal_bits(hb.data(), f16c.data(), f16c.size() * 2, "cast f32->f16 (RNE, specials)");
+    expect_equal_bits(bb.data(), bf16c.data(), bf16c.size() * 2, "cast f32->bf16 (RNE, specials)");
 
     brotensor::cast(h, back32, Dtype::FP32);
     std::vector<float> want(v.size());
     for (std::size_t i = 0; i < v.size(); ++i) want[i] = brotensor::fp16_bits_to_fp32(f16[i]);
-    auto got = back32.to_host_vector();
-    expect_equal_bits(got.data(), want.data(), want.size() * 4, "cast f16->f32 bit-exact");
+    auto got = canon32(back32.to_host_vector());
+    want = canon32(want);
+    expect_equal_bits(got.data(), want.data(), want.size() * 4, "cast f16->f32");
     brotensor::cast(b, back32, Dtype::FP32);
     for (std::size_t i = 0; i < v.size(); ++i) want[i] = brotensor::bf16_bits_to_fp32(bf16[i]);
-    got = back32.to_host_vector();
-    expect_equal_bits(got.data(), want.data(), want.size() * 4, "cast bf16->f32 bit-exact");
+    got = canon32(back32.to_host_vector());
+    want = canon32(want);
+    expect_equal_bits(got.data(), want.data(), want.size() * 4, "cast bf16->f32");
 
     brotensor::cast(h, h2b, Dtype::BF16);
     brotensor::cast(b, b2h, Dtype::FP16);
     std::vector<std::uint16_t> want16(v.size());
     for (std::size_t i = 0; i < v.size(); ++i) want16[i] = brotensor::fp32_to_bf16_bits(brotensor::fp16_bits_to_fp32(f16[i]));
-    auto g16 = h2b.to_host_vector_bf16();
-    expect_equal_bits(g16.data(), want16.data(), want16.size() * 2, "cast f16->bf16 bit-exact");
+    auto g16 = canon16(h2b.to_host_vector_bf16(), true);
+    want16 = canon16(want16, true);
+    expect_equal_bits(g16.data(), want16.data(), want16.size() * 2, "cast f16->bf16");
     for (std::size_t i = 0; i < v.size(); ++i) want16[i] = brotensor::fp32_to_fp16_bits(brotensor::bf16_bits_to_fp32(bf16[i]));
-    g16 = b2h.to_host_vector_fp16();
-    expect_equal_bits(g16.data(), want16.data(), want16.size() * 2, "cast bf16->f16 bit-exact");
+    g16 = canon16(b2h.to_host_vector_fp16(), false);
+    want16 = canon16(want16, false);
+    expect_equal_bits(g16.data(), want16.data(), want16.size() * 2, "cast bf16->f16");
 
     Tensor same;
     brotensor::cast(x32, same, Dtype::FP32);
