@@ -4,7 +4,7 @@
 #include "cuda_driver.h"
 #include "cuda_profile.h"
 #include "detail/cuda_check.h"
-#include "../vulkan/shaders/op_codes.h"
+#include "../kernels/op_codes.h"
 
 #include <brotensor/ops/activation.h>
 #include <brotensor/ops/elementwise.h>

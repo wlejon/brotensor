@@ -3,7 +3,7 @@
 #include "detail/device.h"
 #include "detail/kernels.h"
 #include "vk_mir_cache.h"
-#include "shaders/op_codes.h"
+#include "../kernels/op_codes.h"
 #include "../jit/kernel_disk_cache.h"
 
 #include <brotensor/kernel_cache.h>

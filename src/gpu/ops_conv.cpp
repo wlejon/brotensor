@@ -113,7 +113,17 @@ void conv2d(Conv2d p) {
         conv2d(p);
         return;
     }
-    if (p.accum) fail(p.op, "accumulating direct convolution");
+    if (p.accum) {
+        // The direct kernel stores: it writes a temporary that is added in.
+        const int cols = p.cout * p.ho * p.wo;
+        Tensor r = Tensor::empty_on(p.dev, p.n, cols, p.dt);
+        Tensor y = Tensor::view(p.dev, p.y, p.n, cols, p.dt);
+        p.y = r.data;
+        p.accum = false;
+        conv2d(p);
+        add_inplace(y, r);
+        return;
+    }
     Direct d;
     d.x = p.x; d.w = p.w; d.y = p.y; d.bias = p.bias;
     d.n = p.n; d.cin = p.cin; d.h = p.h; d.wd = p.wd; d.cout = p.cout; d.ho = p.ho; d.wo = p.wo;

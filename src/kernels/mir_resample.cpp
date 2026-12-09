@@ -1,7 +1,7 @@
 #include "mir_resample.h"
 
 #include "mir_math.h"
-#include "../vulkan/shaders/op_codes.h"
+#include "op_codes.h"
 
 #include <array>
 #include <limits>

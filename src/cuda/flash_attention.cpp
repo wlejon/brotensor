@@ -13,7 +13,7 @@
 #include <brotensor/runtime.h>
 
 #include "../gpu/attention.h"
-#include "../vulkan/shaders/op_codes.h"
+#include "../kernels/op_codes.h"
 #include "cu_mir_cache.h"
 #include "cuda_driver.h"
 #include "decode_gqa.h"

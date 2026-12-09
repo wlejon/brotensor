@@ -44,6 +44,8 @@ void fill_vtable_vision(detail::OpsVTable& v);
 void fill_vtable_quant(detail::OpsVTable& v);
 void fill_vtable_audio(detail::OpsVTable& v);
 void fill_vtable_spectral(detail::OpsVTable& v);
+void fill_vtable_filtered_lrelu(detail::OpsVTable& v);
+void fill_vtable_resblock(detail::OpsVTable& v);
 
 // pad1d of rows single-channel rows of length L (the STFT's centring); no
 // argument checks beyond the kernel's.

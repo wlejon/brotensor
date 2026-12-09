@@ -7,9 +7,7 @@
 // with the Metal AllocVTable, and hands the pair to the dispatcher.
 //
 // The ops written once for every GPU backend (src/gpu) fill the slots left
-// null here. The filtered_lrelu pair are the fused kernels in
-// filtered_lrelu.mm, which hand the configs they do not cover to the bias_act
-// + upfirdn2d composite.
+// null here.
 
 #include <brotensor/detail/dispatch.h>
 #include <brotensor/detail/op_table.h>
@@ -95,14 +93,6 @@ extern "C" void brotensor_probe_and_register_metal() {
 
     OpsVTable ops{};   // zero-init: every slot starts as nullptr
 
-    ops.mse_scalar                                  = &dm::mse_scalar;
-    ops.softmax_xent_segment                        = &dm::softmax_xent_segment;
-    ops.resblock_backward                           = &dm::resblock_backward;
-    ops.resblock_forward                            = &dm::resblock_forward;
-    ops.resblock_forward_int8w_fp16                 = &dm::resblock_forward_int8w_fp16;
-    // StyleGAN3-R synthesis surface.
-    ops.filtered_lrelu_forward                      = &dm::filtered_lrelu_forward;
-    ops.filtered_lrelu_backward                     = &dm::filtered_lrelu_backward;
 
     ::brotensor::gpu::register_launcher(::brotensor::DeviceType::Metal, &dm::launch_mir);
     ::brotensor::gpu::register_gemm(::brotensor::DeviceType::Metal, &dm::gemm_entry);

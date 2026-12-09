@@ -1,7 +1,7 @@
 #include "mir_scatter.h"
 #include "mir_common.h"
 
-#include "../vulkan/shaders/op_codes.h"
+#include "op_codes.h"
 
 #include <cstdint>
 #include <vector>

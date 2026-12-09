@@ -6,7 +6,7 @@
 // static threadgroup allocation sizes against Metal's 32 KiB limit.
 
 #include "../src/kernels/mir_key.h"
-#include "../src/vulkan/shaders/op_codes.h"
+#include "../src/kernels/op_codes.h"
 
 #include <brass/mir/gpu_opt.hpp>
 #include <brass/mir/module.hpp>
@@ -154,12 +154,6 @@ int main() {
          "threadgroup_barrier"},
         {"ConvSimt fp32 3x3",
          MirKey{MirKind::ConvSimt, 0u, Dtype::FP32, Dtype::FP32, 1, Dtype::FP32, 1 | 4, conv_aux},
-         "threadgroup_barrier"},
-        {"ConvAux resblock_add_shift bf16",
-         MirKey{MirKind::ConvAux, 5u, Dtype::BF16, Dtype::FP32, 1, Dtype::FP32, 1, 0},
-         "kernel void"},
-        {"ConvAux resblock_sum_hw fp16",
-         MirKey{MirKind::ConvAux, 6u, Dtype::FP16, Dtype::FP32, 1, Dtype::FP32, 0, 0},
          "threadgroup_barrier"},
         {"ConvAux splitk_fold_accum bf16",
          MirKey{MirKind::ConvAux, 7u, Dtype::BF16, Dtype::FP32, 1, Dtype::FP32, 0, 0},

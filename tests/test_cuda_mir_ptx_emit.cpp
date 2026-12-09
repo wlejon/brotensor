@@ -6,7 +6,7 @@
 
 #include "../src/cuda/cu_mir_cache.h"
 #include "../src/jit/kernel_disk_cache.h"
-#include "../src/vulkan/shaders/op_codes.h"
+#include "../src/kernels/op_codes.h"
 
 #include <brass/mir/gpu_opt.hpp>
 #include <brass/mir/module.hpp>

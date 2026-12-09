@@ -6,7 +6,7 @@
 #include "kernels/mir_fa_cm.h"
 #include "kernels/mir_gemm_cm.h"
 #include "kernels/mir_gemm_simt.h"
-#include "vulkan/shaders/op_codes.h"
+#include "kernels/op_codes.h"
 #include <brass/mir/function.hpp>
 #include <brass/mir/module.hpp>
 #include <brass/target/spirv_target.hpp>

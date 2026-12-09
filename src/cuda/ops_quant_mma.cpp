@@ -10,7 +10,7 @@
 #include "../gpu/conv.h"
 #include "../gpu/quant.h"
 #include "../kernels/mir_gemm_quant_mma.h"
-#include "../vulkan/shaders/op_codes.h"
+#include "../kernels/op_codes.h"
 
 #include <atomic>
 #include <cstdint>

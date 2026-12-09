@@ -8,7 +8,7 @@
 
 #include "../gpu/conv.h"
 #include "../gpu/launch.h"
-#include "../vulkan/shaders/op_codes.h"
+#include "../kernels/op_codes.h"
 
 #include <algorithm>
 #include <cstdint>

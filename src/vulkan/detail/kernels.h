@@ -7,7 +7,7 @@
 // under std430 (uint64_t fields first, 8-byte aligned; sizeof rounds to 8).
 
 #include "device.h"
-#include "op_codes.h"
+#include "../../kernels/op_codes.h"
 
 #include <brotensor/tensor.h>
 

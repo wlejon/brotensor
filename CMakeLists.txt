@@ -125,7 +125,6 @@ endif()
 
 file(GLOB_RECURSE _brotensor_kernel_fp_inputs CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/kernels/*"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/shaders/op_codes.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/jit/gpu_mir*"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/jit/ptx_emit*"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/jit/spirv_emit*"
@@ -340,6 +339,8 @@ elseif(TARGET brass)
         src/gpu/ops_quant.cpp
         src/gpu/ops_audio.cpp
         src/gpu/ops_spectral.cpp
+        src/gpu/ops_filtered_lrelu.cpp
+        src/gpu/ops_resblock.cpp
         src/gpu/ops_norm.cpp
         src/kernels/mir_build.cpp
         src/kernels/mir_math.cpp
@@ -419,11 +420,9 @@ if(BROTENSOR_WITH_CUDA)
         src/cuda/gemm_entry.cpp
         src/cuda/fp16_matmul.cpp
         src/cuda/cu_mir_cache.cpp
-        src/cuda/ops_norm.cpp
         src/cuda/ops_gemm_mir.cpp
         src/cuda/ops_gemm_mma_mir.cpp
         src/cuda/ops_fa_mir.cpp
-        src/cuda/ops_xent.cpp
         src/cuda/conv2d.cpp
         src/cuda/conv2d_wmma.cpp
         src/cuda/ops_quant_mma.cpp
@@ -434,9 +433,7 @@ if(BROTENSOR_WITH_CUDA)
         src/cuda/flash_attention_backward.cpp
         src/cuda/gemm_mma.cpp
         src/cuda/gemm_skinny.cpp
-        src/cuda/resblock.cpp
         src/cuda/decode_gqa.cpp
-        src/cuda/ops_filtered_lrelu.cpp
         src/cuda/register.cpp
         src/cuda/cuda_driver.cpp
         src/cuda/cuda_profile.cpp
@@ -477,12 +474,9 @@ if(BROTENSOR_WITH_METAL)
         src/metal/fp16_matmul.mm
         src/metal/gemm_entry.mm
         src/metal/gemm_fp32.mm
-        src/metal/loss.mm
         src/metal/conv2d.mm
         src/metal/flash_attention.mm
         src/metal/flash_attention_backward.mm
-        src/metal/resblock.mm
-        src/metal/filtered_lrelu.mm
         src/metal/kernel_interop_mtl.mm
         src/metal/register.mm
     )

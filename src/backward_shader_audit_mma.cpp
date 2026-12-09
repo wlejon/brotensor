@@ -18,7 +18,7 @@
 #include "kernels/mir_gemm_skinny.h"
 #include "kernels/mir_gemm_splitk.h"
 #include "kernels/mir_linear_bwd.h"
-#include "vulkan/shaders/op_codes.h"
+#include "kernels/op_codes.h"
 
 #include <brass/mir/gpu_opt.hpp>
 #include <brass/mir/module.hpp>
@@ -151,13 +151,9 @@ void audit_mma_and_aux_mir_kernels(
     };
 
     // 1. Portable auxiliary / compute kernels (SPIR-V + MSL + PTX)
-    for (std::uint32_t op : {5u, 6u, 7u}) {
-        const Dtype dt = op == 7u ? Dtype::FP32 : Dtype::FP16;
-        const std::string n = "conv_aux_op" + std::to_string(op);
-        run_mir(n.c_str(), wg256, [op, dt](brass::Module& m) {
-            return kernels::build_conv_aux_mir(m, op, dt, 1u);
-        });
-    }
+    run_mir("conv_aux_op7", wg256, [](brass::Module& m) {
+        return kernels::build_conv_aux_mir(m, 7u, Dtype::FP32, 1u);
+    });
 
     {
         constexpr std::uint64_t aux =

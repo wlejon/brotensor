@@ -14,7 +14,6 @@ endif()
 
 file(GLOB_RECURSE _files RELATIVE "${BROTENSOR_ROOT}"
     "${BROTENSOR_ROOT}/src/kernels/*"
-    "${BROTENSOR_ROOT}/src/vulkan/shaders/op_codes.h"
     "${BROTENSOR_ROOT}/src/jit/gpu_mir*"
     "${BROTENSOR_ROOT}/src/jit/ptx_emit*"
     "${BROTENSOR_ROOT}/src/jit/spirv_emit*"

@@ -1,7 +1,7 @@
 #include "mir_key.h"
 
 #include "mir_common.h"
-#include "../vulkan/shaders/op_codes.h"
+#include "op_codes.h"
 
 #include "mir_attn_small.h"
 #include "mir_audio.h"

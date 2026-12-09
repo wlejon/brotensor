@@ -1,7 +1,6 @@
 #pragma once
 
-// Vulkan's internal convolution entry, for the op files that compose it
-// (ops_diffusion.cpp's ResBlock) and the tests / benchmark.
+// Vulkan's internal convolution entry, for the tests and the benchmark.
 
 #include "device.h"
 

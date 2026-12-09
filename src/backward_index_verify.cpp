@@ -46,7 +46,7 @@
 #include "kernels/mir_scatter.h"
 #include "kernels/mir_vision.h"
 #include "kernels/mir_xent.h"
-#include "vulkan/shaders/op_codes.h"
+#include "kernels/op_codes.h"
 
 #include <brass/codegen/kernel_jit.hpp>
 #include <brass/mir/builder.hpp>

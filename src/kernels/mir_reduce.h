@@ -1,8 +1,7 @@
 #pragma once
 
 // Backend-neutral brass MIR kernels for row/column reductions (`sum_rows`,
-// `argmax_rows`, `sum_cols`). Replaces src/vulkan/shaders/{reduce_rows,sum_cols}.comp
-// and parallel CUDA/Metal kernels cleanly via a single source.
+// `argmax_rows`, `sum_cols`).
 
 #include <brotensor/tensor.h>
 

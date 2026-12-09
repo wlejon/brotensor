@@ -1,6 +1,6 @@
 #pragma once
 
-// Skinny decode GEMV MIR builder replacing src/vulkan/shaders/gemv.comp:
+// Skinny decode GEMV MIR builder:
 //   Y(MB, *) from X(MB, K) and W(N, K) (NT layout, MB in 1..8)
 //   Params: (ptr a, ptr b, ptr c, ptr bias,
 //            i32 m, i32 n, i32 k, i32 lda, i32 ldb, i32 ldc, i32 half_n)

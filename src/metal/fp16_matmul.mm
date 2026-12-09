@@ -11,7 +11,7 @@
 #include "fp16_matmul.h"
 #include "mtl_mir_cache.h"
 
-#include "../vulkan/shaders/op_codes.h"
+#include "../kernels/op_codes.h"
 
 #import "internal.h"
 

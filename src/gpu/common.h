@@ -4,7 +4,7 @@
 // dtype and size checks, output resizing, and the launch shorthand.
 
 #include "launch.h"
-#include "../vulkan/shaders/op_codes.h"
+#include "../kernels/op_codes.h"
 
 #include <brotensor/tensor.h>
 

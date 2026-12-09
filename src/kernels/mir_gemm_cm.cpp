@@ -4,7 +4,7 @@
 #include "mir_coop_common.h"
 #include "mir_math.h"
 #include "mir_quant_helpers.h"
-#include "../vulkan/shaders/op_codes.h"
+#include "op_codes.h"
 
 #include <array>
 #include <stdexcept>

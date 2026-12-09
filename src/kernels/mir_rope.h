@@ -1,7 +1,7 @@
 #pragma once
 
 // Backend-neutral brass MIR kernel for RoPE (THETA, TABLE, PERHEAD, PACKED,
-// MROPE), matching src/vulkan/shaders/rope.comp + math_acc.glsl accuracy.
+// MROPE).
 
 #include <brotensor/tensor.h>
 

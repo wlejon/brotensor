@@ -17,9 +17,6 @@ namespace brotensor::detail::cuda {
 void register_cuda_graph_backend();
 void register_cuda_interop_backend();
 void register_cuda_side_stream_backend();
-void fill_cuda_vtable_norms          (::brotensor::detail::OpsVTable&);
-void fill_cuda_vtable_loss_legacy    (::brotensor::detail::OpsVTable&);
-void fill_cuda_vtable_filtered_lrelu (::brotensor::detail::OpsVTable&);
 void flash_entry(const ::brotensor::gpu::AttnProblem& p);
 void flash_bwd_entry(const ::brotensor::gpu::FlashBwd& p);
 bool conv_entry(const ::brotensor::gpu::Conv2d& p);
@@ -64,9 +61,6 @@ extern "C" void brotensor_probe_and_register_cuda() {
     using ::brotensor::detail::OpsVTable;
 
     OpsVTable ops{};
-    dc::fill_cuda_vtable_norms(ops);
-    dc::fill_cuda_vtable_loss_legacy(ops);
-    dc::fill_cuda_vtable_filtered_lrelu(ops);
     ::brotensor::gpu::register_launcher(DeviceType::CUDA, &dc::launch_mir, &dc::mir_caps);
     ::brotensor::gpu::register_gemm(DeviceType::CUDA, &dc::gemm_entry);
     ::brotensor::gpu::register_flash(DeviceType::CUDA, &dc::flash_entry, &dc::flash_bwd_entry);

@@ -68,7 +68,6 @@ function(brotensor_vulkan_add_backend)
     endif()
 
     set(_src "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan")
-    set(_shader_dir "${_src}/shaders")
     set(_jit "${_BROTENSOR_VULKAN_ROOT}/src/jit")
 
     brotensor_vulkan_prepare(REQUIRE_HEADERS)
@@ -95,10 +94,9 @@ function(brotensor_vulkan_add_backend)
         ${_src}/ops_attention.cpp
         ${_src}/ops_fa_bwd.cpp
         ${_src}/ops_conv.cpp
-        ${_src}/ops_diffusion.cpp
         ${_src}/ops_quant.cpp
     )
-    target_include_directories(brotensor_vulkan PRIVATE "${_src}" "${_shader_dir}")
+    target_include_directories(brotensor_vulkan PRIVATE "${_src}")
     target_link_libraries(brotensor_vulkan PUBLIC brotensor_core
         PRIVATE "$<BUILD_INTERFACE:${_vk_headers}>" "$<BUILD_INTERFACE:brass>" ${CMAKE_DL_LIBS})
     if(BROTENSOR_VULKAN_INCLUDE_DIR AND NOT _vk_headers)
@@ -119,7 +117,7 @@ function(brotensor_vulkan_add_backend)
     # headers through this; nothing installed or shipped uses it.
     add_library(brotensor_vulkan_internal INTERFACE)
     target_include_directories(brotensor_vulkan_internal INTERFACE
-        "$<BUILD_INTERFACE:${_src}>" "$<BUILD_INTERFACE:${_shader_dir}>")
+        "$<BUILD_INTERFACE:${_src}>")
     target_compile_definitions(brotensor_vulkan_internal INTERFACE VK_NO_PROTOTYPES)
     if(_vk_headers)
         target_link_libraries(brotensor_vulkan_internal INTERFACE "$<BUILD_INTERFACE:${_vk_headers}>")

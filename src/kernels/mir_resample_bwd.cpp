@@ -1,7 +1,7 @@
 #include "mir_resample_bwd.h"
 
 #include "mir_resample.h"
-#include "../vulkan/shaders/op_codes.h"
+#include "op_codes.h"
 
 #include <string>
 #include <utility>

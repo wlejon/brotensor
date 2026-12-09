@@ -1,6 +1,6 @@
 #pragma once
 
-// Direct convolution MIR builder replacing src/vulkan/shaders/conv_direct.comp:
+// Direct convolution MIR builder (MirKind::ConvDirect):
 //   mode 0 = CONVD_FWD   (conv2d / conv3d, NC(T)HW, OI(T)HW grouped weights)
 //   mode 1 = CONVD_TRANS (conv_transpose2d / conv2d_backward_input gather)
 // Params: (ptr x, ptr w, ptr y, ptr bias,
