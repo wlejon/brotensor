@@ -6,7 +6,7 @@
 
 A C++20 tensor and ops library with **one `Tensor` type** and interchangeable backends — CPU (always built), CUDA, Metal, and Vulkan. Every op is device-neutral: write `brotensor::linear_forward(W, b, x, y)` once and it dispatches on the operands' runtime `Device` tag with no `_cpu`/`_gpu` suffixes or host/device template splits.
 
-Shared tensor layer of the [bro ecosystem](https://github.com/wlejon/bro/blob/main/docs/ecosystem.md) (`brolm`, `brodiffusion`, `brosoundml`, `brovisionml`, `brogameagent`, `broimage`, and `bro.tensor`). CPU is plain C++ (AVX2) with a [brass](https://github.com/wlejon/brass) fusion JIT; `src/api/` adds [bronze](https://github.com/wlejon/bronze).
+Shared tensor layer of the [bro ecosystem](https://github.com/wlejon/bro/blob/main/docs/ecosystem.md) (`brolm`, `brodiffusion`, `brosoundml`, `brovisionml`, `brogameagent`, `broimage`, and `bro.tensor`). CPU is plain C++ (AVX2 on x86-64) with a [brass](https://github.com/wlejon/brass) fusion JIT (x86-64 & arm64); `src/api/` adds [bronze](https://github.com/wlejon/bronze).
 
 ## Platforms & backends
 
@@ -78,8 +78,7 @@ Published at **[wlejon.github.io/brotensor](https://wlejon.github.io/brotensor/)
 | [docs/api.md](docs/api.md) | `Tensor` factories/accessors, runtime functions, `safetensors` and `GGUF` loaders |
 | [docs/op-coverage.md](docs/op-coverage.md) | Per-header op surface, backend/dtype coverage matrix, audio ops, test layout |
 | [docs/testing.md](docs/testing.md) | Running tests, `gcov` coverage, GitHub Actions CI, and CodeQL static analysis |
-| [docs/vulkan.md](docs/vulkan.md) | Vulkan backend design (also [docs/vulkan-bf16.md](docs/vulkan-bf16.md)) |
-| [docs/jit_fusion_bench.md](docs/jit_fusion_bench.md) | Trace JIT fusion benchmarks |
+| [docs/vulkan.md](docs/vulkan.md) | Vulkan backend design |
 
 ## Versioning & License
 
