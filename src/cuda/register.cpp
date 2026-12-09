@@ -20,6 +20,7 @@ void register_cuda_side_stream_backend();
 void flash_entry(const ::brotensor::gpu::AttnProblem& p);
 bool conv_entry(const ::brotensor::gpu::Conv2d& p);
 bool quant_entry(const ::brotensor::gpu::QuantLinear& q);
+bool quant_grouped_entry(const ::brotensor::gpu::QuantLinear& q);
 
 const ::brotensor::detail::AllocVTable& cuda_alloc_table();
 void init_async_pool_for_device(int dev);
@@ -71,6 +72,7 @@ extern "C" void brotensor_probe_and_register_cuda() {
     ::brotensor::gpu::register_flash(DeviceType::CUDA, &dc::flash_entry, &dc::flash_bwd_entry);
     ::brotensor::gpu::register_conv(DeviceType::CUDA, &dc::conv_entry);
     ::brotensor::gpu::register_quant(DeviceType::CUDA, &dc::quant_entry);
+    ::brotensor::gpu::register_quant_grouped(DeviceType::CUDA, &dc::quant_grouped_entry);
     ::brotensor::gpu::fill_vtable(ops);
 
     ::brotensor::detail::register_backend(DeviceType::CUDA, ops, dc::cuda_alloc_table());

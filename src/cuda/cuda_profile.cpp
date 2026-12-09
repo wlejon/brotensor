@@ -260,6 +260,9 @@ struct State {
     std::vector<Act> acts;
     std::unordered_map<std::uint32_t, std::uint64_t> ext;  // correlation id -> recs slot + 1
     Clock::time_point host_t0;
+    // records CUPTI delivered without GPU stamps (a long run of graph
+    // replays can outgrow its device-side record buffers)
+    std::uint64_t unstamped = 0;
 };
 
 State& state() {
@@ -287,6 +290,11 @@ void BROTENSOR_CUDAAPI on_buffer_completed(CUcontext, std::uint32_t, std::uint8_
     State& s = state();
     std::vector<Act> acts;
     std::vector<std::pair<std::uint32_t, std::uint64_t>> ext;
+    std::uint64_t unstamped = 0;
+    auto keep = [&](Act&& a) {
+        if (a.start == 0 || a.end < a.start) ++unstamped;
+        else acts.push_back(std::move(a));
+    };
     void* raw = nullptr;
     while (buffer && c.next_record(buffer, valid, &raw) == kCuptiSuccess) {
         const auto* r = static_cast<const std::uint8_t*>(raw);
@@ -302,7 +310,7 @@ void BROTENSOR_CUDAAPI on_buffer_completed(CUcontext, std::uint32_t, std::uint8_
             a.corr = field<std::uint32_t>(r, 92);
             const char* nm = field<const char*>(r, 104);
             a.name = nm ? nm : "?";
-            acts.push_back(std::move(a));
+            keep(std::move(a));
         } else if (kind == kKindMemcpy || kind == kKindMemset) {
             Act a;
             a.kind = kind;
@@ -311,13 +319,14 @@ void BROTENSOR_CUDAAPI on_buffer_completed(CUcontext, std::uint32_t, std::uint8_
             a.start = field<std::uint64_t>(r, 16);
             a.end = field<std::uint64_t>(r, 24);
             a.corr = field<std::uint32_t>(r, 44);
-            acts.push_back(std::move(a));
+            keep(std::move(a));
         } else if (kind == kKindExternalCorrelation) {
             ext.emplace_back(field<std::uint32_t>(r, 16), field<std::uint64_t>(r, 8));
         }
     }
     std::free(buffer);
     std::lock_guard<std::mutex> lk(s.mu);
+    s.unstamped += unstamped;
     s.acts.insert(s.acts.end(), std::make_move_iterator(acts.begin()), std::make_move_iterator(acts.end()));
     for (const auto& [corr, id] : ext) s.ext[corr] = id;
 }
@@ -469,6 +478,7 @@ void session_begin() {
             std::lock_guard<std::mutex> lk(s.mu);
             s.acts.clear();
             s.ext.clear();
+            s.unstamped = 0;
         }
         for (int k : {kKindConcurrentKernel, kKindMemcpy, kKindMemset, kKindExternalCorrelation}) c.enable(k);
         c.enable(kKindDriver);
@@ -522,6 +532,10 @@ std::string session_end(int iterations) {
     appendf(head, "  device   CUDA %s: %d SMs @ %.2f GHz, sm_%d%d\n", dev_name, sms, clk_hz * 1e-9, major, minor);
     appendf(head, "  peaks    FP32 %.1f TFLOP/s, tensor FP16/BF16 -> FP32 %.1f TFLOP/s, DRAM %.0f GB/s\n",
             peak_fp32 * 1e-12, peak_tc * 1e-12, peak_bw * 1e-9);
+    if (s.unstamped > 0)
+        appendf(head, "  lost     %llu records came back without GPU times and are left out: profile fewer "
+                      "graph replays\n",
+                static_cast<unsigned long long>(s.unstamped));
 
     std::vector<Act>& acts = s.acts;
     std::sort(acts.begin(), acts.end(), [](const Act& a, const Act& b) { return a.start < b.start; });

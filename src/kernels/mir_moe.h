@@ -20,5 +20,10 @@ void build_attn_indexed(Ctx& c, const std::vector<Value*>& p, Dtype dt);
 // The device quantizers (mir_quantize.cpp).
 void build_quant_q4k(Ctx& c, const std::vector<Value*>& p, Dtype dt);
 void build_quant_q8_0(Ctx& c, const std::vector<Value*>& p, Dtype dt);
+// The grouped expert linear's plan and unsort (mir_moe_plan.cpp); the plan
+// takes at most kMoePlanMaxExperts experts.
+inline constexpr std::uint32_t kMoePlanMaxExperts = 1024;
+void build_moe_plan(Ctx& c, const std::vector<Value*>& p, Dtype dt);
+void build_moe_unsort(Ctx& c, const std::vector<Value*>& p, Dtype dt);
 
 }  // namespace brotensor::kernels

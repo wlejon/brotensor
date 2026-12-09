@@ -466,6 +466,9 @@ void linear_forward_batched_wq_ex(const Tensor& Wq, const Tensor& scales, const 
     quant_linear(q);
 }
 
+// From this many rows of Idx the expert linear runs grouped (where the backend can).
+constexpr int kGroupedMinRows = 16;
+
 // The expert linear: the GEMV with one (row, slot) pair a grid row, its
 // expert read from Idx on the device (so a captured step replays it).
 void moe_linear(const Tensor& W, int experts, const Tensor& Idx, const Tensor& X, bool swiglu, Tensor& Y) {
@@ -481,6 +484,8 @@ void moe_linear(const Tensor& W, int experts, const Tensor& Idx, const Tensor& X
     ensure(Y, static_cast<int>(pairs), out, X.dtype);
     if (pairs == 0) return;
     q.rows = N;
+    // a prefill's rows share experts: one grouped GEMM reads each expert once
+    if (Idx.rows >= kGroupedMinRows && moe_linear_grouped(q, experts, Idx, X, swiglu, Y)) return;
     q.epi = swiglu ? EPI_SWIGLU : EPI_STORE;
     GemvCfg c = gemv_cfg(q.dev, q.fmt, q.k, 1);
     if (swiglu && c.nr < 2u) c.nr = 2u;

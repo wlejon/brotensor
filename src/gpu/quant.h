@@ -30,12 +30,29 @@ struct QuantLinear {
     void* y = nullptr;            // (b, rows, or rows / 2 for the GLUs), pitch ldy
     int ldy = 0;
     int act = 0, epi = 0;         // LACT_*, EPI_*
+    // grouped: the INT32 (expert, first row, end row) table of `tiles` row
+    // tiles of kGroupedTileRows; w holds the experts' `rows` rows back to back
+    const void* tile_table = nullptr;
+    int tiles = 0;
 };
 
 // A backend's prefill kernel: false when it has none for the problem.
 using QuantFn = bool (*)(const QuantLinear& q);
 void register_quant(DeviceType type, QuantFn fn);
 QuantFn quant_entry(Device dev);
+
+// A backend's grouped expert GEMM (moe_linear's prefill path), y(row) = x(row)
+// @ W_e^T for each tile's rows: false when it has none for the format; with
+// x null it only answers.
+inline constexpr int kGroupedTileRows = 64;
+void register_quant_grouped(DeviceType type, QuantFn fn);
+QuantFn quant_grouped_entry(Device dev);
+
+// moe_linear through the grouped GEMM (q: the experts' weight, rows one
+// expert's): the pairs sorted by expert, their rows gathered, multiplied a
+// tile at a time, and put back in pair order into Y (sized by the caller).
+// False, having done nothing, when the backend has no grouped GEMM for q.
+bool moe_linear_grouped(QuantLinear q, int experts, const Tensor& Idx, const Tensor& X, bool swiglu, Tensor& Y);
 
 // The QuantLinear for W (and its per-row scales for INT8 / FP8): format,
 // shape and row bytes checked; the activation fields are left to the caller.

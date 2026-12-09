@@ -73,6 +73,27 @@ bool quant_entry(const gpu::QuantLinear& q) {
     return true;
 }
 
+// The grouped GEMM: cfg 0's 64-row tiles, each its expert's rows of W.
+bool quant_grouped_entry(const gpu::QuantLinear& q) {
+    static_assert(gpu::kGroupedTileRows == static_cast<int>(kernels::kGemmQuantMmaCfgs[0].bm));
+    if (!supports_sm80() || q.dt != Dtype::FP16) return false;
+    if (q.fmt != QF_Q4K && q.fmt != QF_Q6K && q.fmt != QF_Q8_0) return false;
+    if (!q.x) return true;
+    const int M = q.rows, K = q.k;
+    const int bn = static_cast<int>(kernels::kGemmQuantMmaCfgs[0].bn);
+    const std::uint32_t op = static_cast<std::uint32_t>(q.fmt & 0x0f);
+    CUfunction fn = mir_function({MirKind::GemmQuantMma, op, q.dt, Dtype::FP32, 1, Dtype::FP32, 8u});
+    const std::uintptr_t ptrs[] = {addr(q.x), addr(q.w), addr(q.tile_table), addr(nullptr), addr(q.y)};
+    const std::int32_t ints[] = {q.b, M, K, static_cast<std::int32_t>(q.rowbytes), q.tiles};
+    if (prof::active()) {
+        const double b = q.b, m = M, k = K;
+        prof::work(2.0 * b * m * k, 2.0 * b * (k + m), true);
+    }
+    mir_dispatch_args_3d(fn, static_cast<std::uint32_t>((M + bn - 1) / bn), static_cast<std::uint32_t>(q.tiles), 1u,
+                         kernels::kGemmQuantMmaCfgs[0].threads, ptrs, ints, {});
+    return true;
+}
+
 // The INT8-weight implicit GEMM for the 3x3 (stride 1 or 2) and 1x1 shapes.
 bool conv2d_int8w_mma(const gpu::Conv2d& p) {
     if (p.dt != Dtype::FP16 || p.groups != 1 || p.act != 0 || p.accum || p.dh != 1 || p.dw != 1) return false;

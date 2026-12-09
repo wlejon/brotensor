@@ -236,6 +236,11 @@ BT_PARITY_TEST(moe_linear_q8_shared_x) { run_moe_linear(Dtype::Q8_0, 5, 64, 128,
 BT_PARITY_TEST(moe_linear_q8_swiglu) { run_moe_linear(Dtype::Q8_0, 5, 64, 96, 3, 4, false, true, 0x9109ull); }
 BT_PARITY_TEST(moe_linear_q4k_per_pair) { run_moe_linear(Dtype::Q4_K, 6, 48, 512, 2, 3, true, false, 0x910aull); }
 BT_PARITY_TEST(moe_linear_q4k_swiglu) { run_moe_linear(Dtype::Q4_K, 9, 128, 256, 3, 3, false, true, 0x910bull); }
+// 16+ rows: the grouped GEMM where the backend has one (experts past one
+// 64-row tile, experts with no rows, N off the 64-column tiles)
+BT_PARITY_TEST(moe_linear_grouped_q4k_swiglu) { run_moe_linear(Dtype::Q4_K, 5, 192, 512, 150, 4, false, true, 0x9120ull); }
+BT_PARITY_TEST(moe_linear_grouped_q4k_sparse) { run_moe_linear(Dtype::Q4_K, 40, 96, 256, 20, 2, false, false, 0x9121ull); }
+BT_PARITY_TEST(moe_linear_grouped_q8_per_pair) { run_moe_linear(Dtype::Q8_0, 9, 80, 96, 33, 9, true, false, 0x9122ull); }
 BT_PARITY_TEST(moe_combine_store) { run_combine(4, 9, 70, false, 0x910cull); }
 BT_PARITY_TEST(moe_combine_accumulate) { run_combine(3, 3, 64, true, 0x910dull); }
 BT_PARITY_TEST(quantize_q8_0_roundtrip) { run_roundtrip(Dtype::Q8_0, 0.01f, 0x910eull); }

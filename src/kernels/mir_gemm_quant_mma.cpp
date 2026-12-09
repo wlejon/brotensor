@@ -320,6 +320,22 @@ Function* build_gemm_quant_mma_mir(Module& mod, const GemmQuantMmaSpec& spec) {
     }
     Value* m0 = c.b.build_mul(tile_m, c.i32(bm));
     Value* n0 = c.b.build_mul(tile_n, c.i32(bn));
+    Value* row_end = B;  // X's rows from it on are masked
+    Value* w_base = W;
+    if (spec.grouped) {
+        Value* t3 = c.b.build_mul(by, c.i32(3));
+        Value* e = kb.load_i32(ptr_at(c, scales, t3, 4));
+        m0 = kb.load_i32(ptr_at(c, scales, c.b.build_add(t3, c.i32(1)), 4));
+        row_end = kb.load_i32(ptr_at(c, scales, c.b.build_add(t3, c.i32(2)), 4));
+        BasicBlock* work = c.b.append_block("tile");
+        BasicBlock* empty = c.b.append_block("empty");
+        c.b.build_br_if(c.b.build_sgt(row_end, m0), work, empty);
+        c.b.position_at_end(empty);
+        c.b.build_ret_void();
+        c.b.position_at_end(work);
+        Value* erows = c.b.build_mul(c.b.build_zext_i64(e), c.b.build_zext_i64(M));
+        w_base = c.b.build_add(W, c.b.build_mul(erows, c.b.build_zext_i64(row_bytes)));
+    }
 
     Value* KT = c.b.build_lshr(c.b.build_add(K, c.i32(31)), c.i32(5));
     Value* lane_ch_k = c.b.build_shl(c.b.build_and(tid, c.i32(3)), c.i32(3));
@@ -336,7 +352,7 @@ Function* build_gemm_quant_mma_mir(Module& mod, const GemmQuantMmaSpec& spec) {
         Value* gr = c.b.build_add(m0, row);
         a_g_base[iu] = ptr_2d_i64(c, X, gr, K, c.b.build_shl(ch, c.i32(3)), 1);
         if (!spec.aligned_mnk) {
-            Value* bit = c.b.build_select(c.b.build_slt(gr, B), c.i32(1 << i), c.i32(0));
+            Value* bit = c.b.build_select(c.b.build_slt(gr, row_end), c.i32(1 << i), c.i32(0));
             a_row_mask = c.b.build_or(a_row_mask, bit);
         }
     }
@@ -358,7 +374,7 @@ Function* build_gemm_quant_mma_mir(Module& mod, const GemmQuantMmaSpec& spec) {
         b_row_ok[iu] = ok;
         Value* safe_row = spec.aligned_mnk ? grow : c.b.build_select(ok, grow, c.i32(0));
         b_row_ptr[iu] = c.b.build_add(
-            W, c.b.build_mul(c.b.build_zext_i64(safe_row), c.b.build_zext_i64(row_bytes)));
+            w_base, c.b.build_mul(c.b.build_zext_i64(safe_row), c.b.build_zext_i64(row_bytes)));
         if (spec.fmt == QF_INT8) {
             b_scale[iu] = kb.load_f32(ptr_at(c, scales, safe_row, 4));
         }
@@ -562,7 +578,7 @@ Function* build_gemm_quant_mma_mir(Module& mod, const GemmQuantMmaSpec& spec) {
                     for (int h = 0; h < 2; ++h) {
                         Value* row = c.b.build_add(c.b.build_add(m0, wm_base),
                                                    c.b.build_add(c.i32(i * 16 + h * 8), g));
-                        kb.if_then(c.b.build_slt(row, B), [&] {
+                        kb.if_then(c.b.build_slt(row, row_end), [&] {
                             Value* v0 = c.b.build_vextract_lane(frag, 2 * h);
                             Value* v1 = c.b.build_vextract_lane(frag, 2 * h + 1);
                             if (spec.has_bias) {

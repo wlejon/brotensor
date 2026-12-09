@@ -196,6 +196,7 @@ Function* build_gemm_family(Module& mod, const MirKey& k) {
             spec.has_bias = bit(k, 1u);
             spec.aligned_mnk = bit(k, 2u);
             spec.swizzle_l2 = bit(k, 4u);
+            spec.grouped = bit(k, 8u);
             return build_gemm_quant_mma_mir(mod, spec);
         }
         case MirKind::Conv2dInt8wMma:

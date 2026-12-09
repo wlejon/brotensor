@@ -7,6 +7,7 @@
 
 #include "common.h"
 #include "ops.h"
+#include "quant.h"
 #include "../kernels/mir_moe.h"
 
 #include <algorithm>
@@ -138,6 +139,39 @@ void quantize_gguf(const Tensor& X, Dtype q, Tensor& Y) {
 }
 
 }  // namespace
+
+bool moe_linear_grouped(QuantLinear q, int experts, const Tensor& Idx, const Tensor& X, bool swiglu, Tensor& Y) {
+    constexpr const char* op = "moe_linear";
+    const QuantFn grouped = quant_grouped_entry(q.dev);
+    if (!grouped || experts > static_cast<int>(kernels::kMoePlanMaxExperts) || X.cols != q.k) return false;
+    q.x = nullptr;
+    if (!grouped(q)) return false;
+    const Device dev = X.device;
+    const long long pairs = static_cast<long long>(Idx.rows) * Idx.cols;
+    const int N = q.rows, out = swiglu ? N / 2 : N;
+    const int tiles = static_cast<int>((pairs + kGroupedTileRows - 1) / kGroupedTileRows) + experts;
+    const int xdiv = X.rows == pairs ? 1 : Idx.cols;
+    Tensor xrow = Tensor::empty_on(dev, i32(pairs, op), 1, Dtype::INT32);
+    Tensor inv = Tensor::empty_on(dev, i32(pairs, op), 1, Dtype::INT32);
+    Tensor table = Tensor::empty_on(dev, tiles, 3, Dtype::INT32);
+    launch_args(launch_1d(op, dev, key(MOE_PLAN, Dtype::INT32), 1), {Idx.data, xrow.data, inv.data, table.data},
+                {i32(pairs, op), experts, xdiv, kGroupedTileRows, tiles});
+    Tensor Xs = Tensor::empty_on(dev, i32(pairs, op), X.cols, X.dtype);
+    gather_rows(X, xrow, Xs);
+    Tensor Ys = Tensor::empty_on(dev, i32(pairs, op), N, X.dtype);
+    q.x = Xs.data;
+    q.b = i32(pairs, op);
+    q.ldx = q.k;
+    q.y = Ys.data;
+    q.ldy = N;
+    q.epi = EPI_STORE;
+    q.tile_table = table.data;
+    q.tiles = tiles;
+    grouped(q);
+    launch_args(launch_1d(op, dev, key(MOE_UNSORT, X.dtype), ew_grid(pairs * out)), {Ys.data, inv.data, Y.data},
+                {i32(pairs, op), out, N, swiglu ? 1 : 0});
+    return true;
+}
 
 void fill_vtable_moe(detail::OpsVTable& v) {
     fill(v.quantize_gguf, &quantize_gguf);

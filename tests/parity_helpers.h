@@ -240,9 +240,13 @@ inline int run_all(const char* banner) {
         return 0;
     }
 
+    // BT_PARITY_FILTER: run only the tests whose names contain it
+    const char* filter = std::getenv("BT_PARITY_FILTER");
     int passed = 0;
-    int total = static_cast<int>(registry().size());
+    int total = 0;
     for (const auto& t : registry()) {
+        if (filter && !std::strstr(t.name, filter)) continue;
+        ++total;
         std::fflush(stdout);  // a crash keeps the results so far
         try {
             t.fn();

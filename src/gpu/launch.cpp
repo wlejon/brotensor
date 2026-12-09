@@ -24,6 +24,7 @@ struct Backend {
     FlashBwdFn flash_bwd = nullptr;
     ConvFn conv = nullptr;
     QuantFn quant = nullptr;
+    QuantFn quant_grouped = nullptr;
 };
 
 // Indexed by DeviceType. Written once per backend at registration, before any
@@ -95,6 +96,14 @@ void register_quant(DeviceType type, QuantFn fn) {
 
 QuantFn quant_entry(Device dev) {
     return backend(dev).quant;
+}
+
+void register_quant_grouped(DeviceType type, QuantFn fn) {
+    backends()[static_cast<std::size_t>(type)].quant_grouped = fn;
+}
+
+QuantFn quant_grouped_entry(Device dev) {
+    return backend(dev).quant_grouped;
 }
 
 Caps caps(Device dev) {

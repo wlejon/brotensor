@@ -33,9 +33,14 @@ struct GemmQuantMmaSpec {
     bool has_bias = false;
     bool aligned_mnk = false;   // B % BM == 0 && M % 64 == 0 && K % 32 == 0
     bool swizzle_l2 = false;    // L2 panel swizzle across M/N tiles
+    // Grouped (the GGUF formats, unaligned, no swizzle): W holds experts of M
+    // rows back to back, and the scales slot is an INT32 table of (expert,
+    // first row, end row) per row tile (grid y): the tile's rows of X take
+    // that expert's rows of W, and an empty tile exits at once.
+    bool grouped = false;
 };
 
-// Params: X(0) W(1) scales(2) bias(3) Y(4) | B(5) M(6) K(7) row_bytes(8) grid_m(9)
+// Params: X(0) W(1) scales or tiles(2) bias(3) Y(4) | B(5) M(6) K(7) row_bytes(8) grid_m(9)
 brass::Function* build_gemm_quant_mma_mir(brass::Module& mod, const GemmQuantMmaSpec& spec);
 
 }  // namespace brotensor::kernels
