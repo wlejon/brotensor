@@ -19,7 +19,7 @@
 namespace brotensor::detail::metal {
 
 void linear_forward_batched_ex(const Tensor& W, const Tensor* bias, const Tensor& X, int act,
-                               int epilogue_flags, Tensor* workspace, Tensor& Y);  // linear_ex.mm
+                               int epilogue_flags, Tensor* workspace, Tensor& Y);  // register.mm
 
 namespace {
 

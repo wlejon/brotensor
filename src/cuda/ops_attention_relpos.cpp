@@ -25,8 +25,6 @@ using ::brotensor::Dtype;
 using ::brotensor::Tensor;
 
 // Defined in the other CUDA op files.
-void linear_forward_batched(const Tensor& W, const Tensor& bias, const Tensor& X_BD, Tensor& Y_BD);
-void linear_forward_batched_fp16(const Tensor& W, const Tensor* bias, const Tensor& X_BD, Tensor& Y_BD);
 using ::brotensor::gpu::gather_rows;
 
 namespace {

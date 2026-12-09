@@ -25,6 +25,11 @@ using ::brotensor::gpu::add_inplace;
 using ::brotensor::gpu::cast;
 using ::brotensor::gpu::copy_d2d;
 using ::brotensor::gpu::copy_d2d_strided;
+using ::brotensor::gpu::linear_backward_batched;
+using ::brotensor::gpu::linear_forward_batched;
+using ::brotensor::gpu::linear_forward_batched_ex;
+using ::brotensor::gpu::linear_forward_batched_fp16;
+using ::brotensor::gpu::matmul;
 
 #if BROTENSOR_HAS_BRASS_CUDA_JIT
 // Launch bounds for the tensor-core kernels: the thread count each is built

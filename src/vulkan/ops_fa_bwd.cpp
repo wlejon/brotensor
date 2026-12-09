@@ -40,10 +40,6 @@ using ::brotensor::Tensor;
 
 void flash_attention_forward(const Tensor& Q, const Tensor& K, const Tensor& V, const float* d_mask, int num_heads,
                              bool causal, Tensor& O);                                    // ops_attention.cpp
-void linear_forward_batched_ex(const Tensor& W, const Tensor* bias, const Tensor& X, int act, int epilogue,
-                               Tensor* workspace, Tensor& Y);                            // ops_linear.cpp
-void linear_backward_batched(const Tensor& W, const Tensor& X, const Tensor& dY, Tensor& dX, Tensor& dW,
-                             Tensor& dB);                                                // ops_linear.cpp
 
 namespace {
 

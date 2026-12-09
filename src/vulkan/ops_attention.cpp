@@ -28,9 +28,6 @@ namespace brotensor::detail::vulkan {
 using ::brotensor::Dtype;
 using ::brotensor::Tensor;
 
-void linear_forward_batched_ex(const Tensor& W, const Tensor* bias, const Tensor& X, int act, int epilogue,
-                               Tensor* workspace, Tensor& Y);   // ops_linear.cpp
-
 namespace {
 
 std::atomic<int> g_override{0};

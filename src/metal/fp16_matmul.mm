@@ -35,26 +35,6 @@ constexpr size_t kTiledMin = 1024;
 
 size_t elem_size(::brotensor::Dtype dt) { return dt == ::brotensor::Dtype::FP32 ? 4u : 2u; }
 
-AbtMixed abt_plain(AbtType t, id<MTLBuffer> A, NSUInteger ofs_A, id<MTLBuffer> B, NSUInteger ofs_B,
-                   id<MTLBuffer> C, NSUInteger ofs_C, int batch, int M, int N, int K, uint64_t strideA,
-                   uint64_t strideB, uint64_t strideC, id<MTLBuffer> bias, NSUInteger ofs_bias, bool has_bias,
-                   int act) {
-    AbtMixed g;
-    g.A = A; g.ofs_A = ofs_A; g.lda = static_cast<uint64_t>(K);
-    g.B = B; g.ofs_B = ofs_B; g.ldb = static_cast<uint64_t>(K);
-    g.C = C; g.ofs_C = ofs_C; g.ldc = static_cast<uint64_t>(N);
-    if (has_bias) {
-        g.bias = bias;
-        g.ofs_bias = ofs_bias;
-    }
-    g.M = M; g.N = N; g.K = K < 0 ? 0 : K;
-    g.in = g.out = t;
-    g.act = act;
-    g.batch = batch;
-    g.strideA = strideA; g.strideB = strideB; g.strideC = strideC;
-    return g;
-}
-
 void run_glu_mtl(std::uint32_t glu_op, ::brotensor::Dtype dt_out,
                  id<MTLBuffer> bX, NSUInteger oX, id<MTLBuffer> bY, NSUInteger oY,
                  int rows, int half_n) {
@@ -185,28 +165,6 @@ void run_glu_via_scratch(const AbtMixed& g, std::uint32_t glu_op) {
 }
 
 }  // namespace
-
-void launch_matmul_abt_fp16_ex(id<MTLBuffer> A, NSUInteger ofs_A,
-                               id<MTLBuffer> B, NSUInteger ofs_B,
-                               id<MTLBuffer> C, NSUInteger ofs_C,
-                               int batch, int M, int N, int K,
-                               uint64_t strideA, uint64_t strideB, uint64_t strideC,
-                               id<MTLBuffer> bias, NSUInteger ofs_bias, bool has_bias,
-                               int act) {
-    launch_matmul_abt_mixed(abt_plain(kAbtF16, A, ofs_A, B, ofs_B, C, ofs_C, batch, M, N, K, strideA, strideB,
-                                      strideC, bias, ofs_bias, has_bias, act));
-}
-
-void launch_matmul_abt_bf16_ex(id<MTLBuffer> A, NSUInteger ofs_A,
-                               id<MTLBuffer> B, NSUInteger ofs_B,
-                               id<MTLBuffer> C, NSUInteger ofs_C,
-                               int batch, int M, int N, int K,
-                               uint64_t strideA, uint64_t strideB, uint64_t strideC,
-                               id<MTLBuffer> bias, NSUInteger ofs_bias, bool has_bias,
-                               int act) {
-    launch_matmul_abt_mixed(abt_plain(kAbtBF16, A, ofs_A, B, ofs_B, C, ofs_C, batch, M, N, K, strideA, strideB,
-                                      strideC, bias, ofs_bias, has_bias, act));
-}
 
 AbtType abt_type(::brotensor::Dtype dt) {
     switch (dt) {

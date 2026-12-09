@@ -329,6 +329,7 @@ elseif(TARGET brass)
         src/gpu/ops_gnorm.cpp
         src/gpu/ops_spatial.cpp
         src/gpu/ops_lstm.cpp
+        src/gpu/ops_linear.cpp
         src/gpu/ops_norm.cpp
         src/kernels/mir_build.cpp
         src/kernels/mir_math.cpp
@@ -406,7 +407,6 @@ if(BROTENSOR_WITH_CUDA)
         src/cuda/tensor.cpp
         src/cuda/cuda_graph.cpp
         src/cuda/side_stream_cuda.cpp
-        src/cuda/gemm.cpp
         src/cuda/gemm_entry.cpp
         src/cuda/fp16_matmul.cpp
         src/cuda/cu_mir_cache.cpp
@@ -426,7 +426,6 @@ if(BROTENSOR_WITH_CUDA)
         src/cuda/ops_vision.cpp
         src/cuda/ops_xent.cpp
         src/cuda/register_specialised.cpp
-        src/cuda/ops_batched.cpp
         src/cuda/conv2d.cpp
         src/cuda/conv2d_wmma.cpp
         src/cuda/ops_conv_transpose2d.cpp
@@ -443,10 +442,7 @@ if(BROTENSOR_WITH_CUDA)
         src/cuda/ops_fa_packed_bwd.cpp
         src/cuda/gemm_mma.cpp
         src/cuda/gemm_skinny.cpp
-        src/cuda/ops_linear_ex.cpp
         src/cuda/resblock.cpp
-        src/cuda/matmul.cpp
-        src/cuda/ops_matmul_bwd.cpp
         src/cuda/ops_kv_cache.cpp
         src/cuda/decode_gqa.cpp
         src/cuda/int8_quant.cpp
@@ -487,27 +483,22 @@ if(BROTENSOR_WITH_METAL)
         src/metal/mtl_profile.mm
         src/metal/tensor.mm
         src/metal/kernels.mm
-        src/metal/gemm.mm
         src/metal/mtl_mir_cache.mm
         src/metal/fp16_matmul.mm
         src/metal/gemm_entry.mm
         src/metal/gemm_fp32.mm
-        src/metal/linear_ex.mm
         src/metal/linear_wq.mm
         src/metal/packed_encoder.mm
         src/metal/attention.mm
         src/metal/attention_bwd.mm
         src/metal/loss.mm
         src/metal/vision.mm
-        src/metal/batched_ops.mm
         src/metal/conv2d.mm
         src/metal/conv3d.mm
         src/metal/diffusion.mm
         src/metal/flash_attention.mm
         src/metal/flash_attention_backward.mm
         src/metal/resblock.mm
-        src/metal/matmul.mm
-        src/metal/matmul_backward.mm
         src/metal/kv_cache.mm
         src/metal/int8_quant.mm
         src/metal/audio.mm

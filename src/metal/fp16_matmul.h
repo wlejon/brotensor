@@ -1,10 +1,8 @@
 #pragma once
 
 // Tiled matmuls for C(M,N) = A(M,K) @ B(N,K)^T with FP32 accumulation.
-// Defined in src/metal/fp16_matmul.mm. The FP16 / BF16 _ex launchers back the
-// public matmul_abt op (matmul.mm); the mixed-precision launcher backs the
-// batched linears (gemm.mm, linear_ex.mm) and the attention GEMMs
-// (flash_attention*.mm).
+// Defined in src/metal/fp16_matmul.mm. The mixed-precision launcher backs the
+// gpu::gemm entry (gemm_entry.mm) and the attention GEMMs (flash_attention*.mm).
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -14,29 +12,6 @@
 #include <cstdint>
 
 namespace brotensor::metal_impl {
-
-// Batched A @ B^T with optional per-N bias (shared across the batch) and a
-// fused epilogue activation (act code matches src/cuda/fp16_matmul.cu:
-// 0 none, 1 relu, 2 gelu-tanh, 3 gelu-erf, 4 silu, 5 quick-gelu). Strides are
-// element counts per batch matrix. FP16 storage / FP32 accumulate, on
-// launch_matmul_abt_mixed (so any shape is valid). This backs the public
-// matmul_abt op.
-void launch_matmul_abt_fp16_ex(id<MTLBuffer> A, NSUInteger ofs_A,
-                               id<MTLBuffer> B, NSUInteger ofs_B,
-                               id<MTLBuffer> C, NSUInteger ofs_C,
-                               int batch, int M, int N, int K,
-                               uint64_t strideA, uint64_t strideB, uint64_t strideC,
-                               id<MTLBuffer> bias, NSUInteger ofs_bias, bool has_bias,
-                               int act);
-
-// BF16 twin (BF16 widens to FP32 in the GEMM).
-void launch_matmul_abt_bf16_ex(id<MTLBuffer> A, NSUInteger ofs_A,
-                               id<MTLBuffer> B, NSUInteger ofs_B,
-                               id<MTLBuffer> C, NSUInteger ofs_C,
-                               int batch, int M, int N, int K,
-                               uint64_t strideA, uint64_t strideB, uint64_t strideC,
-                               id<MTLBuffer> bias, NSUInteger ofs_bias, bool has_bias,
-                               int act);
 
 // ── Mixed-precision A @ B^T ─────────────────────────────────────────────────
 //
@@ -48,8 +23,9 @@ void launch_matmul_abt_bf16_ex(id<MTLBuffer> A, NSUInteger ofs_A,
 // FP32 throughout; the output is rounded exactly once. FP16 x FP16 operands
 // ride simdgroup_matrix<half>; any BF16 or FP32 operand widens both to FP32
 // and rides simdgroup_matrix<float>. B may carry its own type (in_B), e.g. an
-// FP16 weight under FP32 activations. bias (N entries, A's type) and act (same
-// codes as above) apply before the epilogue:
+// FP16 weight under FP32 activations. bias (N entries, A's type) and act (0
+// none, 1 relu, 2 gelu-tanh, 3 gelu-erf, 4 silu, 5 quick-gelu) apply before
+// the epilogue:
 //   kAbtStore       C = r
 //   kAbtAccumulate  C = C + r          (C read in the output type)
 //   kAbtGeglu       C[:, j] = r[:, 2j] * gelu_erf(r[:, 2j+1]); N even, C has

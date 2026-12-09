@@ -31,7 +31,6 @@ void conv2d_forward(const Tensor& X, const Tensor& Wt, const Tensor* bias,
                     int stride_h, int stride_w, int pad_h, int pad_w,
                     int dil_h, int dil_w, int groups, Tensor& Y);
 void conv2d_backward_bias(const Tensor& dY, int N, int C_out, int H_out, int W_out, Tensor& dB);
-void matmul(const Tensor& A, const Tensor& B, Tensor& C);
 
 namespace {
 

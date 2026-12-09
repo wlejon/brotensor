@@ -11,17 +11,9 @@ void* cuda_current_stream();
 
 namespace detail::cuda {
 
-void linear_forward_batched_fp16(const ::brotensor::Tensor& W,
-                                 const ::brotensor::Tensor* bias,
-                                 const ::brotensor::Tensor& X_BD,
-                                 ::brotensor::Tensor& Y_BD);
-void linear_backward_batched(const ::brotensor::Tensor& W,
-                             const ::brotensor::Tensor& X_BD,
-                             const ::brotensor::Tensor& dY_BD,
-                             ::brotensor::Tensor& dX_BD,
-                             ::brotensor::Tensor& dW,
-                             ::brotensor::Tensor& dB);
 using ::brotensor::gpu::add_inplace;
+using ::brotensor::gpu::linear_backward_batched;
+using ::brotensor::gpu::linear_forward_batched_fp16;
 void linear_forward_batched_int8w_fp16(const ::brotensor::Tensor& W_int8,
                                        const ::brotensor::Tensor& scales,
                                        const ::brotensor::Tensor* bias,

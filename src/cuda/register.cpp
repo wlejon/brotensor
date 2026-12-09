@@ -20,7 +20,6 @@ void fill_cuda_vtable_conv           (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_deform_conv    (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_conv3d         (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_norms          (::brotensor::detail::OpsVTable&);
-void fill_cuda_vtable_utils          (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_specialised    (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_vocoder        (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_fft            (::brotensor::detail::OpsVTable&);
@@ -35,7 +34,6 @@ void fill_cuda_vtable_noise          (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_modulated_conv2d(::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_filtered_lrelu (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_packed_encoder (::brotensor::detail::OpsVTable&);
-void fill_cuda_vtable_linear_ex      (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_linear_wq      (::brotensor::detail::OpsVTable&);
 
 const ::brotensor::detail::AllocVTable& cuda_alloc_table();
@@ -83,7 +81,6 @@ extern "C" void brotensor_probe_and_register_cuda() {
     dc::fill_cuda_vtable_deform_conv(ops);
     dc::fill_cuda_vtable_conv3d(ops);
     dc::fill_cuda_vtable_norms(ops);
-    dc::fill_cuda_vtable_utils(ops);
     dc::fill_cuda_vtable_specialised(ops);
     dc::fill_cuda_vtable_vocoder(ops);
     dc::fill_cuda_vtable_fft(ops);
@@ -98,7 +95,6 @@ extern "C" void brotensor_probe_and_register_cuda() {
     dc::fill_cuda_vtable_modulated_conv2d(ops);
     dc::fill_cuda_vtable_filtered_lrelu(ops);
     dc::fill_cuda_vtable_packed_encoder(ops);
-    dc::fill_cuda_vtable_linear_ex(ops);
     dc::fill_cuda_vtable_linear_wq(ops);
     ::brotensor::gpu::register_launcher(DeviceType::CUDA, &dc::launch_mir, &dc::mir_caps);
     ::brotensor::gpu::register_gemm(DeviceType::CUDA, &dc::gemm_entry);

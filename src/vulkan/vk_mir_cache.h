@@ -21,6 +21,11 @@ using ::brotensor::gpu::add_inplace;
 using ::brotensor::gpu::cast;
 using ::brotensor::gpu::copy_d2d;
 using ::brotensor::gpu::copy_d2d_strided;
+using ::brotensor::gpu::linear_backward_batched;
+using ::brotensor::gpu::linear_forward_batched;
+using ::brotensor::gpu::linear_forward_batched_ex;
+using ::brotensor::gpu::linear_forward_batched_fp16;
+using ::brotensor::gpu::matmul;
 
 struct MirKernel {
     const brass::target::SpirvKernel* spv = nullptr;

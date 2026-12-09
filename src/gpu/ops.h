@@ -33,6 +33,7 @@ void fill_vtable_sampling(detail::OpsVTable& v);
 void fill_vtable_gnorm(detail::OpsVTable& v);
 void fill_vtable_spatial(detail::OpsVTable& v);
 void fill_vtable_lstm(detail::OpsVTable& v);
+void fill_vtable_linear(detail::OpsVTable& v);
 
 // Shared ops the backends' own op files call directly.
 void add_inplace(Tensor& y, const Tensor& x);
@@ -47,6 +48,16 @@ void copy_d2d_strided(const Tensor& src, int src_off, int src_pitch, Tensor& dst
 // out (X.cols elements of X's dtype) += the column sums of X, FP32
 // accumulation: the bias gradients of the linear ops.
 void column_sum_accumulate(const Tensor& X, Tensor& out);
+
+// The matrix ops other backend op files compose (ops_linear.cpp).
+void matmul(const Tensor& A, const Tensor& B, Tensor& C);
+void linear_forward_batched(const Tensor& W, const Tensor& bias, const Tensor& X, Tensor& Y);
+void linear_forward_batched_fp16(const Tensor& W, const Tensor* bias, const Tensor& X, Tensor& Y);
+void linear_forward_batched_fp16_act(const Tensor& W, const Tensor* bias, const Tensor& X, int act, Tensor& Y);
+void linear_forward_batched_ex(const Tensor& W, const Tensor* bias, const Tensor& X, int act, int epilogue,
+                               Tensor* workspace, Tensor& Y);
+void linear_backward_batched(const Tensor& W, const Tensor& X, const Tensor& dY, Tensor& dX, Tensor& dW,
+                             Tensor& dB);
 
 // GroupNorm (+ SiLU) over NCHW: y = norm(x) * gamma + beta, x and y in one
 // dtype (y may alias x). The resblocks call it on raw pointers.

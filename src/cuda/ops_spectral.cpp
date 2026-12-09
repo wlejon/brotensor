@@ -28,8 +28,6 @@ using ::brotensor::Tensor;
 // Defined in ops_audio.cpp / batched_ops.cu.
 void audio_pad1d(const Tensor& X, int rows, int L, int pad_left, int pad_right,
                  int mode, Tensor& Y);
-void linear_forward_batched(const Tensor& W, const Tensor& bias,
-                            const Tensor& X_BD, Tensor& Y_BD);
 
 namespace {
 

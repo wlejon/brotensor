@@ -1,5 +1,5 @@
-// `fill_cuda_vtable_specialised`: the CUDA registration of the batched linear,
-// KV-cache/decode, INT8 weight-only and GGUF quantised-weight ops, defined
+// `fill_cuda_vtable_specialised`: the CUDA registration of the KV-cache/decode,
+// INT8 weight-only, GGUF quantised-weight and diffusion-sampler ops, defined
 // across the CUDA op files.
 
 #include <brotensor/tensor.h>
@@ -11,12 +11,12 @@ namespace brotensor::detail::cuda {
 
 using ::brotensor::Tensor;
 
-void linear_forward_batched(const Tensor& W, const Tensor& bias,
-                            const Tensor& X_BD, Tensor& Y_BD);
-void linear_backward_batched(const Tensor& W, const Tensor& X_BD,
-                             const Tensor& dY_BD,
-                             Tensor& dX_BD, Tensor& dW, Tensor& dB);
-
+void ddim_step(const Tensor& x_t, const Tensor& eps_pred, float alpha_t, float alpha_prev, float sigma_t,
+               Tensor& x_prev);
+void euler_step(const Tensor& x_t, const Tensor& eps_pred, float sigma_t, float sigma_prev, Tensor& x_prev);
+void dpmpp_2m_step(const Tensor& x_t, const Tensor& eps_pred, const Tensor& x0_prev, float sigma_t, float c_xt,
+                   float c_x0t, float c_x0prev, Tensor& x_prev, Tensor& x0_out);
+void timestep_embedding(const Tensor& timesteps, int dim, float max_period, Tensor& Y);
 
 void kv_cache_append(const Tensor& K_new, const Tensor& V_new,
                      int cur_len, Tensor& K_cache, Tensor& V_cache);
@@ -65,9 +65,11 @@ void linear_forward_batched_q6k_fp16(const Tensor& W_q6k, const Tensor* bias,
                                      const Tensor& X_BD, Tensor& Y_BD);
 
 void fill_cuda_vtable_specialised(::brotensor::detail::OpsVTable& v) {
-    // Batched (inference) + batched backward
-    v.linear_forward_batched   = &linear_forward_batched;
-    v.linear_backward_batched  = &linear_backward_batched;
+    // Diffusion samplers
+    v.ddim_step          = &ddim_step;
+    v.euler_step         = &euler_step;
+    v.dpmpp_2m_step      = &dpmpp_2m_step;
+    v.timestep_embedding = &timestep_embedding;
 
     // KV-cache + decode
     v.kv_cache_append                = &kv_cache_append;

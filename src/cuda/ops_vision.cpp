@@ -24,7 +24,6 @@ using ::brotensor::Dtype;
 using ::brotensor::Tensor;
 
 // Defined in ops_elementwise.cpp / matmul.cu / conv2d.cu.
-void matmul(const Tensor& A, const Tensor& B, Tensor& C);
 void conv2d_forward(const Tensor& X, const Tensor& Wt, const Tensor* bias,
                     int N, int C_in, int H, int W, int C_out, int kH, int kW,
                     int stride_h, int stride_w, int pad_h, int pad_w,

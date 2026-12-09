@@ -40,7 +40,7 @@ void fa_combine_metal(const FaRowsProblem& p, const void* part, std::uint64_t ns
                       p.op, ptrs, ints, {});
 }
 
-// The BF16 projections' name for linear_forward_batched_fp16 (gemm.mm), which
+// The BF16 projections' name for linear_forward_batched_fp16 (src/gpu), which
 // takes BF16 too, with the bias fused and one rounding.
 void fa_linear_forward_batched_bf16(const Tensor& W, const Tensor* bias,
                                     const Tensor& X_BD, Tensor& Y_BD) {

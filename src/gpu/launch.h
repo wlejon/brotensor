@@ -121,6 +121,10 @@ struct Gemm {
     // reach a faster kernel (Vulkan cooperative matrix); public FP32-activation
     // ops leave it false.
     bool round_a = false;
+    // Scratch the backend may grow and keep for split-K partials (CUDA), and
+    // permission to accumulate partly in 16 bits for speed (CUDA hybrid MMA).
+    Tensor* workspace = nullptr;
+    bool fast_accum = false;
 };
 
 using GemmFn = void (*)(const Gemm& g);

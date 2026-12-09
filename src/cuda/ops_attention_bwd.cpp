@@ -25,8 +25,6 @@ using ::brotensor::Dtype;
 using ::brotensor::Tensor;
 
 // Defined in batched_ops.cu / matmul.cu / concat.cu.
-void linear_forward_batched(const Tensor& W, const Tensor& bias, const Tensor& X_BD, Tensor& Y_BD);
-void matmul(const Tensor& A, const Tensor& B, Tensor& C);
 
 namespace {
 

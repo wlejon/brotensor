@@ -26,11 +26,8 @@ using ::brotensor::Dtype;
 using ::brotensor::Tensor;
 
 // Defined in the other CUDA op files.
-void linear_forward_batched(const Tensor& W, const Tensor& bias, const Tensor& X_BD, Tensor& Y_BD);
-void linear_forward_batched_fp16(const Tensor& W, const Tensor* bias, const Tensor& X_BD, Tensor& Y_BD);
 void linear_forward_batched_int8w_fp16(const Tensor& W_int8, const Tensor& scales,
                                        const Tensor* bias, const Tensor& X_BD, Tensor& Y_BD);
-void matmul(const Tensor& A, const Tensor& B, Tensor& C);
 void flash_attention_qkvo_forward(const Tensor& X, const Tensor* Ctx,
                                   const Tensor& Wq, const Tensor* bq,
                                   const Tensor& Wk, const Tensor* bk,

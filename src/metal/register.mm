@@ -48,6 +48,20 @@ void group_norm_backward(const Tensor& X, const Tensor& gamma, const Tensor& dY,
     ::brotensor::gpu::group_norm_backward(X, gamma, dY, N, C, H, W, num_groups, eps, dX, dGamma, dBeta);
 }
 void gather_rows(const Tensor& X, const Tensor& Idx, Tensor& Y) { ::brotensor::gpu::gather_rows(X, Idx, Y); }
+void linear_forward_batched_fp16(const Tensor& W, const Tensor* bias, const Tensor& X, Tensor& Y) {
+    ::brotensor::gpu::linear_forward_batched_fp16(W, bias, X, Y);
+}
+void linear_forward_batched_ex(const Tensor& W, const Tensor* bias, const Tensor& X, int act, int epilogue,
+                               Tensor* workspace, Tensor& Y) {
+    ::brotensor::gpu::linear_forward_batched_ex(W, bias, X, act, epilogue, workspace, Y);
+}
+void linear_backward_batched(const Tensor& W, const Tensor& X, const Tensor& dY, Tensor& dX, Tensor& dW,
+                             Tensor& dB) {
+    ::brotensor::gpu::linear_backward_batched(W, X, dY, dX, dW, dB);
+}
+void quant_prefill_gemm_fp16(const Tensor& W_fp16, const Tensor* bias, const Tensor& X_BD, Tensor& Y_BD) {
+    ::brotensor::gpu::linear_forward_batched_fp16(W_fp16, bias, X_BD, Y_BD);
+}
 void silu_forward(const Tensor& x, Tensor& y) { ::brotensor::gpu::silu_forward(x, y); }
 void silu_backward(const Tensor& x, const Tensor& dY, Tensor& dX) { ::brotensor::gpu::silu_backward(x, dY, dX); }
 void copy_d2d(const Tensor& src, int src_off, Tensor& dst, int dst_off, int n) {
@@ -88,7 +102,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.softmax_xent_segment                        = &dm::softmax_xent_segment;
     ops.flash_attention_packed_qkv_backward         = &dm::flash_attention_packed_qkv_backward;
     ops.flash_attention_packed_qkv_forward          = &dm::flash_attention_packed_qkv_forward;
-    ops.linear_forward_batched_ex                   = &dm::linear_forward_batched_ex;
     ops.quantize_rows                               = &dm::quantize_rows;
     ops.dequantize_rows                             = &dm::dequantize_rows;
     ops.linear_forward_batched_wq_ex                = &dm::linear_forward_batched_wq_ex;
@@ -153,11 +166,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.istft                                       = &dm::istft;
     ops.istft_backward                              = &dm::istft_backward;
     ops.kv_cache_append                             = &dm::kv_cache_append;
-    ops.linear_backward                             = &dm::linear_backward;
-    ops.linear_backward_batched                     = &dm::linear_backward_batched;
-    ops.linear_forward                              = &dm::linear_forward;
-    ops.linear_forward_batched                      = &dm::linear_forward_batched;
-    ops.linear_forward_batched_fp16                 = &dm::linear_forward_batched_fp16;
     ops.linear_forward_batched_int8w_fp16           = &dm::linear_forward_batched_int8w_fp16;
     ops.linear_forward_batched_q4k_fp16             = &dm::linear_forward_batched_q4k_fp16;
     ops.linear_forward_batched_q6k_fp16             = &dm::linear_forward_batched_q6k_fp16;
@@ -165,9 +173,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.linear_forward_q4k_fp16                     = &dm::linear_forward_q4k_fp16;
     ops.linear_forward_q6k_fp16                     = &dm::linear_forward_q6k_fp16;
     ops.linear_forward_q8_0_fp16                    = &dm::linear_forward_q8_0_fp16;
-    ops.matmul                                      = &dm::matmul;
-    ops.matmul_abt                                  = &dm::matmul_abt;
-    ops.matmul_backward                             = &dm::matmul_backward;
     ops.matmul_int8w_fp16                           = &dm::matmul_int8w_fp16;
     ops.mha_backward                                = &dm::mha_backward;
     ops.mha_forward                                 = &dm::mha_forward;
@@ -207,7 +212,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.modulated_conv2d_backward                   = &dm::modulated_conv2d_backward;
     // Deformable conv (fwd), LSTM cell, fused fp16 linear+activation.
     ops.deform_conv2d_forward                       = &dm::deform_conv2d_forward;
-    ops.linear_forward_batched_fp16_act             = &dm::linear_forward_batched_fp16_act;
 
     ::brotensor::gpu::register_launcher(::brotensor::DeviceType::Metal, &dm::launch_mir);
     ::brotensor::gpu::register_gemm(::brotensor::DeviceType::Metal, &dm::gemm_entry);
