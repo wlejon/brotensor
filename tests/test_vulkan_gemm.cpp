@@ -257,8 +257,9 @@ void test_linear_ex() {
 void test_linear_batched() {
     std::printf("linear_forward_batched / linear_forward\n");
     std::uint64_t seed = 400;
-    // FP32 activations against FP32 / FP16 / BF16 weights: FP32 accumulation
-    // over the unrounded activations, so the tolerance is FP32's.
+    // FP32 activations against FP32 / FP16 / BF16 weights: FP32 accumulation;
+    // past 8 rows the activations may be rounded to W's dtype, so a 16-bit W
+    // allows one rounding of X per product (a random walk over K).
     for (Dtype wdt : kFloatTypes) {
         for (int B : {1, 2, 8, 9, 130}) {
             for (const auto& kd : {std::array<int, 2>{512, 96}, std::array<int, 2>{1000, 37}}) {
@@ -272,7 +273,9 @@ void test_linear_batched() {
                 brotensor::linear_forward_batched(upload(wv, N, K, wdt), upload(bv, N, 1, Dtype::FP32),
                                                   upload(xv, B, K, Dtype::FP32), yg);
                 VKT_CHECK(yg.dtype == Dtype::FP32 && yg.rows == B && yg.cols == N);
-                expect_close(download(yg), yc.to_host_vector(), k_atol(K), 1e-5f,
+                const float x_round =
+                    wdt == Dtype::FP32 ? 0.0f : dtype_eps(wdt) * std::sqrt(static_cast<float>(K));
+                expect_close(download(yg), yc.to_host_vector(), k_atol(K) + x_round, 1e-5f,
                              std::string("linear_batched X f32 W ") + dt_name(wdt) + " B" + std::to_string(B) +
                                  " K" + std::to_string(K) + " N" + std::to_string(N));
             }

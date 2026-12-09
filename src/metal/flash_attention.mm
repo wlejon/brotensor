@@ -166,19 +166,16 @@ void flash_attention_forward(const Tensor& Q,
         return;
     }
 
-    DenseAttnProblem p;
+    gpu::AttnProblem p;
     p.op = "flash_attention_forward";
     p.dev = Q.device;
     p.dt = dt;
-    p.q = Q.data; p.k = K.data; p.v = V.data; p.o = O.data;
-    p.mask = d_mask;
+    p.q = gpu::addr(Q.data); p.k = gpu::addr(K.data); p.v = gpu::addr(V.data); p.o = gpu::addr(O.data);
+    p.mask = gpu::addr(d_mask);
     p.lq = Lq; p.lk = Lk;
     p.ldq = p.ldk = p.ldo = D;
     p.hd = head_dim; p.hq = p.hkv = num_heads;
-    DenseAttnExtras x;
-    x.auto_scale = true;
-    x.mask_ge = false;
-    dense_attention_metal(p, x);
+    gpu::dense_attention(p);
 }
 
 void flash_attention_varlen_forward(const Tensor& Q,
@@ -368,138 +365,6 @@ void flash_attention_q_with_kv_cached_forward(const Tensor& X,
         flash_attention_forward(Qp, K, V, d_mask, num_heads, causal, Op);
         linear_forward_batched_fp16(Wo, bo, Op, O);
     }
-}
-
-// ─── W8A16 variants of the three fused flash-attention ops ─────────────────
-// See src/cuda/flash_attention.cu for documentation.
-
-void flash_attention_project_kv_int8w_fp16(const Tensor& ctx,
-                                           const Tensor& Wk_int8,
-                                           const Tensor& sk,
-                                           const Tensor* bk,
-                                           const Tensor& Wv_int8,
-                                           const Tensor& sv,
-                                           const Tensor* bv,
-                                           Tensor& K_out,
-                                           Tensor& V_out) {
-    if (ctx.dtype != Dtype::FP16) {
-        throw std::runtime_error("flash_attention_project_kv_int8w_fp16: ctx must be FP16");
-    }
-    if (Wk_int8.dtype != Dtype::INT8 || Wv_int8.dtype != Dtype::INT8) {
-        throw std::runtime_error("flash_attention_project_kv_int8w_fp16: Wk/Wv must be INT8");
-    }
-    const int Lk = ctx.rows;
-    const int D_ctx = ctx.cols;
-    const int D = Wk_int8.rows;
-    if (Wk_int8.cols != D_ctx || Wv_int8.rows != D || Wv_int8.cols != D_ctx) {
-        throw std::runtime_error("flash_attention_project_kv_int8w_fp16: Wk/Wv shape mismatch");
-    }
-    if (K_out.rows != Lk || K_out.cols != D || K_out.dtype != Dtype::FP16) {
-        K_out.resize(Lk, D, Dtype::FP16);
-    }
-    if (V_out.rows != Lk || V_out.cols != D || V_out.dtype != Dtype::FP16) {
-        V_out.resize(Lk, D, Dtype::FP16);
-    }
-    if (Lk == 0 || D == 0) return;
-    linear_forward_batched_int8w_fp16(Wk_int8, sk, bk, ctx, K_out);
-    linear_forward_batched_int8w_fp16(Wv_int8, sv, bv, ctx, V_out);
-}
-
-void flash_attention_q_with_kv_cached_int8w_fp16(const Tensor& X,
-                                                 const Tensor& K,
-                                                 const Tensor& V,
-                                                 const Tensor& Wq_int8,
-                                                 const Tensor& sq,
-                                                 const Tensor* bq,
-                                                 const Tensor& Wo_int8,
-                                                 const Tensor& so,
-                                                 const Tensor* bo,
-                                                 const float* d_mask,
-                                                 int num_heads,
-                                                 bool causal,
-                                                 Tensor& O) {
-    if (X.dtype != Dtype::FP16 || K.dtype != Dtype::FP16 || V.dtype != Dtype::FP16) {
-        throw std::runtime_error("flash_attention_q_with_kv_cached_int8w_fp16: X/K/V must be FP16");
-    }
-    if (Wq_int8.dtype != Dtype::INT8 || Wo_int8.dtype != Dtype::INT8) {
-        throw std::runtime_error("flash_attention_q_with_kv_cached_int8w_fp16: Wq/Wo must be INT8");
-    }
-    const int Lq = X.rows;
-    const int D  = X.cols;
-    const int Lk = K.rows;
-    if (K.cols != D || V.rows != Lk || V.cols != D) {
-        throw std::runtime_error("flash_attention_q_with_kv_cached_int8w_fp16: K/V shape mismatch");
-    }
-    if (Wq_int8.rows != D || Wq_int8.cols != D ||
-        Wo_int8.rows != D || Wo_int8.cols != D) {
-        throw std::runtime_error("flash_attention_q_with_kv_cached_int8w_fp16: Wq/Wo shape mismatch");
-    }
-    if (num_heads <= 0 || D % num_heads != 0) {
-        throw std::runtime_error("flash_attention_q_with_kv_cached_int8w_fp16: num_heads must divide D");
-    }
-    if (O.rows != Lq || O.cols != D || O.dtype != Dtype::FP16) {
-        O.resize(Lq, D, Dtype::FP16);
-    }
-    if (Lq == 0 || Lk == 0 || D == 0) return;
-
-    Tensor Qp = Tensor::empty_on(Device::Metal, Lq, D, Dtype::FP16);
-    Tensor Op = Tensor::empty_on(Device::Metal, Lq, D, Dtype::FP16);
-
-    linear_forward_batched_int8w_fp16(Wq_int8, sq, bq, X, Qp);
-    flash_attention_forward(Qp, K, V, d_mask, num_heads, causal, Op);
-    linear_forward_batched_int8w_fp16(Wo_int8, so, bo, Op, O);
-}
-
-void flash_attention_qkvo_int8w_fp16(const Tensor& X,
-                                     const Tensor* Ctx,
-                                     const Tensor& Wq_int8, const Tensor& sq, const Tensor* bq,
-                                     const Tensor& Wk_int8, const Tensor& sk, const Tensor* bk,
-                                     const Tensor& Wv_int8, const Tensor& sv, const Tensor* bv,
-                                     const Tensor& Wo_int8, const Tensor& so, const Tensor* bo,
-                                     const float* d_mask,
-                                     int num_heads,
-                                     bool causal,
-                                     Tensor& O) {
-    if (X.dtype != Dtype::FP16) {
-        throw std::runtime_error("flash_attention_qkvo_int8w_fp16: X must be FP16");
-    }
-    if (Ctx && Ctx->dtype != Dtype::FP16) {
-        throw std::runtime_error("flash_attention_qkvo_int8w_fp16: Ctx must be FP16");
-    }
-    if (Wq_int8.dtype != Dtype::INT8 || Wk_int8.dtype != Dtype::INT8 ||
-        Wv_int8.dtype != Dtype::INT8 || Wo_int8.dtype != Dtype::INT8) {
-        throw std::runtime_error("flash_attention_qkvo_int8w_fp16: all weights must be INT8");
-    }
-    const int Lq = X.rows;
-    const int D  = X.cols;
-    const Tensor& kv_src = Ctx ? *Ctx : X;
-    const int Lk = kv_src.rows;
-    const int D_ctx = kv_src.cols;
-    if (Wq_int8.rows != D || Wq_int8.cols != D ||
-        Wk_int8.rows != D || Wk_int8.cols != D_ctx ||
-        Wv_int8.rows != D || Wv_int8.cols != D_ctx ||
-        Wo_int8.rows != D || Wo_int8.cols != D) {
-        throw std::runtime_error("flash_attention_qkvo_int8w_fp16: shape mismatch");
-    }
-    if (num_heads <= 0 || D % num_heads != 0) {
-        throw std::runtime_error("flash_attention_qkvo_int8w_fp16: num_heads must divide D");
-    }
-    if (O.rows != Lq || O.cols != D || O.dtype != Dtype::FP16) {
-        O.resize(Lq, D, Dtype::FP16);
-    }
-    if (Lq == 0 || Lk == 0 || D == 0) return;
-
-    Tensor Kp = Tensor::empty_on(Device::Metal, Lk, D, Dtype::FP16);
-    Tensor Vp = Tensor::empty_on(Device::Metal, Lk, D, Dtype::FP16);
-    flash_attention_project_kv_int8w_fp16(kv_src,
-                                          Wk_int8, sk, bk,
-                                          Wv_int8, sv, bv,
-                                          Kp, Vp);
-    flash_attention_q_with_kv_cached_int8w_fp16(
-        X, Kp, Vp,
-        Wq_int8, sq, bq,
-        Wo_int8, so, bo,
-        d_mask, num_heads, causal, O);
 }
 
 // Recompute-style FP16 backward. Mirrors the CUDA implementation in

@@ -308,7 +308,12 @@ void attention(DeviceCtx& d, const AttnProblem& p) {
     const AttnTuneCfg cfg = resolve_config(d, p);
     switch (cfg.path) {
         case 1u: run_cm(d, p, cfg); break;
-        case 2u: dense_attention(d, p); break;
+        case 2u: {
+            AttnProblem q = p;
+            q.dev = ::brotensor::Device::vulkan(d.index());
+            ::brotensor::gpu::dense_attention(q);
+            break;
+        }
         default: run_rows(d, p, cfg.nsplit_target); break;
     }
 }
@@ -329,6 +334,7 @@ void ensure_out(Tensor& O, int rows, int cols, Dtype dt) {
 AttnProblem base(const char* op, const Tensor& Q, const Tensor& K, const Tensor& V, Tensor& O, int hq, int hkv) {
     AttnProblem p;
     p.op = op;
+    p.dev = Q.device;
     p.dt = Q.dtype;
     p.q = addr(Q.data); p.k = addr(K.data); p.v = addr(V.data); p.o = addr(O.data);
     p.lq = Q.rows;
@@ -445,6 +451,7 @@ void flash_attention_packed_qkv_forward(const Tensor& QKV, const Tensor& seq_bou
     const std::uint32_t es = esize(QKV.dtype);
     AttnProblem p;
     p.op = op;
+    p.dev = QKV.device;
     p.dt = QKV.dtype;
     p.q = base_addr;
     p.k = base_addr + static_cast<std::uint64_t>(D) * es;

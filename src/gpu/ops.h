@@ -34,6 +34,8 @@ void fill_vtable_gnorm(detail::OpsVTable& v);
 void fill_vtable_spatial(detail::OpsVTable& v);
 void fill_vtable_lstm(detail::OpsVTable& v);
 void fill_vtable_linear(detail::OpsVTable& v);
+void fill_vtable_attention_dense(detail::OpsVTable& v);
+void fill_vtable_attention_bwd(detail::OpsVTable& v);
 
 // Shared ops the backends' own op files call directly.
 void add_inplace(Tensor& y, const Tensor& x);

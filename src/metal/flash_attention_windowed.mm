@@ -1,5 +1,5 @@
 // Metal flash_attention_windowed_forward and flash_attention_gqa_forward —
-// routed onto MirKind::FaRows (and dense_attention_metal for large bidirectional GQA).
+// routed onto MirKind::FaRows (and gpu::dense_attention for large bidirectional GQA).
 
 #include "mtl_mir_cache.h"
 
@@ -98,19 +98,16 @@ void flash_attention_gqa_forward(const Tensor& Q,
     if (Lk == 0) { O.zero(); return; }
 
     if (!causal && Lq >= 64 && Lk >= 64) {
-        DenseAttnProblem p;
+        gpu::AttnProblem p;
         p.op = "flash_attention_gqa_forward";
         p.dev = Q.device;
         p.dt = dt;
-        p.q = Q.data; p.k = K.data; p.v = V.data; p.o = O.data;
-        p.mask = d_mask;
+        p.q = gpu::addr(Q.data); p.k = gpu::addr(K.data); p.v = gpu::addr(V.data); p.o = gpu::addr(O.data);
+        p.mask = gpu::addr(d_mask);
         p.lq = Lq; p.lk = Lk;
         p.ldq = Dq; p.ldk = Dkv; p.ldo = Dq;
         p.hd = head_dim; p.hq = num_q_heads; p.hkv = num_kv_heads;
-        DenseAttnExtras x;
-        x.auto_scale = true;
-        x.mask_ge = false;
-        dense_attention_metal(p, x);
+        gpu::dense_attention(p);
         return;
     }
 

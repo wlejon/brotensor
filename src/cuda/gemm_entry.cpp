@@ -149,7 +149,7 @@ Tensor k_minor(Device dev, const void* src, int rows, int cols, int kp, Dtype dt
     } else {
         padded = Tensor::view(dev, const_cast<void*>(src), rows, cols, dt);
     }
-    Tensor out;
+    Tensor out = Tensor::empty_on(dev, cols, kp, dt);
     ::brotensor::nchw_to_sequence(padded, 1, kp, cols, 1, out);
     return out;
 }

@@ -2,6 +2,7 @@
 
 // Metal runtime pipeline cache for backend-neutral brass MIR kernels.
 
+#include "../gpu/attention.h"
 #include "../gpu/launch.h"
 #include "../kernels/mir_key.h"
 
@@ -251,34 +252,5 @@ struct FaBwdProblem {
 };
 
 void fa_bwd_metal(const FaBwdProblem& p);
-
-struct DenseAttnProblem {
-    const char* op = "attention";
-    Device dev = Device::Metal;
-    Dtype dt = Dtype::FP32;
-    const void* q = nullptr;
-    const void* k = nullptr;
-    const void* v = nullptr;
-    void* o = nullptr;
-    const void* mask = nullptr;
-    int lq = 0, lk = 0;
-    int ldq = 0, ldk = 0, ldo = 0;
-    int hd = 0, hq = 0, hkv = 0;
-};
-
-struct DenseAttnExtras {
-    float scale = 0.0f;
-    bool auto_scale = true;
-    const void* bias = nullptr;
-    long long bias_hs = -1;
-    const void* rel_h = nullptr;
-    const void* rel_w = nullptr;
-    int grid_h = 0, grid_w = 0;
-    const void* qmask = nullptr;
-    bool mask_ge = false;
-    void* probs = nullptr;
-};
-
-void dense_attention_metal(const DenseAttnProblem& p, const DenseAttnExtras& x);
 
 }  // namespace brotensor::detail::metal

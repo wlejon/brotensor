@@ -228,6 +228,7 @@ void add_channel_bias_inplace(Tensor& y, const Tensor& bias, int C, int L) {
 
 void cast(const Tensor& src, Tensor& dst, Dtype out_dtype) {
     constexpr const char* op = "cast";
+    if (dst.data == nullptr) dst.device = src.device;   // a fresh output lands beside its source
     ensure(dst, src.rows, src.cols, out_dtype);
     const std::uint32_t n = count32(src, op);
     if (n == 0) return;

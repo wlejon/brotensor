@@ -15,7 +15,6 @@ void register_cuda_graph_backend();
 void register_cuda_interop_backend();
 void register_cuda_side_stream_backend();
 void fill_cuda_vtable_flash_attention(::brotensor::detail::OpsVTable&);
-void fill_cuda_vtable_attention      (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_conv           (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_deform_conv    (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_conv3d         (::brotensor::detail::OpsVTable&);
@@ -76,7 +75,6 @@ extern "C" void brotensor_probe_and_register_cuda() {
 
     OpsVTable ops{};
     dc::fill_cuda_vtable_flash_attention(ops);
-    dc::fill_cuda_vtable_attention(ops);
     dc::fill_cuda_vtable_conv(ops);
     dc::fill_cuda_vtable_deform_conv(ops);
     dc::fill_cuda_vtable_conv3d(ops);

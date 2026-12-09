@@ -93,14 +93,10 @@ function(brotensor_vulkan_add_backend)
         ${_src}/gemm.cpp
         ${_src}/vk_autotune.cpp
         ${_src}/ops_attention.cpp
-        ${_src}/ops_attention_dense.cpp
-        ${_src}/ops_attention_proj.cpp
-        ${_src}/ops_attention_bwd.cpp
         ${_src}/ops_fa_bwd.cpp
         ${_src}/ops_conv.cpp
         ${_src}/ops_diffusion.cpp
         ${_src}/ops_quant.cpp
-        ${_src}/ops_quant_attention.cpp
         ${_src}/ops_audio.cpp
         ${_src}/ops_spectral.cpp
         ${_src}/ops_vision.cpp

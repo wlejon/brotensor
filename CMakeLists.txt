@@ -330,6 +330,8 @@ elseif(TARGET brass)
         src/gpu/ops_spatial.cpp
         src/gpu/ops_lstm.cpp
         src/gpu/ops_linear.cpp
+        src/gpu/ops_attention_dense.cpp
+        src/gpu/ops_attention_bwd.cpp
         src/gpu/ops_norm.cpp
         src/kernels/mir_build.cpp
         src/kernels/mir_math.cpp
@@ -410,9 +412,6 @@ if(BROTENSOR_WITH_CUDA)
         src/cuda/gemm_entry.cpp
         src/cuda/fp16_matmul.cpp
         src/cuda/cu_mir_cache.cpp
-        src/cuda/ops_attention_bwd.cpp
-        src/cuda/ops_attention_proj.cpp
-        src/cuda/ops_attention_relpos.cpp
         src/cuda/ops_audio.cpp
         src/cuda/ops_conv_direct.cpp
         src/cuda/ops_diffusion.cpp
@@ -489,8 +488,6 @@ if(BROTENSOR_WITH_METAL)
         src/metal/gemm_fp32.mm
         src/metal/linear_wq.mm
         src/metal/packed_encoder.mm
-        src/metal/attention.mm
-        src/metal/attention_bwd.mm
         src/metal/loss.mm
         src/metal/vision.mm
         src/metal/conv2d.mm

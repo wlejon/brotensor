@@ -225,21 +225,6 @@ void flash_attention_q_with_kv_cached_forward(const Tensor& X, const Tensor& K, 
                                               const Tensor& Wo, const Tensor* bo,
                                               const float* d_mask, int num_heads,
                                               bool causal, Tensor& O);
-void flash_attention_qkvo_int8w_fp16(const Tensor& X, const Tensor* Ctx,
-                                     const Tensor& Wq_int8, const Tensor& sq, const Tensor* bq,
-                                     const Tensor& Wk_int8, const Tensor& sk, const Tensor* bk,
-                                     const Tensor& Wv_int8, const Tensor& sv, const Tensor* bv,
-                                     const Tensor& Wo_int8, const Tensor& so, const Tensor* bo,
-                                     const float* d_mask, int num_heads, bool causal, Tensor& O);
-void flash_attention_q_with_kv_cached_int8w_fp16(const Tensor& X, const Tensor& K, const Tensor& V,
-                                                 const Tensor& Wq_int8, const Tensor& sq, const Tensor* bq,
-                                                 const Tensor& Wo_int8, const Tensor& so, const Tensor* bo,
-                                                 const float* d_mask, int num_heads,
-                                                 bool causal, Tensor& O);
-void flash_attention_project_kv_int8w_fp16(const Tensor& ctx,
-                                           const Tensor& Wk_int8, const Tensor& sk, const Tensor* bk,
-                                           const Tensor& Wv_int8, const Tensor& sv, const Tensor* bv,
-                                           Tensor& K_out, Tensor& V_out);
 
 void fill_cuda_vtable_flash_attention(::brotensor::detail::OpsVTable& v) {
     v.flash_attention_forward                     = &flash_attention_forward;
@@ -252,9 +237,6 @@ void fill_cuda_vtable_flash_attention(::brotensor::detail::OpsVTable& v) {
     v.flash_attention_varlen_backward             = &flash_attention_varlen_backward;
     v.flash_attention_project_kv                  = &flash_attention_project_kv;
     v.flash_attention_q_with_kv_cached_forward    = &flash_attention_q_with_kv_cached_forward;
-    v.flash_attention_qkvo_int8w_fp16             = &flash_attention_qkvo_int8w_fp16;
-    v.flash_attention_q_with_kv_cached_int8w_fp16 = &flash_attention_q_with_kv_cached_int8w_fp16;
-    v.flash_attention_project_kv_int8w_fp16       = &flash_attention_project_kv_int8w_fp16;
 }
 
 }  // namespace detail::cuda

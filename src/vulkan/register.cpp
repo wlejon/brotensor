@@ -23,13 +23,10 @@ namespace brotensor::detail::vulkan {
 
 const ::brotensor::detail::AllocVTable& vulkan_alloc_table();
 void fill_vulkan_vtable_attention(::brotensor::detail::OpsVTable& v);
-void fill_vulkan_vtable_attention_proj(::brotensor::detail::OpsVTable& v);
-void fill_vulkan_vtable_attention_bwd(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_fa_bwd(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_conv(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_diffusion(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_quant(::brotensor::detail::OpsVTable& v);
-void fill_vulkan_vtable_quant_attention(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_audio(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_spectral(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_vision(::brotensor::detail::OpsVTable& v);
@@ -57,13 +54,10 @@ void probe_and_register() {
 
     ::brotensor::detail::OpsVTable ops{};   // every slot starts null
     dv::fill_vulkan_vtable_attention(ops);
-    dv::fill_vulkan_vtable_attention_proj(ops);
-    dv::fill_vulkan_vtable_attention_bwd(ops);
     dv::fill_vulkan_vtable_fa_bwd(ops);
     dv::fill_vulkan_vtable_conv(ops);
     dv::fill_vulkan_vtable_diffusion(ops);
     dv::fill_vulkan_vtable_quant(ops);
-    dv::fill_vulkan_vtable_quant_attention(ops);
     dv::fill_vulkan_vtable_audio(ops);
     dv::fill_vulkan_vtable_spectral(ops);
     dv::fill_vulkan_vtable_vision(ops);

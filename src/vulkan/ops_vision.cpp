@@ -1,18 +1,9 @@
-// Vulkan vision-model ops for brovisionml: SAM's attention with the
-// decomposed 2D relative position (global and windowed), torchvision's
-// modulated deformable convolution (BiRefNet), StyleGAN3's modulated_conv2d,
-// and conv_transpose2d as a GEMM plus overlap-add (ops_conv.cpp's entry point
-// calls it; the direct gather stays as the fallback). Contracts follow the
-// CUDA backend (src/cuda/self_attention_bias.cu, deform_conv2d.cu,
-// modulated_conv2d.cu, conv_transpose2d.cu): every operand in X's dtype
-// (FP32 / FP16 / BF16), FP32 accumulation, outputs resized and overwritten.
+// Vulkan vision-model ops for brovisionml: torchvision's modulated deformable
+// convolution (BiRefNet), StyleGAN3's modulated_conv2d, and conv_transpose2d
+// as a GEMM plus overlap-add (ops_conv.cpp's entry point calls it; the direct
+// gather stays as the fallback). Every operand in X's dtype (FP32 / FP16 /
+// BF16), FP32 accumulation, outputs resized and overwritten.
 //
-// * SAM attention: per unit (the whole grid, or one window of the padded
-//   grid gathered by rows), Q / K / V = X W^T + b in X's dtype (gemm()), Bh =
-//   Q_h rel_pos_h^T and Bw = Q_h rel_pos_w^T (FP32, one batched GEMM over the
-//   heads each), then the dense attention path with attn_softmax.comp adding
-//   Bh[q, qh - kh + gh - 1] + Bw[q, qw - kw + gw - 1] to the scaled scores (the
-//   (L, L) bias is never formed), O = Yc Wo^T + bo.
 // * deform_conv2d: per image, group and slab of output pixels, a bilinear
 //   im2col (misc.comp MI_DEFORM_COL) and the GEMM W_g col; bias by channel.
 // * modulated_conv2d: the per-sample weights and demodulation coefficients in
@@ -25,7 +16,6 @@
 // * conv_transpose2d: cols (C_out kH kW, H W) = Wt_g^T X_g per image and group
 //   through gemm(), then the 2D overlap-add gather (MI_COL2IM2D).
 
-#include "detail/attention.h"
 #include "detail/gemm.h"
 #include "detail/kernels.h"
 #include "detail/spatial.h"
@@ -75,153 +65,7 @@ void run_vision(DeviceCtx& d, std::uint32_t code, Dtype dt, std::uint8_t flags, 
 
 const void* opt(const Tensor* t) { return t && t->data && t->size() > 0 ? t->data : nullptr; }
 
-// ─── SAM attention ─────────────────────────────────────────────────────────
-
-// Y (rows, D) in dt = A (rows, D) W^T + b.
-void project(DeviceCtx& d, const char* op, std::uint64_t a, int rows, const Tensor& W, const void* b, std::uint64_t y,
-             Dtype dt) {
-    GemmArgs g;
-    g.op = op;
-    g.a = a; g.b = addr(W.data); g.c = y; g.bias = addr(b);
-    g.da = g.db = g.dc = dt;
-    g.m = rows; g.n = W.rows; g.k = W.cols;
-    g.lda = W.cols; g.ldb = W.cols; g.ldc = W.rows;
-    gemm(d, g);
-}
-
-void sam_attention(const char* op, const Tensor& X, const Tensor& Wq, const Tensor* bq, const Tensor& Wk,
-                   const Tensor* bk, const Tensor& Wv, const Tensor* bv, const Tensor& Wo, const Tensor* bo,
-                   const Tensor& rel_h, const Tensor& rel_w, int H, int grid_h, int grid_w, int window, float scale,
-                   Tensor& O) {
-    const Dtype dt = X.dtype;
-    dt_code(dt, op);
-    for (const Tensor* t : {&Wq, &Wk, &Wv, &Wo, &rel_h, &rel_w}) {
-        need(op, t->dtype == dt, "Wq/Wk/Wv/Wo/rel_pos_h/rel_pos_w dtype must match X");
-    }
-    const int L = X.rows, D = X.cols;
-    need(op, H > 0 && D % H == 0, "num_heads must divide D");
-    need(op, grid_h > 0 && grid_w > 0 && grid_h * grid_w == L, "grid_h*grid_w must equal X.rows");
-    for (const Tensor* t : {&Wq, &Wk, &Wv, &Wo}) need(op, t->rows == D && t->cols == D, "Wq/Wk/Wv/Wo must be (D, D)");
-    const int dh = D / H;
-    const int gh = window > 0 ? window : grid_h, gw = window > 0 ? window : grid_w;
-    need(op, rel_h.rows == 2 * gh - 1 && rel_h.cols == dh, window > 0 ? "rel_pos_h must be (2*window-1, head_dim)"
-                                                                      : "rel_pos_h must be (2*grid_h-1, head_dim)");
-    need(op, rel_w.rows == 2 * gw - 1 && rel_w.cols == dh, window > 0 ? "rel_pos_w must be (2*window-1, head_dim)"
-                                                                      : "rel_pos_w must be (2*grid_w-1, head_dim)");
-    for (const Tensor* b : {bq, bk, bv, bo}) {
-        if (opt(b)) need(op, b->dtype == dt && b->size() == D, "biases must have D entries of X's dtype");
-    }
-    if (O.rows != L || O.cols != D || O.dtype != dt) O.resize(L, D, dt);
-    if (L == 0 || D == 0) return;
-    need(op, gh <= 0xffff && gw <= 0xffff, "grid too large");
-
-    DeviceCtx& d = device_of(X);
-    const ::brotensor::Device dev = X.device;
-    const std::uint64_t es = esize(dt);
-
-    // Units: the grid, or the windows of the zero-padded grid as row gathers
-    // from X with one zero row appended (index L).
-    int U = 1;
-    const int Lu = gh * gw;
-    Tensor Xw, back;
-    if (window > 0) {
-        const int nwh = (grid_h + window - 1) / window, nww = (grid_w + window - 1) / window;
-        U = nwh * nww;
-        std::vector<std::int32_t> fwd(static_cast<std::size_t>(U) * Lu), inv(static_cast<std::size_t>(L));
-        for (int a = 0; a < nwh; ++a) {
-            for (int b = 0; b < nww; ++b) {
-                for (int lh = 0; lh < window; ++lh) {
-                    for (int lw = 0; lw < window; ++lw) {
-                        const int h = a * window + lh, w = b * window + lw;
-                        const int r = (a * nww + b) * Lu + lh * window + lw;
-                        const bool in = h < grid_h && w < grid_w;
-                        fwd[static_cast<std::size_t>(r)] = in ? h * grid_w + w : L;
-                        if (in) inv[static_cast<std::size_t>(h * grid_w + w)] = r;
-                    }
-                }
-            }
-        }
-        Tensor Xp = Tensor::zeros_on(dev, L + 1, D, dt);
-        vulkan::copy_d2d(X, 0, Xp, 0, L * D);
-        const Tensor fi = Tensor::from_raw_bytes_on(dev, fwd.data(), U * Lu, 1, Dtype::INT32,
-                                                         fwd.size() * sizeof(std::int32_t));
-        back = Tensor::from_raw_bytes_on(dev, inv.data(), L, 1, Dtype::INT32, inv.size() * sizeof(std::int32_t));
-        Xw = Tensor::empty_on(dev, U * Lu, D, dt);
-        ::brotensor::gpu::gather_rows(Xp, fi, Xw);
-    }
-    const Tensor& Xu = window > 0 ? Xw : X;
-    const int R = U * Lu;
-
-    Tensor Q = Tensor::empty_on(dev, R, D, dt), K = Tensor::empty_on(dev, R, D, dt), V = Tensor::empty_on(dev, R, D, dt);
-    project(d, op, addr(Xu.data), R, Wq, opt(bq), addr(Q.data), dt);
-    project(d, op, addr(Xu.data), R, Wk, opt(bk), addr(K.data), dt);
-    project(d, op, addr(Xu.data), R, Wv, opt(bv), addr(V.data), dt);
-
-    // Bh (U, H, Lu, 2 gh - 1) and Bw likewise, FP32, from the unscaled Q.
-    const int ph = 2 * gh - 1, pw = 2 * gw - 1;
-    Tensor Bh = Tensor::empty_on(dev, U * H * Lu, ph, Dtype::FP32);
-    Tensor Bw = Tensor::empty_on(dev, U * H * Lu, pw, Dtype::FP32);
-    Tensor Yc = Tensor::empty_on(dev, R, D, dt);
-    for (int u = 0; u < U; ++u) {
-        const std::uint64_t qu = addr(Q.data) + std::uint64_t(u) * Lu * D * es;
-        for (int axis = 0; axis < 2; ++axis) {
-            const int P = axis == 0 ? ph : pw;
-            GemmArgs g;
-            g.op = op;
-            g.a = qu; g.b = addr(axis == 0 ? rel_h.data : rel_w.data);
-            g.c = addr(axis == 0 ? Bh.data : Bw.data) + std::uint64_t(u) * H * Lu * P * 4u;
-            g.da = g.db = dt; g.dc = Dtype::FP32;
-            g.m = Lu; g.n = P; g.k = dh;
-            g.lda = D; g.ldb = dh; g.ldc = P;
-            g.batch = H; g.sa = dh; g.sb = 0; g.sc = static_cast<long long>(Lu) * P;
-            gemm(d, g);
-        }
-        AttnProblem p;
-        p.op = op;
-        p.dt = dt;
-        const std::uint64_t off = std::uint64_t(u) * Lu * D * es;
-        p.q = qu; p.k = addr(K.data) + off; p.v = addr(V.data) + off; p.o = addr(Yc.data) + off;
-        p.lq = p.lk = Lu;
-        p.ldq = p.ldk = p.ldo = D;
-        p.hd = dh; p.hq = p.hkv = H;
-        DenseExtras x;
-        x.scale = scale;
-        x.rel_h = addr(Bh.data) + std::uint64_t(u) * H * Lu * ph * 4u;
-        x.rel_w = addr(Bw.data) + std::uint64_t(u) * H * Lu * pw * 4u;
-        x.grid_h = gh; x.grid_w = gw;
-        dense_attention(d, p, x);
-    }
-
-    if (window > 0) {
-        Tensor Ow = Tensor::empty_on(dev, R, D, dt);
-        project(d, op, addr(Yc.data), R, Wo, opt(bo), addr(Ow.data), dt);
-        ::brotensor::gpu::gather_rows(Ow, back, O);
-    } else {
-        project(d, op, addr(Yc.data), R, Wo, opt(bo), addr(O.data), dt);
-    }
-}
-
 }  // namespace
-
-void self_attention_decomposed_rel_pos_forward(const Tensor& X, const Tensor& Wq, const Tensor* bq, const Tensor& Wk,
-                                               const Tensor* bk, const Tensor& Wv, const Tensor* bv, const Tensor& Wo,
-                                               const Tensor* bo, const Tensor& rel_pos_h, const Tensor& rel_pos_w,
-                                               int num_heads, int grid_h, int grid_w, float scale, Tensor& O) {
-    sam_attention("self_attention_decomposed_rel_pos_forward", X, Wq, bq, Wk, bk, Wv, bv, Wo, bo, rel_pos_h,
-                  rel_pos_w, num_heads, grid_h, grid_w, 0, scale, O);
-}
-
-void self_attention_decomposed_rel_pos_windowed_forward(const Tensor& X, const Tensor& Wq, const Tensor* bq,
-                                                        const Tensor& Wk, const Tensor* bk, const Tensor& Wv,
-                                                        const Tensor* bv, const Tensor& Wo, const Tensor* bo,
-                                                        const Tensor& rel_pos_h, const Tensor& rel_pos_w,
-                                                        int num_heads, int grid_h, int grid_w, int window,
-                                                        float scale, Tensor& O) {
-    const char* op = "self_attention_decomposed_rel_pos_windowed_forward";
-    need(op, window > 0, "window must be >= 1");
-    sam_attention(op, X, Wq, bq, Wk, bk, Wv, bv, Wo, bo, rel_pos_h, rel_pos_w, num_heads, grid_h, grid_w, window,
-                  scale, O);
-}
 
 // ─── deformable convolution ────────────────────────────────────────────────
 
@@ -544,8 +388,6 @@ bool conv_transpose2d_gemm(const Tensor& X, const Tensor& Wt, const Tensor* bias
 }
 
 void fill_vulkan_vtable_vision(::brotensor::detail::OpsVTable& v) {
-    v.self_attention_decomposed_rel_pos_forward = &self_attention_decomposed_rel_pos_forward;
-    v.self_attention_decomposed_rel_pos_windowed_forward = &self_attention_decomposed_rel_pos_windowed_forward;
     v.deform_conv2d_forward = &deform_conv2d_forward;
     v.modulated_conv2d_forward = &modulated_conv2d_forward;
     v.modulated_conv2d_backward = &modulated_conv2d_backward;
