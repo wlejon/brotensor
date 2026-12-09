@@ -15,34 +15,25 @@ Static formal verification (`brotensor_test_backward_index_proofs` and `brotenso
 
 ## Op Coverage
 
-Vulkan populates **274 of 278** vtable slots in `OpsVTable`. The **4 null slots** are intentionally omitted by design and never fail a public call:
+Vulkan populates **279 of 281** vtable slots in `OpsVTable`, most of them through the shared GPU layer (`src/gpu/`, see [architecture.md](architecture.md#the-gpu-layer)). The **2 null slots** take raw host pointers and never fail a public call: `mse_scalar` and `softmax_xent_segment` always dispatch to the CPU (`ops.cpp`).
 
-| Slot | Why null on Vulkan |
-|---|---|
-| `mse_scalar` | Host-only op (no `Tensor` operand); `ops.cpp` always dispatches to CPU |
-| `softmax_xent_segment` | Host-only op (raw host pointers); `ops.cpp` always dispatches to CPU |
-| `filtered_lrelu_forward` | Public entry falls back to composite (`bias_act` + `upfirdn2d`) on Vulkan |
-| `filtered_lrelu_backward` | Public entry falls back to composite (`bias_act_bwd` + `upfirdn2d_bwd`) on Vulkan |
-
-All inference, training (including dense/MHA/cross/flash attention backward, GroupNorm/BatchNorm/ResBlock backward, conv/resample/padding/pooling backward, and full-BPTT LSTM), audio/spectral (incl. FP64 direct DFT via `mir_dft64`), vision, StyleGAN3, INT8-W8A16, INT8/FP8 row-quantized, and GGUF (`Q4_K`, `Q6_K`, `Q8_0`) ops run natively on Vulkan.
+All inference, training (including dense/MHA/cross/flash attention backward, GroupNorm/BatchNorm/ResBlock backward, conv/resample/padding/pooling backward, and full-BPTT LSTM), audio/spectral, vision, StyleGAN3 (including the fused `filtered_lrelu`), INT8-W8A16, INT8/FP8 row-quantized, and GGUF (`Q4_K`, `Q6_K`, `Q8_0`) ops run natively on Vulkan.
 
 ## Matrix-Core & Cooperative Matrix Kernels
 
-On hardware exposing `VK_KHR_cooperative_matrix` (`16×16×16` FP16 → FP32 at pinned subgroup size 32, `PhysInfo::coopmat_f16`), four Brass MIR cooperative-matrix engines handle compute-heavy workloads (backed by `coop_*` intrinsics in `src/kernels/mir_coop_common.{h,cpp}`):
+On hardware exposing `VK_KHR_cooperative_matrix` (`16×16×16` FP16 → FP32 at pinned subgroup size 32, `PhysInfo::coopmat_f16`), four Brass MIR cooperative-matrix engines handle compute-heavy workloads (backed by `coop_*` intrinsics in `src/kernels/mir_coop_common.{h,cpp}`). Tiles whose shared memory exceeds `maxComputeSharedMemorySize` are skipped (`gemm_cm_shared_bytes`, `conv_cm_shared_bytes`, `fa_bwd_cm_shared_bytes`).
 
-- **GEMM (`mir_gemm_cm.cpp`, `MirKind::GemmCm`)**: double-buffered shared tiles (`128×128`, `64×64`, `64×128`, `128×64`), FP16/BF16/INT8/FP8/GGUF (`Q8_0`/`Q4_K`/`Q6_K`) `B`-tile decode, per-row power-of-two `SCALE_A` staging for wide BF16/FP32 `A` operands (see [Range-Safe BF16/FP32 Cooperative-Matrix Staging](#range-safe-bf16fp32-cooperative-matrix-staging)), and fused bias + activations + `ACCUM` epilogues.
-- **Convolution (`mir_conv_cm.cpp`, `MirKind::ConvCm`)**: `128×128` implicit-GEMM 2D convolution (`FP16`/`BF16`, grouped/strided/dilated, fused bias + activation). Small/depthwise/3D/transpose convolutions route through `mir_conv_simt` or `mir_conv_direct`.
+- **GEMM (`mir_gemm_cm.cpp`, `MirKind::GemmCm`)**: double-buffered shared tiles (`256×128`, `128×128`, `128×64`, `64×64`), FP16/BF16/INT8/FP8/GGUF (`Q8_0`/`Q4_K`/`Q6_K`) `B`-tile decode, per-row power-of-two `SCALE_A` staging for wide BF16/FP32 `A` operands (see [Range-Safe BF16/FP32 Cooperative-Matrix Staging](#range-safe-bf16fp32-cooperative-matrix-staging)), and fused bias + activations + `ACCUM` epilogues.
+- **Convolution (`mir_conv_cm.cpp`, `MirKind::ConvCm`)**: implicit-GEMM 2D convolution (`FP16`/`BF16` and FP16 over INT8 weights, grouped/strided/dilated, fused bias + activation + accumulate), launched by the shared `src/gpu/conv_igemm.cpp` on all three GPU backends. FP32 and devices without cooperative matrix take its SIMT form (`ConvSimt`); narrow, 3D and transposed convolutions route through `mir_conv_direct`.
 - **FlashAttention Forward (`mir_fa_cm.cpp`, `MirKind::FaCm`)**: `64×64` tiled attention (`FP16`/`BF16`, causal/varlen/windowed/GQA/softcap/mask/split-K); FP32, wide heads, and decode route through `mir_fa_rows`.
-- **FlashAttention Backward (`mir_fa_bwd_cm.cpp`, `MirKind::FaBwdCm`)**: deterministic 3-pass recompute backward (`PASS 0` logsumexp/D statistics, `PASS 1` `dK`/`dV`, `PASS 2` `dQ`) with uniform shared control broadcast and in-register online scaling (`hd <= 128`); FP32 and `hd > 128` route through `mir_fa_bwd`.
+- **FlashAttention Backward (`mir_fa_bwd_cm.cpp`, `MirKind::FaBwdCm`)**: deterministic 3-pass recompute backward (`PASS 0` logsumexp/D statistics, `PASS 1` `dK`/`dV`, `PASS 2` `dQ`) with uniform shared control broadcast and in-register online scaling (`hd <= 128`), launched by the shared `src/gpu/flash_bwd_kernels.cpp` (CUDA runs it too); FP32 and `hd > 128` route through `mir_fa_bwd`.
 
 ### Radeon 8060S Benchmark Highlights (Brass MIR, Release)
 
 - **FP16 GEMM (`brotensor_bench_gemm_fp16 --device=vulkan`, `4096³`):**
-  - `NN`: **`34.94 TF/s`** (up from `32.68 TF/s` GLSL baseline, +6.9%)
-  - `NT`: **`30.79 TF/s`** (up from `26.77 TF/s` GLSL baseline, +15.0%)
-  - `ABT`: **`31.04 TF/s`** (up from `27.15 TF/s` GLSL baseline, +14.3%)
+  - `NN` **`34.94 TF/s`**, `NT` **`30.79 TF/s`**, `ABT` **`31.04 TF/s`**
 - **Decode Quantized Linear (`brotensor_bench_wq_linear`, `2048`-wide layer, `M=1`):**
-  - FP16 `190.4 GB/s`, INT8 **`142.3 GB/s`** (+6.5% vs Wave 0), FP8 **`143.7 GB/s`** (+33.3% over pre-LUT).
+  - FP16 `190.4 GB/s`, INT8 **`142.3 GB/s`**, FP8 **`143.7 GB/s`**.
 - **GGUF Decode GEMM (`brotensor_bench_quant_matmul --device=vulkan`, `B=1`):**
   - `q4k` `174.6 GB/s`, `q6k` `189.7 GB/s`, `q8_0` `196.7 GB/s`.
 
@@ -60,7 +51,7 @@ On hardware exposing `VK_KHR_cooperative_matrix` (`16×16×16` FP16 → FP32 at 
 
 Because `VK_KHR_cooperative_matrix` exposes 16×16×16 FP16→FP32 fragments by default (without requiring experimental `VK_KHR_shader_bfloat16`), staging wide BF16 activations (beyond FP16's ±65504) directly to FP16 would saturate to `inf`. Before any cooperative-matrix GEMM with a BF16 `A` (or opt-in `GemmArgs::round_a` FP32 `A`, used for attention head-output projections into `Wo`), `build_gemm_rowscale_mir` (`src/kernels/mir_quant_helpers.cpp`) computes one `int32` exponent `e(m) = E - 141` per row of `A` (clamped to `[-100, 100]`, zero for all-zero rows, ignoring `inf`/`NaN`) so `max_k |A(m, k)| * 2^-e` lies in `[2^14, 2^15)`. `mir_gemm_cm.cpp` scales `A` by `2^-e` when staging into shared FP16 tiles and multiplies each row's FP32 accumulator by `2^e` in the epilogue before bias/activation/accumulate. Both scalings are exact powers of two: an 8-bit-significand BF16 value reaches the 11-bit-significand FP16 fragment unrounded across a `2^31` per-row dynamic range, matching native BF16×BF16→FP32 accumulation while preserving `inf`/`NaN` (`B` must lie in FP16 range, and public FP32-activation ops keep SIMT unless `round_a` is opted in; verified by `brotensor_test_vulkan --only=gemm` in `tests/test_vulkan_gemm_range.cpp`).
 - **INT8 / FP8 / INT32 / GGUF (`Q8_0`, `Q4_K`, `Q6_K`)**: storage carriers decoded in registers/shared memory by quantized kernels (`mir_gemv_q`, `mir_gemm_cm`, `mir_quant_helpers`).
-- **FP64**: used when `PhysInfo::shader_float64` is true (e.g., `mir_dft64` direct DFT and `brovisionml` DSINE geometry via `brotensor::interop::device_has_float64`).
+- **FP64**: no brotensor kernel uses it; `brotensor::interop::device_has_float64` reports `PhysInfo::shader_float64` for downstream kernels.
 
 ## Build & Custom Kernels
 
@@ -77,20 +68,24 @@ The Vulkan loader (`libvulkan`) is `dlopen`ed at runtime, so Vulkan-enabled bina
 ```text
 include/brotensor/kernel_interop.h  Pure-C++20 dispatch_spirv / TensorBufferView / device_has_float64
 include/brotensor/vulkan.h          flush, Event, VulkanGraph(Capture), stats, device_info
-src/kernels/mir_*.{h,cpp}           105 single-source Brass MIR files (shared across Vulkan/CUDA/Metal)
+src/kernels/mir_*.{h,cpp}           Single-source Brass MIR kernel builders (shared across Vulkan/CUDA/Metal)
+src/kernels/mir_key.h, mir_build.cpp The one MirKey / MirKind and the one builder table
+src/kernels/op_codes.h              Op codes, epilogues and activations shared by kernels and dispatchers
+src/gpu/                            Ops written once for every GPU backend over gpu::launch
 src/vulkan/
   vk_mir_cache.{h,cpp}              SpirvTarget compiler cache + KernelDiskCache integration
   kernel_interop_vk.cpp             dispatch_spirv & shader_float64 interop hooks
   detail/                           dlopen loader, Instance/DeviceCtx, Allocator, Stream, Pipelines, SPIR-V reflect
-  shaders/op_codes.h                Canonical C/C++ op-code definitions shared across backends (0 GLSL shaders)
-  ops_*.cpp, gemm.cpp, register.cpp Op dispatchers & vtable registration
+  gemm.cpp, ops_attention.cpp,      Vulkan's entries: GEMM, flash attention, convolution and backward
+    ops_conv.cpp, ops_fa_bwd.cpp      choice, quantized linear
+  register.cpp                      Launcher, caps and vtable registration
 ```
 
 ## Extending via Brass MIR
 
 1. Author the compute kernel builder in `src/kernels/mir_<topic>.{h,cpp}` using `brass::codegen::KernelBuilder` (keep shared-memory indices bounded and barriers workgroup-uniform so `backward_shader_audit` and `backward_index_proofs` prove `0` hazards).
-2. Add a `MirKind` entry in `src/vulkan/vk_mir_cache.{h,cpp}` (and share the same builder with `src/cuda/cu_mir_cache.*` and `src/metal/mtl_mir_cache.*`).
-3. Dispatch from `src/vulkan/ops_<family>.cpp` and register an audit entry in `src/backward_shader_audit.cpp` plus CPU↔GPU parity tests in `tests/`.
+2. Add a `MirKind` in `src/kernels/mir_key.h` and its case in `src/kernels/mir_build.cpp`; every backend's cache builds from that table.
+3. Write the op once in `src/gpu/` over `gpu::launch`, register an audit entry in `src/backward_shader_audit.cpp`, and add CPU↔GPU parity tests in `tests/`.
 
 ## Environment Variables
 

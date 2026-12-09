@@ -12,8 +12,9 @@
 //                                per op).
 //   * src/ops.cpp              — into thin dispatcher wrappers (one per op).
 //   * src/cpu/register.cpp     — into the CPU backend's vtable initialiser.
-//   * src/cuda/register_*.cu   — likewise for CUDA per-cluster registration.
-//   * src/metal/register_*.mm  — likewise for Metal.
+//   * src/gpu/ops.cpp          — gpu::fill_vtable, the GPU backends' shared
+//                                table (each backend's register file sets
+//                                its tuned slots first).
 //
 // Adding a new op = adding one row here and implementing it in every backend
 // (or providing a null slot if the backend doesn't support it — the
