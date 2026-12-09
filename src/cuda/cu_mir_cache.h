@@ -23,6 +23,8 @@ using kernels::MirKey;
 using kernels::MirKind;
 using ::brotensor::gpu::add_inplace;
 using ::brotensor::gpu::cast;
+using ::brotensor::gpu::copy_d2d;
+using ::brotensor::gpu::copy_d2d_strided;
 
 #if BROTENSOR_HAS_BRASS_CUDA_JIT
 // Launch bounds for the tensor-core kernels: the thread count each is built

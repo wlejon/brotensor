@@ -395,86 +395,6 @@ void scatter_rows(const Tensor& Y, const Tensor& Idx, Tensor& X) {
     }
 }
 
-// ─── channel concat (strided copies) ───────────────────────────────────────
-
-void concat_nchw_channels(const std::vector<const Tensor*>& parts, int N, int H, int W,
-                          const std::vector<int>& C_per_part, Tensor& out) {
-    const char* op = "concat_nchw_channels";
-    need(op, parts.size() == C_per_part.size(), "parts.size() != C_per_part.size()");
-    need(op, !parts.empty() && parts[0], "no parts");
-    const Dtype dt = parts[0]->dtype;
-    long long total_C = 0;
-    for (std::size_t i = 0; i < parts.size(); ++i) {
-        need(op, parts[i] != nullptr, "null part");
-        need(op, parts[i]->dtype == dt, "parts must share a dtype");
-        need(op, parts[i]->size() == static_cast<long long>(N) * C_per_part[i] * H * W,
-             "part size mismatch (expected N*C_i*H*W)");
-        total_C += C_per_part[i];
-    }
-    const long long HW = static_cast<long long>(H) * W;
-    ensure(out, N, total_C * HW, dt, op);
-    long long c_off = 0;
-    for (std::size_t i = 0; i < parts.size(); ++i) {
-        const long long chunk = C_per_part[i] * HW;
-        if (chunk > 0 && N > 0) {
-            ::brotensor::copy_d2d_strided(*parts[i], 0, static_cast<int>(chunk), out, static_cast<int>(c_off * HW),
-                                          static_cast<int>(total_C * HW), static_cast<int>(chunk), N);
-        }
-        c_off += C_per_part[i];
-    }
-}
-
-void concat_nchw_channels_backward(const Tensor& dY, int N, int H, int W, const std::vector<int>& C_per_part,
-                                   const std::vector<Tensor*>& parts) {
-    const char* op = "concat_nchw_channels_backward";
-    need(op, parts.size() == C_per_part.size(), "parts.size() != C_per_part.size()");
-    long long total_C = 0;
-    for (int c : C_per_part) total_C += c;
-    const long long HW = static_cast<long long>(H) * W;
-    need(op, dY.size() == N * total_C * HW, "dY size mismatch");
-    long long c_off = 0;
-    for (std::size_t i = 0; i < parts.size(); ++i) {
-        need(op, parts[i] != nullptr, "null part");
-        const long long chunk = C_per_part[i] * HW;
-        ensure(*parts[i], N, chunk, dY.dtype, op);
-        if (chunk > 0 && N > 0) {
-            ::brotensor::copy_d2d_strided(dY, static_cast<int>(c_off * HW), static_cast<int>(total_C * HW),
-                                          *parts[i], 0, static_cast<int>(chunk), static_cast<int>(chunk), N);
-        }
-        c_off += C_per_part[i];
-    }
-}
-
-// out (B, sum of widths) = the parts side by side, row by row (null parts
-// skipped), in the first part's dtype.
-void concat_batched_rows(const std::vector<const Tensor*>& parts, Tensor& out) {
-    const char* op = "concat_batched_rows";
-    int B = -1;
-    long long total = 0;
-    Dtype dt = Dtype::FP32;
-    for (const Tensor* p : parts) {
-        if (!p) continue;
-        if (B < 0) { B = p->rows; dt = p->dtype; }
-        need(op, p->rows == B, "parts must have the same number of rows");
-        need(op, p->dtype == dt, "parts must share a dtype");
-        total += p->cols;
-    }
-    if (B < 0) {
-        ensure(out, 0, 0, Dtype::FP32, op);
-        return;
-    }
-    ensure(out, B, total, dt, op);
-    long long off = 0;
-    for (const Tensor* p : parts) {
-        if (!p || p->cols == 0) continue;
-        if (B > 0) {
-            ::brotensor::copy_d2d_strided(*p, 0, p->cols, out, static_cast<int>(off), static_cast<int>(total), p->cols,
-                                          B);
-        }
-        off += p->cols;
-    }
-}
-
 void fill_vulkan_vtable_spatial(::brotensor::detail::OpsVTable& v) {
     v.upsample_nearest_2x = &upsample_nearest_2x;
     v.upsample_bilinear_2x = &upsample_bilinear_2x;
@@ -497,9 +417,6 @@ void fill_vulkan_vtable_spatial(::brotensor::detail::OpsVTable& v) {
     v.patch_unpack_forward = &patch_unpack_forward;
     v.gather_rows = &gather_rows;
     v.scatter_rows = &scatter_rows;
-    v.concat_nchw_channels = &concat_nchw_channels;
-    v.concat_nchw_channels_backward = &concat_nchw_channels_backward;
-    v.concat_batched_rows = &concat_batched_rows;
 }
 
 }  // namespace brotensor::detail::vulkan

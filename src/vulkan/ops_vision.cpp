@@ -47,7 +47,6 @@ using ::brotensor::Dtype;
 using ::brotensor::Tensor;
 
 void gather_rows(const Tensor& X, const Tensor& Idx, Tensor& Y);              // ops_spatial.cpp
-void copy_d2d(const Tensor& src, int src_off, Tensor& dst, int dst_off, int n);   // ops_copy.cpp
 void conv2d_backward_input(const Tensor& Wt, const Tensor& dY, int N, int C_in, int H, int W, int C_out, int kH,
                            int kW, int stride_h, int stride_w, int pad_h, int pad_w, int dil_h, int dil_w, int groups,
                            Tensor& dX);                                       // ops_conv.cpp

@@ -27,8 +27,6 @@ using ::brotensor::Tensor;
 // Defined in batched_ops.cu / matmul.cu / concat.cu.
 void linear_forward_batched(const Tensor& W, const Tensor& bias, const Tensor& X_BD, Tensor& Y_BD);
 void matmul(const Tensor& A, const Tensor& B, Tensor& C);
-void copy_d2d_strided(const Tensor& src, int src_off, int src_pitch,
-                      Tensor& dst, int dst_off, int dst_pitch, int width, int height);
 
 namespace {
 

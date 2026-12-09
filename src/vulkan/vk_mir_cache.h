@@ -19,6 +19,8 @@ using kernels::MirKey;
 using kernels::MirKind;
 using ::brotensor::gpu::add_inplace;
 using ::brotensor::gpu::cast;
+using ::brotensor::gpu::copy_d2d;
+using ::brotensor::gpu::copy_d2d_strided;
 
 struct MirKernel {
     const brass::target::SpirvKernel* spv = nullptr;

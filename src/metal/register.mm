@@ -37,6 +37,13 @@ void add_channel_bias_inplace(Tensor& y, const Tensor& bias, int C, int L) {
 }
 void silu_forward(const Tensor& x, Tensor& y) { ::brotensor::gpu::silu_forward(x, y); }
 void silu_backward(const Tensor& x, const Tensor& dY, Tensor& dX) { ::brotensor::gpu::silu_backward(x, dY, dX); }
+void copy_d2d(const Tensor& src, int src_off, Tensor& dst, int dst_off, int n) {
+    ::brotensor::gpu::copy_d2d(src, src_off, dst, dst_off, n);
+}
+void copy_d2d_strided(const Tensor& src, int src_off, int src_pitch, Tensor& dst, int dst_off, int dst_pitch,
+                      int width, int height) {
+    ::brotensor::gpu::copy_d2d_strided(src, src_off, src_pitch, dst, dst_off, dst_pitch, width, height);
+}
 
 // Defined in tensor.mm.
 const ::brotensor::detail::AllocVTable& metal_alloc_table();
@@ -92,10 +99,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.complex_from_polar                          = &dm::complex_from_polar;
     ops.complex_mul                                 = &dm::complex_mul;
     ops.complex_mul_backward                        = &dm::complex_mul_backward;
-    ops.concat_batched_rows                         = &dm::concat_batched_rows;
-    ops.concat_nchw_channels                        = &dm::concat_nchw_channels;
-    ops.concat_nchw_channels_backward               = &dm::concat_nchw_channels_backward;
-    ops.concat_rows                                 = &dm::concat_rows;
     ops.conv2d_backward_bias                        = &dm::conv2d_backward_bias;
     ops.conv2d_backward_input                       = &dm::conv2d_backward_input;
     ops.conv2d_backward_weight                      = &dm::conv2d_backward_weight;
@@ -112,8 +115,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.conv_transpose2d_backward_weight            = &dm::conv_transpose2d_backward_weight;
     ops.conv_transpose2d_forward                    = &dm::conv_transpose2d_forward;
     ops.convex_upsample_forward                     = &dm::convex_upsample_forward;
-    ops.copy_d2d                                    = &dm::copy_d2d;
-    ops.copy_d2d_strided                            = &dm::copy_d2d_strided;
     ops.cross_attention_backward                    = &dm::cross_attention_backward;
     ops.cross_attention_forward                     = &dm::cross_attention_forward;
     ops.cross_attention_forward_train               = &dm::cross_attention_forward_train;
@@ -186,7 +187,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.mse_vec_backward                            = &dm::mse_vec_backward;
     ops.mse_vec_forward                             = &dm::mse_vec_forward;
     ops.mse_vec_per_sample                          = &dm::mse_vec_per_sample;
-    ops.nchw_to_sequence                            = &dm::nchw_to_sequence;
     ops.pad1d_backward                              = &dm::pad1d_backward;
     ops.pad1d_forward                               = &dm::pad1d_forward;
     ops.pad2d_backward                              = &dm::pad2d_backward;
@@ -222,7 +222,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.self_attention_decomposed_rel_pos_windowed_forward = &dm::self_attention_decomposed_rel_pos_windowed_forward;
     ops.self_attention_forward                      = &dm::self_attention_forward;
     ops.self_attention_forward_train                = &dm::self_attention_forward_train;
-    ops.sequence_to_nchw                            = &dm::sequence_to_nchw;
     ops.spatial_merge_2x2_forward                   = &dm::spatial_merge_2x2_forward;
     ops.patch_unpack_forward                        = &dm::patch_unpack_forward;
     ops.pixel_shuffle_upsample_2x_forward            = &dm::pixel_shuffle_upsample_2x_forward;
@@ -232,7 +231,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.snake_backward                              = &dm::snake_backward;
     ops.snake_forward                               = &dm::snake_forward;
     ops.sine_source_forward                         = &dm::sine_source_forward;
-    ops.split_rows                                  = &dm::split_rows;
     ops.stft                                        = &dm::stft;
     ops.stft_backward                               = &dm::stft_backward;
     ops.threshold_u8                                = &dm::threshold_u8;

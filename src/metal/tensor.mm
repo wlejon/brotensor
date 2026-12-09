@@ -168,10 +168,27 @@ void metal_memcpy_d2h(void* dst, const void* src, std::size_t n, int) {
     metal_impl::flush();
     std::memcpy(dst, src, n);
 }
+// A blit on the stream, ordered after the kernels already recorded, like a
+// device copy on CUDA and Vulkan. Pointers outside the pool (host memory a
+// caller wraps) fall back to a synchronous CPU copy.
 void metal_memcpy_d2d(void* dst, const void* src, std::size_t n, int) {
-    if (!n) return;
-    metal_impl::flush();
-    std::memcpy(dst, src, n);
+    if (!n || dst == src) return;
+    @autoreleasepool {
+        id<MTLBuffer> bs = metal_impl::pool_lookup(src);
+        id<MTLBuffer> bd = metal_impl::pool_lookup(dst);
+        if (!bs || !bd) {
+            metal_impl::flush();
+            std::memcpy(dst, src, n);
+            return;
+        }
+        const NSUInteger os = metal_impl::pool_lookup_offset(src);
+        const NSUInteger od = metal_impl::pool_lookup_offset(dst);
+        id<MTLCommandBuffer> cmd = metal_impl::new_command_buffer();
+        id<MTLBlitCommandEncoder> blit = metal_impl::blit_encoder(cmd, "copy", 2.0 * static_cast<double>(n));
+        [blit copyFromBuffer:bs sourceOffset:os toBuffer:bd destinationOffset:od size:n];
+        [blit endEncoding];
+        metal_impl::submit(cmd);
+    }
 }
 void metal_memcpy_peer(void* dst, int, const void* src, int, std::size_t n) {
     if (!n) return;

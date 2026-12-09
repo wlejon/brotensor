@@ -27,9 +27,6 @@ using ::brotensor::Tensor;
 // Defined in batched_ops.cu / gemm.cu / matmul.cu / concat.cu / ops_spatial.cpp.
 void linear_forward_batched(const Tensor& W, const Tensor& bias, const Tensor& X_BD, Tensor& Y_BD);
 void linear_forward_batched_fp16(const Tensor& W, const Tensor* bias, const Tensor& X_BD, Tensor& Y_BD);
-void copy_d2d(const Tensor& src, int src_off, Tensor& dst, int dst_off, int n);
-void copy_d2d_strided(const Tensor& src, int src_off, int src_pitch,
-                      Tensor& dst, int dst_off, int dst_pitch, int width, int height);
 void gather_rows(const Tensor& X, const Tensor& Idx, Tensor& Y);
 
 namespace {

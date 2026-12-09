@@ -90,7 +90,6 @@ function(brotensor_vulkan_add_backend)
         ${_src}/vk_mir_cache.cpp
         ${_jit}/trace_compiler_vulkan.cpp
         ${_src}/register.cpp
-        ${_src}/ops_copy.cpp
         ${_src}/gemm.cpp
         ${_src}/vk_autotune.cpp
         ${_src}/ops_linear.cpp

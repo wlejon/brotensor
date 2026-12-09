@@ -26,6 +26,7 @@ void fill_vtable_elementwise(detail::OpsVTable& v);
 void fill_vtable_reduce(detail::OpsVTable& v);
 void fill_vtable_delta(detail::OpsVTable& v);
 void fill_vtable_loss(detail::OpsVTable& v);
+void fill_vtable_copy(detail::OpsVTable& v);
 
 // Shared ops the backends' own op files call directly.
 void add_inplace(Tensor& y, const Tensor& x);
@@ -33,6 +34,9 @@ void add_channel_bias_inplace(Tensor& y, const Tensor& bias, int C, int L);
 void cast(const Tensor& src, Tensor& dst, Dtype out_dtype);
 void silu_forward(const Tensor& x, Tensor& y);
 void silu_backward(const Tensor& x, const Tensor& dY, Tensor& dX);
+void copy_d2d(const Tensor& src, int src_off, Tensor& dst, int dst_off, int n);
+void copy_d2d_strided(const Tensor& src, int src_off, int src_pitch, Tensor& dst, int dst_off, int dst_pitch,
+                      int width, int height);
 
 // out (X.cols elements of X's dtype) += the column sums of X, FP32
 // accumulation: the bias gradients of the linear ops.

@@ -33,8 +33,6 @@ using ::brotensor::Dtype;
 using ::brotensor::Tensor;
 
 void conv2d_backward_bias(const Tensor& dY, int N, int C_out, int H_out, int W_out, Tensor& dB);   // ops_conv.cpp
-void copy_d2d_strided(const Tensor& src, int src_off, int src_pitch, Tensor& dst, int dst_off, int dst_pitch,
-                      int width, int height);                              // ops_copy.cpp
 
 namespace {
 

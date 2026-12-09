@@ -8,6 +8,7 @@ void fill_vtable(detail::OpsVTable& v) {
     fill_vtable_reduce(v);
     fill_vtable_delta(v);
     fill_vtable_loss(v);
+    fill_vtable_copy(v);
 }
 
 }  // namespace brotensor::gpu

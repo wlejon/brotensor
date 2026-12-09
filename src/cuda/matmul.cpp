@@ -269,10 +269,6 @@ void dpmpp_2m_step(const ::brotensor::Tensor& x_t,
                    ::brotensor::Tensor& x_prev, ::brotensor::Tensor& x0_out);
 void timestep_embedding(const ::brotensor::Tensor& timesteps,
                         int dim, float max_period, ::brotensor::Tensor& Y);
-void nchw_to_sequence(const ::brotensor::Tensor& X,
-                      int N, int C, int H, int W, ::brotensor::Tensor& Y);
-void sequence_to_nchw(const ::brotensor::Tensor& X,
-                      int N, int C, int H, int W, ::brotensor::Tensor& Y);
 
 void fill_cuda_vtable_utils(::brotensor::detail::OpsVTable& v) {
     v.matmul                              = &matmul;
@@ -300,8 +296,6 @@ void fill_cuda_vtable_utils(::brotensor::detail::OpsVTable& v) {
     v.euler_step                          = &euler_step;
     v.dpmpp_2m_step                       = &dpmpp_2m_step;
     v.timestep_embedding                  = &timestep_embedding;
-    v.nchw_to_sequence                    = &nchw_to_sequence;
-    v.sequence_to_nchw                    = &sequence_to_nchw;
 }
 
 }  // namespace detail::cuda
