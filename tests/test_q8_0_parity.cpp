@@ -269,8 +269,10 @@ int main() {
         std::printf("  %s: B=%d M=%d K=%d wmma_calls=%llu max_abs=%g\n",
                     label, B2, OUT2, IN2, calls, max_abs);
         CHECK(max_abs < tol);
-        if (expect_wmma) CHECK(calls > 0);
-        else             CHECK(calls == 0);
+        // The counter is CUDA's tensor-core kernel; other backends never bump it.
+        if (dev.type != brotensor::DeviceType::CUDA) CHECK(calls == 0);
+        else if (expect_wmma) CHECK(calls > 0);
+        else CHECK(calls == 0);
     };
 
     run_gemm_case(/*OUT*/64,  /*IN*/512,  /*B*/16, /*wmma*/true,  "E", 5e-2f);
