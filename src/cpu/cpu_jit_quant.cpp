@@ -156,9 +156,6 @@ static void ref_gemv_q6k(const void* W, const float* X, float* Y, int N, int K) 
 #include <brass/mir/function.hpp>
 #include "../jit/kernel_disk_cache.h"
 #include <atomic>
-#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-#include <immintrin.h>
-#endif
 
 namespace brotensor::detail::cpu::jit {
 
@@ -213,25 +210,6 @@ static void populate_gemv_q4_k_acc_block(Module& mod) {
     kb.builder().build_ret_void();
 }
 
-static inline void fast_dequant_q8_0_block(const void* blk_ptr, float* out32) {
-#if defined(__AVX2__)
-    uint16_t d_raw;
-    std::memcpy(&d_raw, blk_ptr, 2);
-    const float d = fp16_bits_to_fp32(d_raw);
-    const int8_t* qs = reinterpret_cast<const int8_t*>(static_cast<const char*>(blk_ptr) + 2);
-    __m256 d_vec = _mm256_set1_ps(d);
-    for (int i = 0; i < 4; ++i) {
-        __m128i q8 = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(qs + i * 8));
-        __m256i q32 = _mm256_cvtepi8_epi32(q8);
-        __m256 qf = _mm256_cvtepi32_ps(q32);
-        __m256 w = _mm256_mul_ps(qf, d_vec);
-        _mm256_storeu_ps(out32 + i * 8, w);
-    }
-#else
-    ref_dequant_q8_0_block(blk_ptr, out32);
-#endif
-}
-
 struct QuantJitKernels {
     bool available = false;
     BlockAccFn q8_0_acc_fn = nullptr;
@@ -279,7 +257,7 @@ static void run_q8_0_rows(BlockAccFn acc_fn, const void* W, const float* X, floa
         std::memset(acc8, 0, sizeof(acc8));
         const char* row_ptr = W_bytes + static_cast<size_t>(r) * bpr * 34;
         for (int b = 0; b < bpr; ++b) {
-            fast_dequant_q8_0_block(row_ptr + b * 34, blk_buf);
+            ref_dequant_q8_0_block(row_ptr + b * 34, blk_buf);
             acc_fn(blk_buf, X + b * 32, acc8);
         }
         Y[r] = ((acc8[0] + acc8[1]) + (acc8[2] + acc8[3])) +
@@ -475,55 +453,8 @@ static void validate_w_q4k(const Tensor& W, const char* op) {
     }
 }
 
-static inline void local_dequant_q8_0_block(const void* blk_ptr, float* out32) {
-    uint16_t d_raw;
-    std::memcpy(&d_raw, blk_ptr, 2);
-    const float d = fp16_bits_to_fp32(d_raw);
-    const int8_t* qs = reinterpret_cast<const int8_t*>(static_cast<const char*>(blk_ptr) + 2);
-    for (int i = 0; i < 32; ++i) {
-        out32[i] = static_cast<float>(qs[i]) * d;
-    }
-}
-
-static inline void local_dequant_q4k_block(const void* blk_ptr, float* out256) {
-    const uint8_t* p = static_cast<const uint8_t*>(blk_ptr);
-    uint16_t d_raw, dmin_raw;
-    std::memcpy(&d_raw, p, 2);
-    std::memcpy(&dmin_raw, p + 2, 2);
-    const float d = fp16_bits_to_fp32(d_raw);
-    const float dmin = fp16_bits_to_fp32(dmin_raw);
-
-    const uint8_t* scales = p + 4;
-    const uint8_t* qs = p + 16;
-
-    uint8_t sc[8], m[8];
-    for (int j = 0; j < 8; ++j) {
-        if (j < 4) {
-            sc[j] = scales[j]     & 0x3F;
-            m[j]  = scales[j + 4] & 0x3F;
-        } else {
-            sc[j] = static_cast<uint8_t>((scales[j + 4] & 0x0F) | ((scales[j - 4] >> 6) << 4));
-            m[j]  = static_cast<uint8_t>((scales[j + 4] >> 4)   | ((scales[j - 0] >> 6) << 4));
-        }
-    }
-
-    for (int p_idx = 0; p_idx < 4; ++p_idx) {
-        const int is_lo = 2 * p_idx;
-        const int is_hi = 2 * p_idx + 1;
-        const float w_lo = static_cast<float>(sc[is_lo]) * d;
-        const float w_hi = static_cast<float>(sc[is_hi]) * d;
-        const float b_lo = static_cast<float>(m [is_lo]) * dmin;
-        const float b_hi = static_cast<float>(m [is_hi]) * dmin;
-
-        for (int l = 0; l < 32; ++l) {
-            const uint8_t byte = qs[p_idx * 32 + l];
-            const int n_lo = byte & 0x0F;
-            const int n_hi = (byte >> 4) & 0x0F;
-            out256[is_lo * 32 + l] = w_lo * static_cast<float>(n_lo) - b_lo;
-            out256[is_hi * 32 + l] = w_hi * static_cast<float>(n_hi) - b_hi;
-        }
-    }
-}
+using jit::ref_dequant_q4k_block;
+using jit::ref_dequant_q8_0_block;
 
 } // namespace
 
@@ -544,7 +475,7 @@ void dequant_q8_0_to_fp16(const Tensor& W_q8, Tensor& W_fp16) {
         const char* rsrc = src + static_cast<size_t>(r) * bpr * 34;
         uint16_t* rdst = dst + static_cast<size_t>(r) * K;
         for (int b = 0; b < bpr; ++b) {
-            local_dequant_q8_0_block(rsrc + b * 34, buf);
+            ref_dequant_q8_0_block(rsrc + b * 34, buf);
             for (int i = 0; i < 32; ++i) {
                 rdst[b * 32 + i] = fp32_to_fp16_bits(buf[i]);
             }
@@ -577,7 +508,7 @@ void dequant_q4k_to_fp16(const Tensor& W_q4k, Tensor& W_fp16) {
         const char* rsrc = src + static_cast<size_t>(r) * bpr * 144;
         uint16_t* rdst = dst + static_cast<size_t>(r) * K;
         for (int b = 0; b < bpr; ++b) {
-            local_dequant_q4k_block(rsrc + b * 144, buf);
+            ref_dequant_q4k_block(rsrc + b * 144, buf);
             for (int i = 0; i < 256; ++i) {
                 rdst[b * 256 + i] = fp32_to_fp16_bits(buf[i]);
             }
