@@ -100,8 +100,6 @@ extern "C" void brotensor_probe_and_register_metal() {
 
     ops.mse_scalar                                  = &dm::mse_scalar;
     ops.softmax_xent_segment                        = &dm::softmax_xent_segment;
-    ops.flash_attention_packed_qkv_backward         = &dm::flash_attention_packed_qkv_backward;
-    ops.flash_attention_packed_qkv_forward          = &dm::flash_attention_packed_qkv_forward;
     ops.quantize_rows                               = &dm::quantize_rows;
     ops.dequantize_rows                             = &dm::dequantize_rows;
     ops.linear_forward_batched_wq_ex                = &dm::linear_forward_batched_wq_ex;
@@ -134,19 +132,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.dpmpp_2m_step                               = &dm::dpmpp_2m_step;
     ops.euler_step                                  = &dm::euler_step;
     ops.fft                                         = &dm::fft;
-    ops.flash_attention_backward                    = &dm::flash_attention_backward;
-    ops.flash_attention_decode                      = &dm::flash_attention_decode;
-    ops.flash_attention_decode_masked               = &dm::flash_attention_decode_masked;
-    ops.flash_attention_decode_len                  = &dm::flash_attention_decode_len;
-    ops.flash_attention_forward                     = &dm::flash_attention_forward;
-    ops.flash_attention_project_kv                  = &dm::flash_attention_project_kv;
-    ops.flash_attention_q_with_kv_cached_forward    = &dm::flash_attention_q_with_kv_cached_forward;
-    ops.flash_attention_qkvo_backward               = &dm::flash_attention_qkvo_backward;
-    ops.flash_attention_qkvo_forward                = &dm::flash_attention_qkvo_forward;
-    ops.flash_attention_varlen_backward             = &dm::flash_attention_varlen_backward;
-    ops.flash_attention_varlen_forward              = &dm::flash_attention_varlen_forward;
-    ops.flash_attention_gqa_forward                 = &dm::flash_attention_gqa_forward;
-    ops.flash_attention_windowed_forward            = &dm::flash_attention_windowed_forward;
     ops.fsq_quantize_backward                       = &dm::fsq_quantize_backward;
     ops.fsq_quantize_forward                        = &dm::fsq_quantize_forward;
     ops.ifft                                        = &dm::ifft;
@@ -156,7 +141,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.irfft_backward                              = &dm::irfft_backward;
     ops.istft                                       = &dm::istft;
     ops.istft_backward                              = &dm::istft_backward;
-    ops.kv_cache_append                             = &dm::kv_cache_append;
     ops.linear_forward_batched_int8w_fp16           = &dm::linear_forward_batched_int8w_fp16;
     ops.linear_forward_batched_q4k_fp16             = &dm::linear_forward_batched_q4k_fp16;
     ops.linear_forward_batched_q6k_fp16             = &dm::linear_forward_batched_q6k_fp16;
@@ -196,6 +180,7 @@ extern "C" void brotensor_probe_and_register_metal() {
 
     ::brotensor::gpu::register_launcher(::brotensor::DeviceType::Metal, &dm::launch_mir);
     ::brotensor::gpu::register_gemm(::brotensor::DeviceType::Metal, &dm::gemm_entry);
+    ::brotensor::gpu::register_flash(::brotensor::DeviceType::Metal, &dm::flash_entry, &dm::flash_bwd_entry);
     ::brotensor::gpu::fill_vtable(ops);
 
     dm::register_metal_interop_backend();

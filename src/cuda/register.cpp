@@ -3,6 +3,7 @@
 #include "cu_mir_cache.h"
 #include "cuda_driver.h"
 #include "detail/cuda_check.h"
+#include "../gpu/attention.h"
 #include "../gpu/ops.h"
 
 #include <brotensor/detail/dispatch.h>
@@ -14,7 +15,6 @@ namespace brotensor::detail::cuda {
 void register_cuda_graph_backend();
 void register_cuda_interop_backend();
 void register_cuda_side_stream_backend();
-void fill_cuda_vtable_flash_attention(::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_conv           (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_deform_conv    (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_conv3d         (::brotensor::detail::OpsVTable&);
@@ -32,8 +32,9 @@ void fill_cuda_vtable_image_preproc  (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_noise          (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_modulated_conv2d(::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_filtered_lrelu (::brotensor::detail::OpsVTable&);
-void fill_cuda_vtable_packed_encoder (::brotensor::detail::OpsVTable&);
 void fill_cuda_vtable_linear_wq      (::brotensor::detail::OpsVTable&);
+void flash_entry(const ::brotensor::gpu::AttnProblem& p);
+void flash_bwd_entry(const ::brotensor::gpu::FlashBwd& p);
 
 const ::brotensor::detail::AllocVTable& cuda_alloc_table();
 void init_async_pool_for_device(int dev);
@@ -74,7 +75,6 @@ extern "C" void brotensor_probe_and_register_cuda() {
     using ::brotensor::detail::OpsVTable;
 
     OpsVTable ops{};
-    dc::fill_cuda_vtable_flash_attention(ops);
     dc::fill_cuda_vtable_conv(ops);
     dc::fill_cuda_vtable_deform_conv(ops);
     dc::fill_cuda_vtable_conv3d(ops);
@@ -92,10 +92,10 @@ extern "C" void brotensor_probe_and_register_cuda() {
     dc::fill_cuda_vtable_noise(ops);
     dc::fill_cuda_vtable_modulated_conv2d(ops);
     dc::fill_cuda_vtable_filtered_lrelu(ops);
-    dc::fill_cuda_vtable_packed_encoder(ops);
     dc::fill_cuda_vtable_linear_wq(ops);
     ::brotensor::gpu::register_launcher(DeviceType::CUDA, &dc::launch_mir, &dc::mir_caps);
     ::brotensor::gpu::register_gemm(DeviceType::CUDA, &dc::gemm_entry);
+    ::brotensor::gpu::register_flash(DeviceType::CUDA, &dc::flash_entry, &dc::flash_bwd_entry);
     ::brotensor::gpu::fill_vtable(ops);
 
     ::brotensor::detail::register_backend(DeviceType::CUDA, ops, dc::cuda_alloc_table());

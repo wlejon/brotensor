@@ -207,50 +207,9 @@ void mir_dispatch_conv_direct(std::uint32_t mode, Dtype dt, const char* op,
                               int st, int sh, int sw, int pt, int ph, int pw,
                               int dt_d, int dh, int dw, int groups);
 
-struct FaRowsProblem {
-    const char* op = "flash_attention";
-    Dtype dt = Dtype::FP16;
-    const void* q = nullptr;
-    const void* k = nullptr;
-    const void* v = nullptr;
-    void* o = nullptr;
-    const void* mask = nullptr;
-    const void* aux = nullptr;
-    const void* aux2 = nullptr;
-    int lq = 0, lk = 0;
-    int ldq = 0, ldk = 0, ldo = 0;
-    int hd = 0, hq = 0, hkv = 0;
-    int mode = 0;
-    int window = 0;
-    int nseq = 0;
-    int q_offset = 0;
-    float softcap = 0.0f;
-    bool causal = false;
-    bool maskpos = false;
-};
-
-void fa_rows_metal(const FaRowsProblem& p);
-
-struct FaBwdProblem {
-    const char* op = "flash_attention_backward";
-    Dtype dt = Dtype::FP16;
-    const void* q = nullptr;
-    const void* k = nullptr;
-    const void* v = nullptr;
-    const void* g = nullptr;
-    void* dq = nullptr;
-    void* dk = nullptr;
-    void* dv = nullptr;
-    const void* mask = nullptr;
-    const void* aux = nullptr;
-    const void* aux2 = nullptr;
-    int lq = 0, lk = 0;
-    int ldq = 0, ldk = 0, ldg = 0, ldq_out = 0, ldk_out = 0;
-    int hd = 0, heads = 0;
-    int mode = 0, window = 0, nseq = 0;
-    bool causal = false;
-};
-
-void fa_bwd_metal(const FaBwdProblem& p);
+// gpu::flash and gpu::flash_backward on the Metal device
+// (flash_attention.mm, flash_attention_backward.mm).
+void flash_entry(const gpu::AttnProblem& p);
+void flash_bwd_entry(const gpu::FlashBwd& p);
 
 }  // namespace brotensor::detail::metal

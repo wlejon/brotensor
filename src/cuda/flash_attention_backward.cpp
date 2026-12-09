@@ -1,6 +1,8 @@
 #include <brotensor/runtime.h>
 #include <brotensor/tensor.h>
 
+#include "../gpu/attention.h"
+#include "../vulkan/shaders/op_codes.h"
 #include "cu_mir_cache.h"
 #include "cuda_driver.h"
 #include "detail/cuda_check.h"
@@ -14,6 +16,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace brotensor {
@@ -176,22 +179,16 @@ bool tc_backward_dt(Dtype dt, const char* Q, const char* K, const char* V, const
     return true;
 }
 
-bool tc_block(Dtype dt, const Tensor& Q, const Tensor& K, const Tensor& V, const Tensor& dO, const float* mask,
-              bool causal, Tensor& dQ, Tensor& dK, Tensor& dV, std::size_t q_row, std::size_t k_row, int Lq, int Lk,
-              int D, int nh, int hd, CUstream stream) {
-    if (dt != Dtype::BF16 && dt != Dtype::FP16) return false;
+// The tensor-core backward of one sequence block (16-bit operands).
+bool tc_block(const gpu::FlashBwd& p, const float* mask, bool causal, std::size_t q_row, std::size_t k_row, int Lq,
+              int Lk, CUstream stream) {
+    const int D = p.heads * p.hd;
     const std::size_t qo = q_row * D * 2u;
     const std::size_t ko = k_row * D * 2u;
-    return tc_backward_dt(dt,
-                          static_cast<const char*>(Q.data) + qo,
-                          static_cast<const char*>(K.data) + ko,
-                          static_cast<const char*>(V.data) + ko,
-                          static_cast<const char*>(dO.data) + qo,
-                          mask, causal,
-                          static_cast<char*>(dQ.data) + qo,
-                          static_cast<char*>(dK.data) + ko,
-                          static_cast<char*>(dV.data) + ko,
-                          Lq, Lk, D, nh, hd, stream);
+    auto in = [](std::uint64_t a, std::size_t o) { return reinterpret_cast<const char*>(a) + o; };
+    auto out = [](std::uint64_t a, std::size_t o) { return reinterpret_cast<char*>(a) + o; };
+    return tc_backward_dt(p.dt, in(p.q, qo), in(p.k, ko), in(p.v, ko), in(p.g, qo), mask, causal, out(p.dq, qo),
+                          out(p.dk, ko), out(p.dv, ko), Lq, Lk, D, p.heads, p.hd, stream);
 }
 
 bool prefer_rows(const std::vector<std::int32_t>& cq, const std::vector<std::int32_t>& ck, int nh, int hd, bool causal) {
@@ -220,143 +217,56 @@ bool prefer_rows(const std::vector<std::int32_t>& cq, const std::vector<std::int
 
 }  // namespace
 
-void flash_attention_backward(const Tensor& Q, const Tensor& K, const Tensor& V,
-                              const Tensor& O, const Tensor& dO, const float* d_mask,
-                              int num_heads, bool causal, Tensor& dQ, Tensor& dK, Tensor& dV) {
-    (void)O;
-    const Dtype dt = Q.dtype;
-    if (dt != Dtype::FP16 && dt != Dtype::BF16) {
-        throw std::runtime_error("flash_attention_backward: Q, K, V, dO must be FP16 or BF16");
-    }
-    if (K.dtype != dt || V.dtype != dt || dO.dtype != dt) {
-        throw std::runtime_error("flash_attention_backward: Q, K, V, dO dtype must match");
-    }
-    const int Lq = Q.rows, Lk = K.rows, D = Q.cols;
-    if (K.cols != D || V.cols != D || V.rows != Lk) {
-        throw std::runtime_error("flash_attention_backward: Q/K/V shape mismatch");
-    }
-    if (dO.rows != Lq || dO.cols != D) {
-        throw std::runtime_error("flash_attention_backward: dO shape mismatch");
-    }
-    if (num_heads <= 0 || D % num_heads != 0) {
-        throw std::runtime_error("flash_attention_backward: num_heads must divide D");
-    }
-    if (causal && Lq != Lk) {
-        throw std::runtime_error("flash_attention_backward: causal requires Lq == Lk");
-    }
-    const int hd = D / num_heads;
-
-    if (dQ.rows != Lq || dQ.cols != D || dQ.dtype != dt) dQ.resize(Lq, D, dt);
-    if (dK.rows != Lk || dK.cols != D || dK.dtype != dt) dK.resize(Lk, D, dt);
-    if (dV.rows != Lk || dV.cols != D || dV.dtype != dt) dV.resize(Lk, D, dt);
-    if (Lq == 0 || Lk == 0 || D == 0) {
-        dQ.zero();
-        dK.zero();
-        dV.zero();
-        return;
-    }
-
+// gpu::flash_backward on CUDA devices: per-head tensor-core GEMMs (16-bit,
+// heads packed back to back) where the cost model prefers them, else the
+// FaBwd row kernels. A VARLEN table is read back to plan per sequence; a
+// table the tensor-core path cannot take goes to FaBwd, which clamps it.
+void flash_bwd_entry(const gpu::FlashBwd& p) {
+    const int D = p.heads * p.hd;
+    const bool h16 = p.dt == Dtype::FP16 || p.dt == Dtype::BF16;
+    const bool packed_heads = p.ldq == D && p.ldk == D && p.ldg == D && p.ldq_out == D && p.ldk_out == D;
     CUstream stream = reinterpret_cast<CUstream>(cuda_current_stream());
-    if (!prefer_rows({0, Lq}, {0, Lk}, num_heads, hd, causal) &&
-        tc_block(dt, Q, K, V, dO, d_mask, causal, dQ, dK, dV, 0, 0, Lq, Lk, D, num_heads, hd, stream)) {
-        return;
-    }
-    dispatch_fa_bwd(kFaModeRows, dt, Q.device,
-                    Q.data, K.data, V.data, dO.data,
-                    d_mask, nullptr, nullptr,
-                    dQ.data, dK.data, dV.data,
-                    Lq, Lk, D, D, D, D,
-                    num_heads, hd, 0, causal, 0);
-}
+    const auto* mask = reinterpret_cast<const float*>(static_cast<std::uintptr_t>(p.mask));
 
-void flash_attention_varlen_backward(const Tensor& Q, const Tensor& K, const Tensor& V,
-                                     const Tensor& O, const Tensor& dO,
-                                     const std::int32_t* cu_seqlens_q, const std::int32_t* cu_seqlens_k,
-                                     int batch_size, int max_seqlen_q, int max_seqlen_k,
-                                     int num_heads, int head_dim, bool causal,
-                                     Tensor& dQ, Tensor& dK, Tensor& dV) {
-    (void)O;
-    const Dtype dt = Q.dtype;
-    if (dt != Dtype::FP16 && dt != Dtype::BF16 && dt != Dtype::FP32) {
-        throw std::runtime_error("flash_attention_varlen_backward: Q, K, V, dO must be FP16, BF16, or FP32");
-    }
-    if (K.dtype != dt || V.dtype != dt || dO.dtype != dt) {
-        throw std::runtime_error("flash_attention_varlen_backward: Q, K, V, dO dtype must match");
-    }
-    const int total_q = Q.rows, total_k = K.rows, D = num_heads * head_dim;
-    if (Q.cols != D || K.cols != D || V.cols != D || V.rows != total_k) {
-        throw std::runtime_error("flash_attention_varlen_backward: shape mismatch");
-    }
-    if (dO.rows != total_q || dO.cols != D) {
-        throw std::runtime_error("flash_attention_varlen_backward: dO shape mismatch");
-    }
-    if (num_heads <= 0 || head_dim <= 0) {
-        throw std::runtime_error("flash_attention_varlen_backward: num_heads/head_dim must be positive");
-    }
-    if (batch_size < 0) {
-        throw std::runtime_error("flash_attention_varlen_backward: batch_size must be non-negative");
-    }
-    if (batch_size > 0 && (!cu_seqlens_q || !cu_seqlens_k)) {
-        throw std::runtime_error("flash_attention_varlen_backward: cu_seqlens_q/k required when batch_size > 0");
-    }
-    if (max_seqlen_q < 0 || max_seqlen_k < 0) {
-        throw std::runtime_error("flash_attention_varlen_backward: max_seqlen_q/k must be non-negative");
-    }
-
-    if (dQ.rows != total_q || dQ.cols != D || dQ.dtype != dt) dQ.resize(total_q, D, dt);
-    if (dK.rows != total_k || dK.cols != D || dK.dtype != dt) dK.resize(total_k, D, dt);
-    if (dV.rows != total_k || dV.cols != D || dV.dtype != dt) dV.resize(total_k, D, dt);
-    dQ.zero();
-    dK.zero();
-    dV.zero();
-
-    if (D == 0 || batch_size == 0) return;
-    if (total_q == 0 && total_k == 0) return;
-
-    CUstream stream = reinterpret_cast<CUstream>(cuda_current_stream());
-    std::vector<std::int32_t> cq(batch_size + 1), ck(batch_size + 1);
-    BROTENSOR_CUDA_CHECK(memcpy_d2h_async(cq.data(), cu_seqlens_q, sizeof(std::int32_t) * (batch_size + 1), stream));
-    BROTENSOR_CUDA_CHECK(memcpy_d2h_async(ck.data(), cu_seqlens_k, sizeof(std::int32_t) * (batch_size + 1), stream));
-    BROTENSOR_CUDA_CHECK(drv::cuStreamSynchronize(stream));
-
-    if (cq[0] != 0) throw std::runtime_error("flash_attention_varlen_backward: cu_seqlens_q[0] must be 0");
-    if (ck[0] != 0) throw std::runtime_error("flash_attention_varlen_backward: cu_seqlens_k[0] must be 0");
-    if (cq[batch_size] != total_q)
-        throw std::runtime_error("flash_attention_varlen_backward: cu_seqlens_q[B] != total_tokens_q");
-    if (ck[batch_size] != total_k)
-        throw std::runtime_error("flash_attention_varlen_backward: cu_seqlens_k[B] != total_tokens_k");
-
-    bool any = false;
-    for (int b = 0; b < batch_size; ++b) {
-        const int Lq_b = cq[b + 1] - cq[b], Lk_b = ck[b + 1] - ck[b];
-        if (Lq_b < 0 || Lk_b < 0)
-            throw std::runtime_error("flash_attention_varlen_backward: cu_seqlens must be non-decreasing");
-        if (causal && Lq_b != Lk_b)
-            throw std::runtime_error("flash_attention_varlen_backward: causal requires per-sequence Lq == Lk");
-        any = any || (Lq_b > 0 && Lk_b > 0);
-    }
-    if (!any) return;
-
-    if (!prefer_rows(cq, ck, num_heads, head_dim, causal)) {
-        bool ran = false, refused = false;
-        for (int b = 0; b < batch_size && !refused; ++b) {
-            const int Lq = cq[b + 1] - cq[b], Lk = ck[b + 1] - ck[b];
-            if (Lq == 0 || Lk == 0) continue;
-            if (tc_block(dt, Q, K, V, dO, nullptr, causal, dQ, dK, dV, static_cast<std::size_t>(cq[b]),
-                         static_cast<std::size_t>(ck[b]), Lq, Lk, D, num_heads, head_dim, stream))
-                ran = true;
-            else
-                refused = true;
+    if (h16 && packed_heads && p.mode == FA_MODE_ROWS) {
+        if (!prefer_rows({0, p.lq}, {0, p.lk}, p.heads, p.hd, p.causal) &&
+            tc_block(p, mask, p.causal, 0, 0, p.lq, p.lk, stream)) {
+            return;
         }
-        if (!refused) return;
-        if (ran) throw std::runtime_error("flash_attention_varlen_backward: tensor-core path refused mid-call");
+    } else if (h16 && packed_heads && p.mode == FA_MODE_VARLEN && p.nseq > 0) {
+        const int B = p.nseq;
+        std::vector<std::int32_t> cq(B + 1), ck(B + 1);
+        BROTENSOR_CUDA_CHECK(memcpy_d2h_async(cq.data(), reinterpret_cast<const void*>(p.aux),
+                                              sizeof(std::int32_t) * (B + 1), stream));
+        BROTENSOR_CUDA_CHECK(memcpy_d2h_async(ck.data(), reinterpret_cast<const void*>(p.aux2),
+                                              sizeof(std::int32_t) * (B + 1), stream));
+        BROTENSOR_CUDA_CHECK(drv::cuStreamSynchronize(stream));
+        bool ok = cq[0] == 0 && ck[0] == 0 && cq[B] == p.lq && ck[B] == p.lk;
+        for (int b = 0; b < B && ok; ++b) {
+            const int lq = cq[b + 1] - cq[b], lk = ck[b + 1] - ck[b];
+            ok = lq >= 0 && lk >= 0 && (!p.causal || lq == lk);
+        }
+        if (ok && !prefer_rows(cq, ck, p.heads, p.hd, p.causal)) {
+            bool ran = false, refused = false;
+            for (int b = 0; b < B && !refused; ++b) {
+                const int lq = cq[b + 1] - cq[b], lk = ck[b + 1] - ck[b];
+                if (lq == 0 || lk == 0) continue;
+                if (tc_block(p, nullptr, p.causal, static_cast<std::size_t>(cq[b]), static_cast<std::size_t>(ck[b]),
+                             lq, lk, stream))
+                    ran = true;
+                else
+                    refused = true;
+            }
+            if (!refused) return;
+            if (ran) throw std::runtime_error(std::string("brotensor: ") + p.op + ": tensor-core path refused mid-call");
+        }
     }
-    dispatch_fa_bwd(kFaModeVarlen, dt, Q.device,
-                    Q.data, K.data, V.data, dO.data,
-                    nullptr, cu_seqlens_q, cu_seqlens_k,
-                    dQ.data, dK.data, dV.data,
-                    total_q, total_k, D, D, D, D,
-                    num_heads, head_dim, 0, causal, batch_size);
+    auto in = [](std::uint64_t a) { return reinterpret_cast<const void*>(static_cast<std::uintptr_t>(a)); };
+    auto out = [](std::uint64_t a) { return reinterpret_cast<void*>(static_cast<std::uintptr_t>(a)); };
+    dispatch_fa_bwd(static_cast<FaMode>(p.mode), p.dt, p.dev, in(p.q), in(p.k), in(p.v), in(p.g), mask,
+                    static_cast<const std::int32_t*>(in(p.aux)), static_cast<const std::int32_t*>(in(p.aux2)),
+                    out(p.dq), out(p.dk), out(p.dv), p.lq, p.lk, p.ldq, p.ldk, p.ldg, p.ldk_out, p.heads, p.hd,
+                    p.window, p.causal, p.nseq);
 }
 
 }  // namespace detail::cuda

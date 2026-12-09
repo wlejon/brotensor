@@ -36,8 +36,38 @@ struct AttnProblem {
     float softcap = 0.0f;                                // > 0: tanh soft-capping
     bool maskpos = false;                                // masked decode with a window
     bool nan_safe = false;                               // masked V rows may hold NaN
+    int max_lq = 0, max_lk = 0;                          // VARLEN: longest sequence (0 = unknown)
     const char* op = "attention";
 };
+
+// The flash-attention backward over device addresses (recompute-based: O is
+// not read): `heads` heads of width hd at column h hd of each operand, dQ /
+// dK / dV overwritten. Keys by mode as AttnProblem (ROWS, VARLEN, PACKED).
+struct FlashBwd {
+    Device dev{};
+    Dtype dt = Dtype::FP16;                              // every operand
+    std::uint64_t q = 0, k = 0, v = 0, g = 0;            // Q, K, V, dO
+    std::uint64_t dq = 0, dk = 0, dv = 0;
+    std::uint64_t mask = 0, aux = 0, aux2 = 0;
+    int lq = 0, lk = 0;
+    int ldq = 0, ldk = 0, ldg = 0;                       // V shares ldk
+    int ldq_out = 0, ldk_out = 0;                        // dQ; dK and dV
+    int hd = 0, heads = 0, mode = 0, window = 0, nseq = 0;
+    bool causal = false;
+    const char* op = "flash_attention_backward";
+};
+
+// Each backend owns its flash-attention kernels (tensor-core / cooperative-
+// matrix tiles, row-wise FaRows with split-K, decode kernels, the dense path
+// where it wins) and registers the forward and backward here; the attention
+// ops in src/gpu build on them.
+using FlashFn = void (*)(const AttnProblem& p);
+using FlashBwdFn = void (*)(const FlashBwd& p);
+void register_flash(DeviceType type, FlashFn fwd, FlashBwdFn bwd);
+
+// Records the attention on p.dev. Throws if the device's backend registered none.
+void flash(const AttnProblem& p);
+void flash_backward(const FlashBwd& p);
 
 // The dense path: per pass of heads (and, for very long rows, of query rows)
 //   S = Q_h K_h^T                  gpu::gemm, FP32 whatever the operands

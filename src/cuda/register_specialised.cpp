@@ -1,5 +1,4 @@
-// `fill_cuda_vtable_specialised`: the CUDA registration of the KV-cache/decode,
-// INT8 weight-only, GGUF quantised-weight and diffusion-sampler ops, defined
+// `fill_cuda_vtable_specialised`: the CUDA registration of the INT8 weight-only, GGUF quantised-weight and diffusion-sampler ops, defined
 // across the CUDA op files.
 
 #include <brotensor/tensor.h>
@@ -17,20 +16,6 @@ void euler_step(const Tensor& x_t, const Tensor& eps_pred, float sigma_t, float 
 void dpmpp_2m_step(const Tensor& x_t, const Tensor& eps_pred, const Tensor& x0_prev, float sigma_t, float c_xt,
                    float c_x0t, float c_x0prev, Tensor& x_prev, Tensor& x0_out);
 void timestep_embedding(const Tensor& timesteps, int dim, float max_period, Tensor& Y);
-
-void kv_cache_append(const Tensor& K_new, const Tensor& V_new,
-                     int cur_len, Tensor& K_cache, Tensor& V_cache);
-void flash_attention_decode(const Tensor& Q,
-                            const Tensor& K_cache, const Tensor& V_cache,
-                            int valid_len, int num_q_heads, int num_kv_heads,
-                            Tensor& O, float attn_softcap, int window);
-void flash_attention_decode_masked(const Tensor& Q,
-                                   const Tensor& K_cache, const Tensor& V_cache,
-                                   const float* d_mask,
-                                   int num_q_heads, int num_kv_heads,
-                                   Tensor& O, float attn_softcap, int window);
-void flash_attention_decode_len(const Tensor& Q, const Tensor& K_cache, const Tensor& V_cache,
-                                const int32_t* d_len, int num_q_heads, int num_kv_heads, Tensor& O);
 
 void matmul_int8w_fp16(const Tensor& W_int8, const Tensor& scales,
                        const Tensor& X, Tensor& Y);
@@ -70,12 +55,6 @@ void fill_cuda_vtable_specialised(::brotensor::detail::OpsVTable& v) {
     v.euler_step         = &euler_step;
     v.dpmpp_2m_step      = &dpmpp_2m_step;
     v.timestep_embedding = &timestep_embedding;
-
-    // KV-cache + decode
-    v.kv_cache_append                = &kv_cache_append;
-    v.flash_attention_decode         = &flash_attention_decode;
-    v.flash_attention_decode_masked  = &flash_attention_decode_masked;
-    v.flash_attention_decode_len     = &flash_attention_decode_len;
 
     // INT8 weight-only paths
     v.matmul_int8w_fp16                 = &matmul_int8w_fp16;

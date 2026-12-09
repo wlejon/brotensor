@@ -1,7 +1,7 @@
 #pragma once
 
-// The attention dispatcher every Vulkan attention op goes through
-// (ops_attention.cpp), over the shared AttnProblem (src/gpu/attention.h).
+// The attention dispatcher behind gpu::flash on Vulkan (ops_attention.cpp),
+// over the shared AttnProblem (src/gpu/attention.h).
 // attention() picks
 //   * fa_cm         FP16 / BF16, cooperative matrix, more than a few query rows;
 //   * fa_rows       one query row per workgroup with split keys: decode, FP32,
@@ -22,6 +22,10 @@ using AttnProblem = ::brotensor::gpu::AttnProblem;
 
 // Records the attention on `d`'s stream.
 void attention(DeviceCtx& d, const AttnProblem& p);
+
+// gpu::flash and gpu::flash_backward on Vulkan devices.
+void flash_entry(const AttnProblem& p);
+void flash_bwd_entry(const ::brotensor::gpu::FlashBwd& p);
 
 // Which path attention() would take: "coopmat", "rows" or "dense".
 const char* attention_path(DeviceCtx& d, const AttnProblem& p);

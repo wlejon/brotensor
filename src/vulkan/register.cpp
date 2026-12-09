@@ -4,6 +4,7 @@
 // each op file's fill function, and registers it with the Vulkan AllocVTable.
 // Also home of the small public introspection API in <brotensor/vulkan.h>.
 
+#include "detail/attention.h"
 #include "detail/device.h"
 #include "detail/kernels.h"
 #include "detail/pipelines.h"
@@ -22,8 +23,6 @@
 namespace brotensor::detail::vulkan {
 
 const ::brotensor::detail::AllocVTable& vulkan_alloc_table();
-void fill_vulkan_vtable_attention(::brotensor::detail::OpsVTable& v);
-void fill_vulkan_vtable_fa_bwd(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_conv(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_diffusion(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_quant(::brotensor::detail::OpsVTable& v);
@@ -53,8 +52,6 @@ void probe_and_register() {
     ::brotensor::detail::set_vulkan_device_count(inst.count());
 
     ::brotensor::detail::OpsVTable ops{};   // every slot starts null
-    dv::fill_vulkan_vtable_attention(ops);
-    dv::fill_vulkan_vtable_fa_bwd(ops);
     dv::fill_vulkan_vtable_conv(ops);
     dv::fill_vulkan_vtable_diffusion(ops);
     dv::fill_vulkan_vtable_quant(ops);
@@ -63,6 +60,7 @@ void probe_and_register() {
     dv::fill_vulkan_vtable_vision(ops);
     ::brotensor::gpu::register_launcher(::brotensor::DeviceType::VULKAN, &dv::launch_mir, &dv::mir_caps);
     ::brotensor::gpu::register_gemm(::brotensor::DeviceType::VULKAN, &dv::gemm_entry);
+    ::brotensor::gpu::register_flash(::brotensor::DeviceType::VULKAN, &dv::flash_entry, &dv::flash_bwd_entry);
     ::brotensor::gpu::fill_vtable(ops);
     ::brotensor::detail::register_backend(::brotensor::DeviceType::VULKAN, ops,
                                           dv::vulkan_alloc_table());

@@ -36,6 +36,8 @@ void fill_vtable_lstm(detail::OpsVTable& v);
 void fill_vtable_linear(detail::OpsVTable& v);
 void fill_vtable_attention_dense(detail::OpsVTable& v);
 void fill_vtable_attention_bwd(detail::OpsVTable& v);
+void fill_vtable_attention_flash(detail::OpsVTable& v);
+void fill_vtable_attention_flash_bwd(detail::OpsVTable& v);
 
 // Shared ops the backends' own op files call directly.
 void add_inplace(Tensor& y, const Tensor& x);
@@ -60,6 +62,12 @@ void linear_forward_batched_ex(const Tensor& W, const Tensor* bias, const Tensor
                                Tensor* workspace, Tensor& Y);
 void linear_backward_batched(const Tensor& W, const Tensor& X, const Tensor& dY, Tensor& dX, Tensor& dW,
                              Tensor& dB);
+
+// The flash-attention cores the composites call (ops_attention_flash*.cpp).
+void flash_attention_forward(const Tensor& Q, const Tensor& K, const Tensor& V, const float* d_mask, int num_heads,
+                             bool causal, Tensor& O);
+void flash_attention_backward(const Tensor& Q, const Tensor& K, const Tensor& V, const Tensor& O, const Tensor& dO,
+                              const float* d_mask, int num_heads, bool causal, Tensor& dQ, Tensor& dK, Tensor& dV);
 
 // GroupNorm (+ SiLU) over NCHW: y = norm(x) * gamma + beta, x and y in one
 // dtype (y may alias x). The resblocks call it on raw pointers.

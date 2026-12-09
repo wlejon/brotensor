@@ -1,8 +1,22 @@
-#include <brotensor/runtime.h>
-#include <brotensor/detail/dispatch.h>
+// gpu::flash on CUDA devices: the kernel choice behind the flash-attention
+// ops of src/gpu/ops_attention_flash.cpp. In order:
+//   * decode_gqa       FA_MODE_LEN, the grouped single-token decode;
+//   * FaPackedMma      FA_MODE_PACKED, FP16 / BF16, hd 64, sm80;
+//   * flash_fused      FP16 / BF16 FlashAttention-2 tiles (contiguous heads,
+//                      no window / soft-cap, causal only when square), also
+//                      for equal-length VARLEN batches;
+//   * the FP32 hd-64 varlen kernel;
+//   * per-head tensor-core GEMMs for non-causal 16-bit heads flash_fused
+//                      does not take;
+//   * FaRows (+ FaCombine split-K), everything else.
 
+#include <brotensor/runtime.h>
+
+#include "../gpu/attention.h"
+#include "../vulkan/shaders/op_codes.h"
 #include "cu_mir_cache.h"
 #include "cuda_driver.h"
+#include "decode_gqa.h"
 #include "detail/cuda_check.h"
 #include "flash_fused_internal.h"
 #include "fp16_internal.h"
@@ -20,12 +34,31 @@ void* cuda_current_stream();
 
 namespace detail::cuda {
 
+bool flash_attention_varlen_f32_hd64(const float* Q, const float* K, const float* V,
+                                     const int* cu_q, const int* cu_k, float* O,
+                                     int total_q, int batch, int num_heads, int head_dim,
+                                     bool causal, CUstream stream);
+
 namespace {
 
+using AttnProblem = ::brotensor::gpu::AttnProblem;
+
 constexpr std::size_t kFaScoreBudget = std::size_t(32) << 20;
+constexpr int kPkHd = 64;
+constexpr int kPkBq = 64;
+constexpr float kLog2e = 1.4426950408889634f;
 
 std::uintptr_t addr(const void* p) noexcept {
     return reinterpret_cast<std::uintptr_t>(p);
+}
+
+template <typename T = void>
+T* ptr(std::uint64_t a) noexcept {
+    return reinterpret_cast<T*>(static_cast<std::uintptr_t>(a));
+}
+
+CUstream stream() {
+    return reinterpret_cast<CUstream>(cuda_current_stream());
 }
 
 std::uint32_t grid_for(int n, int block) {
@@ -112,132 +145,91 @@ bool fa_per_head_forward(const void* Q, const void* K, const void* V, const floa
     return true;
 }
 
+void fused(const AttnProblem& p, int lq, int lk, bool causal, int batch) {
+    if (p.dt == Dtype::BF16) {
+        flash_fused::launch(ptr<const Bf16>(p.q), ptr<const Bf16>(p.k), ptr<const Bf16>(p.v),
+                            ptr<const float>(p.mask), ptr<Bf16>(p.o), lq, lk, p.ldq, p.hq, p.hd, causal, stream(),
+                            batch, p.hkv);
+    } else {
+        flash_fused::launch(ptr<const Fp16>(p.q), ptr<const Fp16>(p.k), ptr<const Fp16>(p.v),
+                            ptr<const float>(p.mask), ptr<Fp16>(p.o), lq, lk, p.ldq, p.hq, p.hd, causal, stream(),
+                            batch, p.hkv);
+    }
+}
+
+void packed_mma(const AttnProblem& p) {
+    CUfunction fn = mir_function({MirKind::FaPackedMma, 0u, p.dt, p.dt, 1u});
+    const int hw = p.window > 0 ? p.window / 2 : -1;
+    const float scale_log2 = kLog2e / std::sqrt(static_cast<float>(p.hd));
+    const std::array<std::uintptr_t, 3> ptrs = {static_cast<std::uintptr_t>(p.q), static_cast<std::uintptr_t>(p.aux),
+                                                static_cast<std::uintptr_t>(p.o)};
+    const std::array<std::int32_t, 3> ints = {p.lq, p.hq, hw};
+    const std::array<float, 1> flts = {scale_log2};
+    mir_dispatch_args_3d(fn, static_cast<std::uint32_t>((p.lq + kPkBq - 1) / kPkBq),
+                         static_cast<std::uint32_t>(p.hq), 1u, 128u, ptrs, ints, flts);
+}
+
 }  // namespace
 
-void flash_attention_forward(const Tensor& Q, const Tensor& K, const Tensor& V,
-                             const float* d_mask, int num_heads, bool causal, Tensor& O) {
-    const Dtype dt = Q.dtype;
-    if (dt != Dtype::FP16 && dt != Dtype::BF16) {
-        throw std::runtime_error("flash_attention_forward: Q, K, V must be FP16 or BF16");
-    }
-    if (K.dtype != dt || V.dtype != dt) {
-        throw std::runtime_error("flash_attention_forward: Q, K, V dtype must match");
-    }
-    const bool bf16 = (dt == Dtype::BF16);
-    const int Lq = Q.rows;
-    const int Lk = K.rows;
-    const int D = Q.cols;
-    if (K.cols != D || V.cols != D || V.rows != Lk) {
-        throw std::runtime_error("flash_attention_forward: shape mismatch");
-    }
-    if (num_heads <= 0 || D % num_heads != 0) {
-        throw std::runtime_error("flash_attention_forward: num_heads must divide D");
-    }
-    if (causal && Lq != Lk) {
-        throw std::runtime_error("flash_attention_forward: causal requires Lq == Lk");
-    }
-    const int head_dim = D / num_heads;
-    if (O.rows != Lq || O.cols != D || O.dtype != dt) {
-        O.resize(Lq, D, dt);
-    }
-    if (Lq == 0 || Lk == 0 || D == 0) return;
+void flash_entry(const AttnProblem& p) {
+    const bool h16 = p.dt == Dtype::FP16 || p.dt == Dtype::BF16;
+    // Heads packed back to back in Q / O and in K / V.
+    const bool dense_rows = p.ldq == p.hq * p.hd && p.ldo == p.ldq && p.ldk == p.hkv * p.hd;
+    const bool plain = p.window <= 0 && p.softcap <= 0.0f && !p.maskpos && !p.nan_safe;
 
-    if (flash_fused::supported(head_dim)) {
-        CUstream stream = reinterpret_cast<CUstream>(cuda_current_stream());
-        if (bf16) {
-            flash_fused::launch(
-                reinterpret_cast<const Bf16*>(Q.data),
-                reinterpret_cast<const Bf16*>(K.data),
-                reinterpret_cast<const Bf16*>(V.data),
-                d_mask, reinterpret_cast<Bf16*>(O.data),
-                Lq, Lk, D, num_heads, head_dim, causal, stream);
-        } else {
-            flash_fused::launch(
-                reinterpret_cast<const Fp16*>(Q.data),
-                reinterpret_cast<const Fp16*>(K.data),
-                reinterpret_cast<const Fp16*>(V.data),
-                d_mask, reinterpret_cast<Fp16*>(O.data),
-                Lq, Lk, D, num_heads, head_dim, causal, stream);
-        }
+    if (p.mode == FA_MODE_LEN && dense_rows && decode_gqa::supported(p.hd, p.hq / p.hkv)) {
+        decode_gqa::launch(ptr(p.q), ptr(p.k), ptr(p.v), ptr<const std::int32_t>(p.aux), ptr(p.o), p.lk, p.hq,
+                           p.hkv, p.hd, p.lq, p.dt == Dtype::BF16, stream());
         return;
     }
-
-    if (!causal) {
-        CUstream stream = reinterpret_cast<CUstream>(cuda_current_stream());
-        if (fa_per_head_forward(Q.data, K.data, V.data, d_mask, O.data, dt, Lq, Lk, D, num_heads, head_dim, stream)) {
+    if (p.mode == FA_MODE_PACKED && h16 && p.hd == kPkHd && p.ldq == 3 * p.hq * p.hd && p.ldo == p.hq * p.hd &&
+        supports_sm80()) {
+        packed_mma(p);
+        return;
+    }
+    if (p.mode == FA_MODE_VARLEN && h16 && dense_rows && p.hq == p.hkv) {
+        // One sequence, bidirectional: the plain problem.
+        if (p.nseq == 1 && !p.causal &&
+            (flash_fused::supported(p.hd) || static_cast<std::size_t>(p.lq) * p.lk >= (std::size_t(1) << 20))) {
+            AttnProblem q = p;
+            q.mode = FA_MODE_ROWS;
+            q.aux = q.aux2 = 0;
+            q.nseq = 0;
+            return flash_entry(q);
+        }
+        // Equal-length sequences: one batched fused launch.
+        if (p.nseq > 1 && flash_fused::supported(p.hd) && p.max_lq > 0 && p.max_lk > 0 &&
+            static_cast<long long>(p.lq) == static_cast<long long>(p.nseq) * p.max_lq &&
+            static_cast<long long>(p.lk) == static_cast<long long>(p.nseq) * p.max_lk && p.nseq <= 65535 &&
+            (!p.causal || p.max_lq == p.max_lk)) {
+            fused(p, p.max_lq, p.max_lk, p.causal, p.nseq);
             return;
         }
     }
-
-    dispatch_fa_rows(
-        kFaModeRows, dt, Q.device,
-        Q.data, K.data, V.data, O.data,
-        d_mask, nullptr, nullptr,
-        Lq, Lk, D, D, D,
-        num_heads, num_heads, head_dim,
-        0, causal, false, 0, 0, 0.0f);
-}
-
-void flash_attention_gqa_forward(const Tensor& Q, const Tensor& K, const Tensor& V,
-                                 const float* d_mask, int num_q_heads, int num_kv_heads,
-                                 bool causal, Tensor& O);
-void flash_attention_windowed_forward(const Tensor& Q, const Tensor& K, const Tensor& V,
-                                      const float* d_mask, int num_heads, int window,
-                                      Tensor& O, bool causal);
-void flash_attention_varlen_forward(const Tensor& Q, const Tensor& K, const Tensor& V,
-                                    const int32_t* cu_seqlens_q, const int32_t* cu_seqlens_k,
-                                    int batch_size, int max_seqlen_q, int max_seqlen_k,
-                                    int num_heads, int head_dim, bool causal, Tensor& O);
-void flash_attention_qkvo_forward(const Tensor& X, const Tensor* Ctx,
-                                  const Tensor& Wq, const Tensor* bq,
-                                  const Tensor& Wk, const Tensor* bk,
-                                  const Tensor& Wv, const Tensor* bv,
-                                  const Tensor& Wo, const Tensor* bo,
-                                  const float* d_mask, int num_heads, bool causal, Tensor& O);
-void flash_attention_qkvo_backward(
-    const Tensor& X, const Tensor* Ctx,
-    const Tensor& Wq, const Tensor* bq,
-    const Tensor& Wk, const Tensor* bk,
-    const Tensor& Wv, const Tensor* bv,
-    const Tensor& Wo, const Tensor* bo,
-    const float* d_mask, int num_heads, bool causal, const Tensor& dO,
-    Tensor& dX, Tensor* dCtx,
-    Tensor& dWq, Tensor* dbq,
-    Tensor& dWk, Tensor* dbk,
-    Tensor& dWv, Tensor* dbv,
-    Tensor& dWo, Tensor* dbo);
-void flash_attention_backward(const Tensor& Q, const Tensor& K, const Tensor& V,
-                              const Tensor& O, const Tensor& dO,
-                              const float* d_mask, int num_heads, bool causal,
-                              Tensor& dQ, Tensor& dK, Tensor& dV);
-void flash_attention_varlen_backward(const Tensor& Q, const Tensor& K, const Tensor& V,
-                                     const Tensor& O, const Tensor& dO,
-                                     const int32_t* cu_seqlens_q, const int32_t* cu_seqlens_k,
-                                     int batch_size, int max_seqlen_q, int max_seqlen_k,
-                                     int num_heads, int head_dim, bool causal,
-                                     Tensor& dQ, Tensor& dK, Tensor& dV);
-void flash_attention_project_kv(const Tensor& ctx,
-                                const Tensor& Wk, const Tensor* bk,
-                                const Tensor& Wv, const Tensor* bv,
-                                Tensor& K_out, Tensor& V_out);
-void flash_attention_q_with_kv_cached_forward(const Tensor& X, const Tensor& K, const Tensor& V,
-                                              const Tensor& Wq, const Tensor* bq,
-                                              const Tensor& Wo, const Tensor* bo,
-                                              const float* d_mask, int num_heads,
-                                              bool causal, Tensor& O);
-
-void fill_cuda_vtable_flash_attention(::brotensor::detail::OpsVTable& v) {
-    v.flash_attention_forward                     = &flash_attention_forward;
-    v.flash_attention_gqa_forward                 = &flash_attention_gqa_forward;
-    v.flash_attention_windowed_forward            = &flash_attention_windowed_forward;
-    v.flash_attention_varlen_forward              = &flash_attention_varlen_forward;
-    v.flash_attention_qkvo_forward                = &flash_attention_qkvo_forward;
-    v.flash_attention_qkvo_backward               = &flash_attention_qkvo_backward;
-    v.flash_attention_backward                    = &flash_attention_backward;
-    v.flash_attention_varlen_backward             = &flash_attention_varlen_backward;
-    v.flash_attention_project_kv                  = &flash_attention_project_kv;
-    v.flash_attention_q_with_kv_cached_forward    = &flash_attention_q_with_kv_cached_forward;
+    if (p.mode == FA_MODE_VARLEN && p.dt == Dtype::FP32 && dense_rows && p.hq == p.hkv &&
+        flash_attention_varlen_f32_hd64(ptr<const float>(p.q), ptr<const float>(p.k), ptr<const float>(p.v),
+                                        ptr<const int>(p.aux), ptr<const int>(p.aux2), ptr<float>(p.o), p.lq,
+                                        p.nseq, p.hq, p.hd, p.causal, stream())) {
+        return;
+    }
+    if (p.mode == FA_MODE_ROWS && h16 && dense_rows && plain) {
+        const bool square_causal = p.q_offset == 0 && p.lq == p.lk;
+        if (flash_fused::supported(p.hd) && (!p.causal || square_causal)) {
+            fused(p, p.lq, p.lk, p.causal, 1);
+            return;
+        }
+        if (!p.causal && p.hq == p.hkv &&
+            fa_per_head_forward(ptr(p.q), ptr(p.k), ptr(p.v), ptr<const float>(p.mask), ptr(p.o), p.dt, p.lq,
+                                p.lk, p.ldq, p.hq, p.hd, stream())) {
+            return;
+        }
+    }
+    dispatch_fa_rows(static_cast<FaMode>(p.mode), p.dt, p.dev, ptr(p.q), ptr(p.k), ptr(p.v), ptr(p.o),
+                     ptr<const float>(p.mask), ptr<const std::int32_t>(p.aux), ptr<const std::int32_t>(p.aux2), p.lq,
+                     p.lk, p.ldq, p.ldk, p.ldo, p.hq, p.hkv, p.hd, p.window, p.causal || p.mode == FA_MODE_LEN,
+                     p.maskpos, p.nseq, p.q_offset, p.softcap);
 }
 
 }  // namespace detail::cuda
+
 }  // namespace brotensor

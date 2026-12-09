@@ -332,6 +332,8 @@ elseif(TARGET brass)
         src/gpu/ops_linear.cpp
         src/gpu/ops_attention_dense.cpp
         src/gpu/ops_attention_bwd.cpp
+        src/gpu/ops_attention_flash.cpp
+        src/gpu/ops_attention_flash_bwd.cpp
         src/gpu/ops_norm.cpp
         src/kernels/mir_build.cpp
         src/kernels/mir_math.cpp
@@ -421,7 +423,6 @@ if(BROTENSOR_WITH_CUDA)
         src/cuda/ops_gemm_mma_mir.cpp
         src/cuda/ops_fa_mir.cpp
         src/cuda/ops_spectral.cpp
-        src/cuda/ops_topk.cpp
         src/cuda/ops_vision.cpp
         src/cuda/ops_xent.cpp
         src/cuda/register_specialised.cpp
@@ -433,16 +434,11 @@ if(BROTENSOR_WITH_CUDA)
         src/cuda/flash_attention_varlen_f32.cpp
         src/cuda/conv2d_igemm_f32.cpp
         src/cuda/flash_attention.cpp
-        src/cuda/ops_fa_qkvo.cpp
-        src/cuda/ops_fa_varlen_win.cpp
         src/cuda/flash_attention_fused.cpp
         src/cuda/flash_attention_backward.cpp
-        src/cuda/flash_attention_packed.cpp
-        src/cuda/ops_fa_packed_bwd.cpp
         src/cuda/gemm_mma.cpp
         src/cuda/gemm_skinny.cpp
         src/cuda/resblock.cpp
-        src/cuda/ops_kv_cache.cpp
         src/cuda/decode_gqa.cpp
         src/cuda/int8_quant.cpp
         src/cuda/ops_filtered_lrelu.cpp
@@ -487,7 +483,6 @@ if(BROTENSOR_WITH_METAL)
         src/metal/gemm_entry.mm
         src/metal/gemm_fp32.mm
         src/metal/linear_wq.mm
-        src/metal/packed_encoder.mm
         src/metal/loss.mm
         src/metal/vision.mm
         src/metal/conv2d.mm
@@ -496,11 +491,9 @@ if(BROTENSOR_WITH_METAL)
         src/metal/flash_attention.mm
         src/metal/flash_attention_backward.mm
         src/metal/resblock.mm
-        src/metal/kv_cache.mm
         src/metal/int8_quant.mm
         src/metal/audio.mm
         src/metal/spectral.mm
-        src/metal/flash_attention_windowed.mm
         src/metal/conv_transpose2d.mm
         src/metal/q4k.mm
         src/metal/q6k.mm

@@ -1,4 +1,5 @@
 #include "launch.h"
+#include "attention.h"
 #include "common.h"
 
 #include <brotensor/detail/dispatch.h>
@@ -17,6 +18,8 @@ struct Backend {
     LaunchFn launch = nullptr;
     CapsFn caps = nullptr;
     GemmFn gemm = nullptr;
+    FlashFn flash = nullptr;
+    FlashBwdFn flash_bwd = nullptr;
 };
 
 // Indexed by DeviceType. Written once per backend at registration, before any
@@ -54,6 +57,24 @@ void gemm(const Gemm& g) {
     const Backend& b = backend(g.dev);
     if (!b.gemm) fail(g.op, std::string("no GEMM registered for ") + device_name(g.dev));
     b.gemm(g);
+}
+
+void register_flash(DeviceType type, FlashFn fwd, FlashBwdFn bwd) {
+    Backend& b = backends()[static_cast<std::size_t>(type)];
+    b.flash = fwd;
+    b.flash_bwd = bwd;
+}
+
+void flash(const AttnProblem& p) {
+    const Backend& b = backend(p.dev);
+    if (!b.flash) fail(p.op, std::string("no flash attention registered for ") + device_name(p.dev));
+    b.flash(p);
+}
+
+void flash_backward(const FlashBwd& p) {
+    const Backend& b = backend(p.dev);
+    if (!b.flash_bwd) fail(p.op, std::string("no flash attention backward registered for ") + device_name(p.dev));
+    b.flash_bwd(p);
 }
 
 Caps caps(Device dev) {
