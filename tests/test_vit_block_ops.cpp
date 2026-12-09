@@ -288,7 +288,9 @@ void run_block_ops(const Shapes& s, Device dev, const std::string& dn, uint64_t 
                                        img.host_f32()[(c * H + y * p + ky) * Wd + xx * p + kx];
                     want[(o * gh + y) * gw + xx] = acc;
                 }
-        expect_close((tag + "conv2d_forward (patch embed)").c_str(), dn, feat, want, 1, D * gh * gw, 1e-5);
+        // FP32 convolutions may stage their operands in 16 bits on the tensor
+        // cores (CUDA, as cuDNN's TF32 default does): ~1e-3 relative.
+        expect_close((tag + "conv2d_forward (patch embed)").c_str(), dn, feat, want, 1, D * gh * gw, 1e-3);
 
         Tensor seq;
         brotensor::nchw_to_sequence(feat, 1, D, gh, gw, seq);
