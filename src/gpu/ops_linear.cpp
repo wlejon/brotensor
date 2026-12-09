@@ -69,7 +69,10 @@ void linear(const char* op, const Tensor& W, const Tensor* bias, const Tensor& X
     g.ldc = Y.cols;
     g.epi = epi;
     g.act = act;
-    g.round_a = X.dtype == Dtype::FP32 && is16(W.dtype);
+    // FP32 X over 16-bit weights may be rounded to the weights' dtype for the
+    // tensor-core / cooperative-matrix kernels when the dims are 8-aligned;
+    // ragged shapes keep X in FP32.
+    g.round_a = X.dtype == Dtype::FP32 && is16(W.dtype) && X.cols % 8 == 0 && W.rows % 8 == 0;
     g.workspace = workspace;
     g.fast_accum = fast_accum;
     gemm(g);
