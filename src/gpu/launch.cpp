@@ -1,4 +1,7 @@
 #include "launch.h"
+#include "common.h"
+
+#include <brotensor/detail/dispatch.h>
 
 #include <array>
 #include <stdexcept>
@@ -28,6 +31,11 @@ void launch(const Launch& l, std::span<const Arg> args) {
         throw std::runtime_error(std::string("brotensor: no GPU launcher for device ") + device_name(l.dev));
     }
     fn(l, args);
+}
+
+void copy_bytes(Device dev, void* dst, const void* src, std::size_t n) {
+    if (n == 0 || dst == src) return;
+    detail::alloc_for(dev).memcpy_d2d(dst, src, n, dev.index);
 }
 
 }  // namespace brotensor::gpu

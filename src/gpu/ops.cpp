@@ -1,0 +1,10 @@
+#include "ops.h"
+
+namespace brotensor::gpu {
+
+void fill_vtable(detail::OpsVTable& v) {
+    fill_vtable_elementwise(v);
+    fill_vtable_norm(v);
+}
+
+}  // namespace brotensor::gpu

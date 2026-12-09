@@ -6,10 +6,10 @@
 // OpsVTable from the per-op implementations across the Metal TUs, pairs it
 // with the Metal AllocVTable, and hands the pair to the dispatcher.
 //
-// A null slot in the vtable means "this op is not implemented on Metal" — the
-// dispatcher throws on null lookups. Every op in the X-macro is implemented;
-// the filtered_lrelu pair are the fused kernels in filtered_lrelu.mm, which
-// hand the configs they do not cover to the bias_act + upfirdn2d composite.
+// The ops written once for every GPU backend (src/gpu) fill the slots left
+// null here. The filtered_lrelu pair are the fused kernels in
+// filtered_lrelu.mm, which hand the configs they do not cover to the bias_act
+// + upfirdn2d composite.
 
 #include <brotensor/detail/dispatch.h>
 #include <brotensor/detail/op_table.h>
@@ -24,10 +24,19 @@ namespace brotensor::detail::metal {
 
 // Forward-declare every public op in the Metal backend namespace. The op
 // table is the single source of truth for the signatures; the implementations
-// live one-per-cluster across the Metal .mm TUs.
+// live one-per-cluster across the Metal .mm TUs and src/gpu.
 #define BROTENSOR_METAL_DECL(name, ret, params) ret name params;
 BROTENSOR_FOR_EACH_OP(BROTENSOR_METAL_DECL)
 #undef BROTENSOR_METAL_DECL
+
+// The shared ops the Metal op files call by their unqualified names.
+void add_inplace(Tensor& y, const Tensor& x) { ::brotensor::gpu::add_inplace(y, x); }
+void cast(const Tensor& src, Tensor& dst, Dtype out_dtype) { ::brotensor::gpu::cast(src, dst, out_dtype); }
+void add_channel_bias_inplace(Tensor& y, const Tensor& bias, int C, int L) {
+    ::brotensor::gpu::add_channel_bias_inplace(y, bias, C, L);
+}
+void silu_forward(const Tensor& x, Tensor& y) { ::brotensor::gpu::silu_forward(x, y); }
+void silu_backward(const Tensor& x, const Tensor& dY, Tensor& dX) { ::brotensor::gpu::silu_backward(x, dY, dX); }
 
 // Defined in tensor.mm.
 const ::brotensor::detail::AllocVTable& metal_alloc_table();
@@ -39,8 +48,8 @@ void register_metal_interop_backend();
 
 extern "C" void brotensor_probe_and_register_metal() {
     // Probe: a Mac without a usable Metal device should not register the
-    // backend. Mirror register.cu — return quietly rather than throw so a
-    // headless / unsupported host can still load a Metal-enabled binary.
+    // backend. Return quietly rather than throw so a headless / unsupported
+    // host can still load a Metal-enabled binary.
     @autoreleasepool {
         id<MTLDevice> probe = MTLCreateSystemDefaultDevice();
         if (!probe) return;
@@ -73,22 +82,13 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.batch_norm_forward                          = &dm::batch_norm_forward;
     ops.batch_norm_inference                        = &dm::batch_norm_inference;
     ops.adaptive_avg_pool2d_forward                 = &dm::adaptive_avg_pool2d_forward;
-    ops.add_inplace                                 = &dm::add_inplace;
-    ops.add_inplace_batched                         = &dm::add_inplace_batched;
-    ops.add_scalar_inplace                          = &dm::add_scalar_inplace;
-    ops.add_channel_bias_inplace                    = &dm::add_channel_bias_inplace;
-    ops.add_row_bias_inplace                        = &dm::add_row_bias_inplace;
     ops.argmax_rows                                 = &dm::argmax_rows;
     ops.attention_backward                          = &dm::attention_backward;
     ops.attention_forward                           = &dm::attention_forward;
     ops.attention_token_moments                     = &dm::attention_token_moments;
-    ops.axpby_inplace                               = &dm::axpby_inplace;
-    ops.broadcast_mul                               = &dm::broadcast_mul;
     ops.build_causal_mask_row                       = &dm::build_causal_mask_row;
     ops.build_slot_mask                             = &dm::build_slot_mask;
-    ops.cast                                        = &dm::cast;
     ops.causal_conv1d_update                        = &dm::causal_conv1d_update;
-    ops.clamp                                       = &dm::clamp;
     ops.complex_abs                                 = &dm::complex_abs;
     ops.complex_abs_backward                        = &dm::complex_abs_backward;
     ops.complex_angle                               = &dm::complex_angle;
@@ -128,13 +128,9 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.dequant_q6k_to_fp16                         = &dm::dequant_q6k_to_fp16;
     ops.dequant_q8_0_to_fp16                        = &dm::dequant_q8_0_to_fp16;
     ops.dpmpp_2m_step                               = &dm::dpmpp_2m_step;
-    ops.elu_backward                                = &dm::elu_backward;
-    ops.elu_forward                                 = &dm::elu_forward;
     ops.embedding_lookup_backward                   = &dm::embedding_lookup_backward;
     ops.embedding_lookup_forward                    = &dm::embedding_lookup_forward;
     ops.euler_step                                  = &dm::euler_step;
-    ops.exp_backward                                = &dm::exp_backward;
-    ops.exp_forward                                 = &dm::exp_forward;
     ops.fft                                         = &dm::fft;
     ops.flash_attention_backward                    = &dm::flash_attention_backward;
     ops.flash_attention_decode                      = &dm::flash_attention_decode;
@@ -157,14 +153,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.gather_rows                                 = &dm::gather_rows;
     ops.gated_delta_rule_chunked                    = &dm::gated_delta_rule_chunked;
     ops.gated_delta_rule_step                       = &dm::gated_delta_rule_step;
-    ops.geglu_backward                              = &dm::geglu_backward;
-    ops.geglu_exact_backward                        = &dm::geglu_exact_backward;
-    ops.geglu_exact_forward                         = &dm::geglu_exact_forward;
-    ops.geglu_forward                               = &dm::geglu_forward;
-    ops.gelu_backward                               = &dm::gelu_backward;
-    ops.gelu_exact_backward                         = &dm::gelu_exact_backward;
-    ops.gelu_exact_forward                          = &dm::gelu_exact_forward;
-    ops.gelu_forward                                = &dm::gelu_forward;
     ops.group_norm_backward                         = &dm::group_norm_backward;
     ops.group_norm_forward                          = &dm::group_norm_forward;
     ops.ifft                                        = &dm::ifft;
@@ -179,8 +167,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.interp2d_forward                            = &dm::interp2d_forward;
     ops.kv_cache_append                             = &dm::kv_cache_append;
     ops.l2_normalize_nchw_forward                   = &dm::l2_normalize_nchw_forward;
-    ops.leaky_relu_backward                         = &dm::leaky_relu_backward;
-    ops.leaky_relu_forward                          = &dm::leaky_relu_forward;
     ops.linear_backward                             = &dm::linear_backward;
     ops.linear_backward_batched                     = &dm::linear_backward_batched;
     ops.linear_forward                              = &dm::linear_forward;
@@ -193,8 +179,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.linear_forward_q4k_fp16                     = &dm::linear_forward_q4k_fp16;
     ops.linear_forward_q6k_fp16                     = &dm::linear_forward_q6k_fp16;
     ops.linear_forward_q8_0_fp16                    = &dm::linear_forward_q8_0_fp16;
-    ops.log_backward                                = &dm::log_backward;
-    ops.log_forward                                 = &dm::log_forward;
     ops.masked_mean_pool_backward                   = &dm::masked_mean_pool_backward;
     ops.masked_mean_pool_forward                    = &dm::masked_mean_pool_forward;
     ops.matmul                                      = &dm::matmul;
@@ -205,27 +189,19 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.max_pool2d_forward                          = &dm::max_pool2d_forward;
     ops.mha_backward                                = &dm::mha_backward;
     ops.mha_forward                                 = &dm::mha_forward;
-    ops.modulate                                    = &dm::modulate;
     ops.mse_vec_backward                            = &dm::mse_vec_backward;
     ops.mse_vec_forward                             = &dm::mse_vec_forward;
     ops.mse_vec_per_sample                          = &dm::mse_vec_per_sample;
-    ops.mul_inplace                                 = &dm::mul_inplace;
     ops.nchw_to_sequence                            = &dm::nchw_to_sequence;
     ops.pad1d_backward                              = &dm::pad1d_backward;
     ops.pad1d_forward                               = &dm::pad1d_forward;
     ops.pad2d_backward                              = &dm::pad2d_backward;
     ops.pad2d_forward                               = &dm::pad2d_forward;
-    ops.quick_gelu_backward                         = &dm::quick_gelu_backward;
-    ops.quick_gelu_forward                          = &dm::quick_gelu_forward;
     ops.rand_bernoulli                              = &dm::rand_bernoulli;
     ops.rand_uniform                                = &dm::rand_uniform;
     ops.randn                                       = &dm::randn;
     ops.randn_truncated                             = &dm::randn_truncated;
     ops.rel_pos_bias_xl_forward                     = &dm::rel_pos_bias_xl_forward;
-    ops.relu_backward                               = &dm::relu_backward;
-    ops.relu_backward_batched                       = &dm::relu_backward_batched;
-    ops.relu_forward                                = &dm::relu_forward;
-    ops.relu_forward_batched                        = &dm::relu_forward_batched;
     ops.resample1d_backward                         = &dm::resample1d_backward;
     ops.resample1d_forward                          = &dm::resample1d_forward;
     ops.resblock_backward                           = &dm::resblock_backward;
@@ -240,13 +216,10 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.rope_apply_mrope                            = &dm::rope_apply_mrope;
     ops.rope_backward                               = &dm::rope_backward;
     ops.rope_forward                                = &dm::rope_forward;
-    ops.round_backward                              = &dm::round_backward;
-    ops.round_forward                               = &dm::round_forward;
     ops.sample_logits                               = &dm::sample_logits;
     ops.sample_logits_into                          = &dm::sample_logits_into;
     ops.masked_diffusion_scores                     = &dm::masked_diffusion_scores;
     ops.masked_diffusion_commit                     = &dm::masked_diffusion_commit;
-    ops.scale_inplace                               = &dm::scale_inplace;
     ops.scatter_rows_add                            = &dm::scatter_rows_add;
     ops.scatter_rows                                = &dm::scatter_rows;
     ops.self_attention_backward                     = &dm::self_attention_backward;
@@ -261,12 +234,8 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.patch_unpack_forward                        = &dm::patch_unpack_forward;
     ops.pixel_shuffle_upsample_2x_forward            = &dm::pixel_shuffle_upsample_2x_forward;
     ops.sgd_step                                    = &dm::sgd_step;
-    ops.sigmoid_backward                            = &dm::sigmoid_backward;
     ops.slice2d_backward                            = &dm::slice2d_backward;
     ops.slice2d_forward                             = &dm::slice2d_forward;
-    ops.sigmoid_forward                             = &dm::sigmoid_forward;
-    ops.silu_backward                               = &dm::silu_backward;
-    ops.silu_forward                                = &dm::silu_forward;
     ops.snake_backward                              = &dm::snake_backward;
     ops.snake_forward                               = &dm::snake_forward;
     ops.sine_source_forward                         = &dm::sine_source_forward;
@@ -278,12 +247,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.stft_backward                               = &dm::stft_backward;
     ops.sum_cols                                    = &dm::sum_cols;
     ops.sum_rows                                    = &dm::sum_rows;
-    ops.swiglu_backward                             = &dm::swiglu_backward;
-    ops.swiglu_forward                              = &dm::swiglu_forward;
-    ops.tanh_backward                               = &dm::tanh_backward;
-    ops.tanh_backward_batched                       = &dm::tanh_backward_batched;
-    ops.tanh_forward                                = &dm::tanh_forward;
-    ops.tanh_forward_batched                        = &dm::tanh_forward_batched;
     ops.threshold_u8                                = &dm::threshold_u8;
     ops.timestep_embedding                          = &dm::timestep_embedding;
     ops.top_k_rows                                  = &dm::top_k_rows;
@@ -297,12 +260,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ops.window_partition_forward                    = &dm::window_partition_forward;
     ops.window_reverse_forward                      = &dm::window_reverse_forward;
     // StyleGAN3-R synthesis surface.
-    ops.sin_forward                                 = &dm::sin_forward;
-    ops.sin_backward                                = &dm::sin_backward;
-    ops.cos_forward                                 = &dm::cos_forward;
-    ops.cos_backward                                = &dm::cos_backward;
-    ops.rsqrt_forward                               = &dm::rsqrt_forward;
-    ops.rsqrt_backward                              = &dm::rsqrt_backward;
     ops.bias_act_forward                            = &dm::bias_act_forward;
     ops.bias_act_backward                           = &dm::bias_act_backward;
     ops.upfirdn2d_forward                           = &dm::upfirdn2d_forward;

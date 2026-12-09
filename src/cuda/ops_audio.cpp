@@ -35,10 +35,6 @@ void copy_d2d(const Tensor& src, int src_off, Tensor& dst, int dst_off, int n);
 void copy_d2d_strided(const Tensor& src, int src_off, int src_pitch,
                       Tensor& dst, int dst_off, int dst_pitch, int width, int height);
 void matmul(const Tensor& A, const Tensor& B, Tensor& C);
-void elu_forward(const Tensor& x, float alpha, Tensor& y);
-void elu_backward(const Tensor& x, const Tensor& dY, float alpha, Tensor& dX);
-void leaky_relu_forward(const Tensor& x, float negative_slope, Tensor& y);
-void leaky_relu_backward(const Tensor& x, const Tensor& dY, float negative_slope, Tensor& dX);
 
 namespace {
 
@@ -521,10 +517,6 @@ void fill_cuda_vtable_vocoder(::brotensor::detail::OpsVTable& v) {
     v.snake_forward = &snake_forward;
     v.sine_source_forward = &sine_source_forward;
     v.snake_backward = &snake_backward;
-    v.elu_forward = &elu_forward;
-    v.elu_backward = &elu_backward;
-    v.leaky_relu_forward = &leaky_relu_forward;
-    v.leaky_relu_backward = &leaky_relu_backward;
 }
 
 void fill_cuda_vtable_resample1d(::brotensor::detail::OpsVTable& v) {

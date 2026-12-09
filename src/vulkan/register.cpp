@@ -22,12 +22,10 @@
 namespace brotensor::detail::vulkan {
 
 const ::brotensor::detail::AllocVTable& vulkan_alloc_table();
-void fill_vulkan_vtable_elementwise(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_copy(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_reduce(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_linear(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_rope(::brotensor::detail::OpsVTable& v);
-void fill_vulkan_vtable_glu(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_attention(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_attention_proj(::brotensor::detail::OpsVTable& v);
 void fill_vulkan_vtable_attention_bwd(::brotensor::detail::OpsVTable& v);
@@ -72,12 +70,10 @@ void probe_and_register() {
     ::brotensor::detail::set_vulkan_device_count(inst.count());
 
     ::brotensor::detail::OpsVTable ops{};   // every slot starts null
-    dv::fill_vulkan_vtable_elementwise(ops);
     dv::fill_vulkan_vtable_copy(ops);
     dv::fill_vulkan_vtable_reduce(ops);
     dv::fill_vulkan_vtable_linear(ops);
     dv::fill_vulkan_vtable_rope(ops);
-    dv::fill_vulkan_vtable_glu(ops);
     dv::fill_vulkan_vtable_attention(ops);
     dv::fill_vulkan_vtable_attention_proj(ops);
     dv::fill_vulkan_vtable_attention_bwd(ops);

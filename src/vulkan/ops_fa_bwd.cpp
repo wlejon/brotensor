@@ -44,7 +44,6 @@ void linear_forward_batched_ex(const Tensor& W, const Tensor* bias, const Tensor
                                Tensor* workspace, Tensor& Y);                            // ops_linear.cpp
 void linear_backward_batched(const Tensor& W, const Tensor& X, const Tensor& dY, Tensor& dX, Tensor& dW,
                              Tensor& dB);                                                // ops_linear.cpp
-void add_inplace(Tensor& a, const Tensor& b);                                            // ops_elementwise.cpp
 
 namespace {
 

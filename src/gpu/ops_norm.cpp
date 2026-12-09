@@ -512,8 +512,5 @@ void fill_vtable_norm(detail::OpsVTable& v) {
     fill(v.softmax_backward, &softmax_backward);
 }
 
-void fill_vtable(detail::OpsVTable& v) {
-    fill_vtable_norm(v);
-}
 
 }  // namespace brotensor::gpu

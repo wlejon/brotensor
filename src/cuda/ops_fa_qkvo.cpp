@@ -1,6 +1,7 @@
 #include <brotensor/runtime.h>
 #include <brotensor/detail/dispatch.h>
 #include "detail/cuda_check.h"
+#include "../gpu/ops.h"
 
 #include <stdexcept>
 
@@ -20,7 +21,7 @@ void linear_backward_batched(const ::brotensor::Tensor& W,
                              ::brotensor::Tensor& dX_BD,
                              ::brotensor::Tensor& dW,
                              ::brotensor::Tensor& dB);
-void add_inplace(::brotensor::Tensor& y, const ::brotensor::Tensor& x);
+using ::brotensor::gpu::add_inplace;
 void linear_forward_batched_int8w_fp16(const ::brotensor::Tensor& W_int8,
                                        const ::brotensor::Tensor& scales,
                                        const ::brotensor::Tensor* bias,

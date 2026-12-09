@@ -386,6 +386,9 @@ void upfirdn2d_backward(const Tensor& dY, const Tensor& f, int N, int C, int H, 
 
 void fill_cuda_vtable_xavier_init(::brotensor::detail::OpsVTable& v) {
     v.xavier_init = &xavier_init;
+    v.threshold_u8 = &threshold_u8;
+    v.build_slot_mask = &build_slot_mask;
+    v.build_causal_mask_row = &build_causal_mask_row;
 }
 
 void fill_cuda_vtable_bias_act(::brotensor::detail::OpsVTable& v) {

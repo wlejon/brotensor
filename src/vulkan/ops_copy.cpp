@@ -61,25 +61,6 @@ void transpose(const char* op, const Tensor& X, Tensor& Y, int batch, int rows, 
 
 }  // namespace
 
-void cast(const Tensor& src, Tensor& dst, Dtype out_dtype) {
-    dt_code(src.dtype, "cast");
-    dt_code(out_dtype, "cast");
-    if (dst.rows != src.rows || dst.cols != src.cols || dst.dtype != out_dtype) {
-        dst.resize(src.rows, src.cols, out_dtype);
-    }
-    const std::uint32_t n = count32(src, "cast");
-    if (n == 0) return;
-    DeviceCtx& d = device_of(src);
-    if (src.dtype == out_dtype) {
-        copy_bytes(d, addr(src.data), addr(dst.data), src.bytes());
-        return;
-    }
-    const std::uint64_t asrc = addr(src.data), adst = addr(dst.data);
-    const int lanes = mir_vec_lanes_mixed(src.dtype, out_dtype, n, asrc, adst);
-    const MirKernel mk = mir_kernel(d, {MirKind::Cast, 0, src.dtype, out_dtype, static_cast<std::uint8_t>(lanes)});
-    mir_dispatch_cast(d, mk, mir_groups_1d(n, lanes), asrc, adst, n);
-}
-
 void copy_d2d(const Tensor& src, int src_off, Tensor& dst, int dst_off, int n) {
     if (n <= 0) return;
     const std::size_t e = elem_bytes(src.dtype, "copy_d2d");
@@ -167,7 +148,6 @@ void sequence_to_nchw(const Tensor& X, int N, int C, int H, int W, Tensor& Y) {
 }
 
 void fill_vulkan_vtable_copy(::brotensor::detail::OpsVTable& v) {
-    v.cast = &cast;
     v.copy_d2d = &copy_d2d;
     v.copy_d2d_strided = &copy_d2d_strided;
     v.concat_rows = &concat_rows;

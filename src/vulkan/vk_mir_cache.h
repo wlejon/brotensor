@@ -5,6 +5,7 @@
 #include "detail/device.h"
 #include "vulkan_jit.h"
 #include "../gpu/launch.h"
+#include "../gpu/ops.h"
 #include "../kernels/mir_key.h"
 
 #include <brotensor/tensor.h>
@@ -16,6 +17,8 @@ namespace brotensor::detail::vulkan {
 
 using kernels::MirKey;
 using kernels::MirKind;
+using ::brotensor::gpu::add_inplace;
+using ::brotensor::gpu::cast;
 
 struct MirKernel {
     const brass::target::SpirvKernel* spv = nullptr;

@@ -24,7 +24,6 @@ using ::brotensor::Dtype;
 using ::brotensor::Tensor;
 
 // Defined in ops_elementwise.cpp / matmul.cu / conv2d.cu.
-void add_channel_bias_inplace(Tensor& y, const Tensor& bias, int C, int L);
 void matmul(const Tensor& A, const Tensor& B, Tensor& C);
 void conv2d_forward(const Tensor& X, const Tensor& Wt, const Tensor* bias,
                     int N, int C_in, int H, int W, int C_out, int kH, int kW,
@@ -203,7 +202,7 @@ void deform_conv2d_forward(const Tensor& X, const Tensor& offset, const Tensor* 
             Tensor yn = Tensor::view(
                 Y.device, byte_off(Y.data, static_cast<std::size_t>(n) * out_cols * es),
                 1, static_cast<int>(out_cols), dt);
-            add_channel_bias_inplace(yn, *bias, C_out, P);
+            ::brotensor::gpu::add_channel_bias_inplace(yn, *bias, C_out, P);
         }
     }
 }

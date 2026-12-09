@@ -231,11 +231,6 @@ void copy_d2d_strided(const Tensor& src, int src_off, int src_pitch,
 
 void linear_forward_batched(const Tensor& W, const Tensor& bias,
                             const Tensor& X_BD, Tensor& Y_BD);
-void relu_forward_batched(const Tensor& X_BD, Tensor& Y_BD);
-void tanh_forward_batched(const Tensor& X_BD, Tensor& Y_BD);
-void add_inplace_batched(Tensor& Y_BD, const Tensor& X_BD);
-void relu_backward_batched(const Tensor& X_BD, const Tensor& dY_BD, Tensor& dX_BD);
-void tanh_backward_batched(const Tensor& Y_BD, const Tensor& dY_BD, Tensor& dX_BD);
 void linear_backward_batched(const Tensor& W, const Tensor& X_BD,
                              const Tensor& dY_BD,
                              Tensor& dX_BD, Tensor& dW, Tensor& dB);
@@ -312,11 +307,6 @@ void linear_forward_batched_q6k_fp16(const Tensor& W_q6k, const Tensor* bias,
 void fill_cuda_vtable_specialised(::brotensor::detail::OpsVTable& v) {
     // Batched (inference) + batched backward
     v.linear_forward_batched   = &linear_forward_batched;
-    v.relu_forward_batched     = &relu_forward_batched;
-    v.tanh_forward_batched     = &tanh_forward_batched;
-    v.add_inplace_batched      = &add_inplace_batched;
-    v.relu_backward_batched    = &relu_backward_batched;
-    v.tanh_backward_batched    = &tanh_backward_batched;
     v.linear_backward_batched  = &linear_backward_batched;
 
     // Losses
