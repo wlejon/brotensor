@@ -3,9 +3,12 @@
 #if BROTENSOR_HAS_BRASS_JIT
 #include "kernels/mir_conv_cm.h"
 #include "kernels/mir_conv_direct.h"
+#include "kernels/mir_delta.h"
 #include "kernels/mir_fa_cm.h"
+#include "kernels/mir_fa_rows.h"
 #include "kernels/mir_gemm_cm.h"
 #include "kernels/mir_gemm_simt.h"
+#include "kernels/mir_moe.h"
 #include "kernels/op_codes.h"
 #include <brass/mir/function.hpp>
 #include <brass/mir/module.hpp>
@@ -96,6 +99,17 @@ void audit_extra_mir_kernels(
     }
     audit_mir_opts("conv_direct_f32_silu", spv_opts, [](brass::Module& m) {
         return kernels::build_conv_direct_mir(m, (LACT_SILU << 4), Dtype::FP32, true);
+    }, false);
+
+    // Optimized Qwen4 kernels: attention_indexed vec8, delta_rule full_dk, fa_rows hd=256 gqa_g=8
+    audit_mir_opts("moe_attn_indexed_f16_vec8", spv_opts, [](brass::Module& m) {
+        return kernels::build_moe_mir(m, MOE_ATTN_INDEXED, Dtype::FP16, Dtype::FP16, Dtype::FP32);
+    }, false);
+    audit_mir_opts("delta_rule_full_dk", spv_opts, [](brass::Module& m) {
+        return kernels::build_delta_rule_mir(m, 32u, 4u, true);
+    }, false);
+    audit_mir_opts("fa_rows_f16_hd256_g8", cm_opts, [](brass::Module& m) {
+        return kernels::build_fa_rows_mir(m, Dtype::FP16, 256u, 8u, 0u, false, true, false, true, false);
     }, false);
 }
 

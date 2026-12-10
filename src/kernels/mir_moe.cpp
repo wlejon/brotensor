@@ -256,7 +256,7 @@ brass::Function* build_moe_mir(brass::Module& mod, std::uint32_t op, Dtype dt0, 
         case MOE_ROUTE: build_route(c, p); break;
         case MOE_COMBINE: build_combine(c, p, dt0); break;
         case MOE_QSA_SELECT: build_qsa_select(c, p); break;
-        case MOE_ATTN_INDEXED: build_attn_indexed(c, p, dt0); break;
+        case MOE_ATTN_INDEXED: build_attn_indexed(c, p, dt0, dt1 == Dtype::FP16); break;
         case MOE_QUANT_Q4K: build_quant_q4k(c, p, dt0); break;
         case MOE_QUANT_Q8_0: build_quant_q8_0(c, p, dt0); break;
         case MOE_PLAN_COUNT: build_moe_plan_count(c, p, dt0); break;

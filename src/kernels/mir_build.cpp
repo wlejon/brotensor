@@ -335,7 +335,8 @@ Function* build_mir(Module& mod, const MirKey& k) {
             if (k.op == kLstmStepOp) return build_lstm_step_mir(mod, k.dt0);
             if ((k.op & 0xffu) == kLstmPersistOp) return build_lstm_persist_mir(mod, k.dt0, k.op >> 8);
             return build_lstm_mir(mod, k.op, bit(k, 1u), bit(k, 2u));
-        case MirKind::DeltaRule:  return build_delta_rule_mir(mod, k.op, static_cast<std::uint32_t>(k.flags));
+        case MirKind::DeltaRule:
+            return build_delta_rule_mir(mod, k.op, static_cast<std::uint32_t>(k.flags & 0x7fu), bit(k, 0x80u));
         case MirKind::Xent:       return build_xent_mir(mod, k.op, bit(k, 1u), bit(k, 2u));
         case MirKind::Topk:       return build_topk_mir(mod, k.op, k.dt0);
         case MirKind::SelectSample:  return build_select_sample_mir(mod, k.flags != 0);

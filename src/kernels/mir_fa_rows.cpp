@@ -128,12 +128,12 @@ brass::Function* build_fa_rows_mir(brass::Module& mod, Dtype dt, std::uint32_t h
     // flts: 21:scale 22:softcap
 
     const int esz = elem_bytes(dt);
-    const bool vec_qk_multi = vec && (hd == 64u || hd == 128u);
-    const std::uint32_t qk_kpw = !vec_qk_multi ? 1u : (hd == 64u ? 4u : 2u);
-    const std::uint32_t qk_lanes_per_k = 32u / qk_kpw; // 8 (hd=64), 16 (hd=128), 32 (fallback)
-    const bool vec_pv = vec && (hd == 64u || hd == 128u) && gqa_g <= 4u;
-    const std::uint32_t pv_cols_v4 = hd / 8u;           // 8 (hd=64) or 16 (hd=128)
-    const std::uint32_t pv_k_step = vec_pv ? (128u / pv_cols_v4) : 1u; // 16 or 8
+    const bool vec_qk_multi = vec && (hd == 64u || hd == 128u || hd == 256u);
+    const std::uint32_t qk_kpw = !vec_qk_multi ? 1u : (hd == 64u ? 4u : hd == 128u ? 2u : 1u);
+    const std::uint32_t qk_lanes_per_k = 32u / qk_kpw; // 8 (hd=64), 16 (hd=128), 32 (hd=256 / fallback)
+    const bool vec_pv = vec && (hd == 64u || hd == 128u || hd == 256u) && gqa_g <= 8u;
+    const std::uint32_t pv_cols_v4 = hd / 8u;           // 8 (hd=64), 16 (hd=128), 32 (hd=256)
+    const std::uint32_t pv_k_step = vec_pv ? (128u / pv_cols_v4) : 1u; // 16, 8, or 4
 
     Value* sQ = kb.shared_alloc_f32(gqa_g * hd);
     Value* sS = kb.shared_alloc_f32(gqa_g * 128u);
@@ -485,20 +485,18 @@ brass::Function* build_fa_rows_mir(brass::Module& mod, Dtype dt, std::uint32_t h
                     sO, c.b.build_add(slot_base, c.i32(e)), state[g * 8u + static_cast<std::size_t>(e)]);
             }
             kb.sync();
-            Value* acc_d = c.f32(0.0f);
-            if (hd == 128u) {
-                for (std::uint32_t k = 0; k < pv_k_step; ++k) {
-                    acc_d = c.b.build_add(
-                        acc_d, kb.shared_load_f32_indexed(sO, c.b.build_add(c.i32(static_cast<int>(k * hd)), tid)));
-                }
-            } else {
-                Value* d_safe = c.b.build_select(c.b.build_ult(tid, c.i32(static_cast<int>(hd))), tid, c.i32(0));
+            for (std::uint32_t sl = 0; sl < hds; ++sl) {
+                Value* d = c.b.build_add(c.i32(static_cast<int>(sl * 128u)), tid);
+                Value* d_safe = ((sl + 1u) * 128u <= hd)
+                                    ? d
+                                    : c.b.build_select(c.b.build_ult(d, c.i32(static_cast<int>(hd))), d, c.i32(0));
+                Value* acc_d = c.f32(0.0f);
                 for (std::uint32_t k = 0; k < pv_k_step; ++k) {
                     acc_d = c.b.build_add(
                         acc_d, kb.shared_load_f32_indexed(sO, c.b.build_add(c.i32(static_cast<int>(k * hd)), d_safe)));
                 }
+                final_o[g * hds + sl] = acc_d;
             }
-            final_o[g * hds] = acc_d;
             if (g + 1u < gqa_g) kb.sync();
         }
     } else {

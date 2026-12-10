@@ -125,11 +125,13 @@ void build_qsa_select(Ctx& c, const std::vector<Value*>& p) {
 // (their queries in s_q, their outputs kQsaOutsPerThread a thread): the
 // listed rows a tile at a time, keys then values staged in s_kv, with an
 // online softmax per head. A tile listing no row (padding) is skipped.
-void build_attn_indexed(Ctx& c, const std::vector<Value*>& p, Dtype dt) {
+void build_attn_indexed(Ctx& c, const std::vector<Value*>& p, Dtype dt, bool vec8) {
     auto& kb = c.kb;
     constexpr int kOuts = static_cast<int>(kQsaOutsPerThread);
     Value* tid = kb.tid_x();
     Value* block = c.i32(static_cast<int>(kMoeBlock));
+    Value* sub = c.b.build_lshr(tid, c.i32(3));
+    Value* ln = c.b.build_and(tid, c.i32(7));
     Value* s_q = kb.shared_alloc_f32(kQsaMaxGroupDim);
     Value* s_kv = kb.shared_alloc_f32(kQsaTileFloats);
     Value* s_p = kb.shared_alloc_f32(kQsaMaxScores);
@@ -138,16 +140,19 @@ void build_attn_indexed(Ctx& c, const std::vector<Value*>& p, Dtype dt) {
     Value* s_l = kb.shared_alloc_f32(kQsaMaxGroup);
     Value* s_corr = kb.shared_alloc_f32(kQsaMaxGroup);
     Value *n = p[6], *nq = p[7], *nkv = p[8], *hd = p[9], *ldq = p[10], *ldk = p[11];
-    Value* grp = c.b.build_udiv(nq, nkv);
-    Value* G = c.b.build_mul(grp, hd);                                   // the block's outputs
-    Value* T = c.b.build_udiv(c.i32(static_cast<int>(kQsaTileFloats)), hd);  // rows a tile
+    Value* grp = smin_i32(c, c.b.build_udiv(nq, nkv), c.i32(static_cast<int>(kQsaMaxGroup)));
+    Value* G = smin_i32(c, c.b.build_mul(grp, hd), c.i32(static_cast<int>(kQsaMaxGroupDim)));  // the block's outputs
+    Value* hd_pad = c.b.build_add(hd, c.i32(8));                                 // bank-conflict-free s_kv row stride
+    Value* T = smin_i32(c, c.b.build_udiv(c.i32(static_cast<int>(kQsaTileFloats)), hd_pad),
+                        c.i32(static_cast<int>(kQsaMaxTileKeys)));               // rows a tile
+    Value* hd8 = vec8 ? c.b.build_lshr(hd, c.i32(3)) : nullptr;
     // this thread's outputs: o = tid + k * block, head o / hd, dim o % hd
     std::vector<Value*> o_h(kOuts), o_d(kOuts), o_ok(kOuts);
     for (int k = 0; k < kOuts; ++k) {
         Value* o = c.b.build_add(tid, c.i32(k * static_cast<int>(kMoeBlock)));
         o_ok[k] = c.b.build_slt(o, G);
         Value* oc = c.b.build_select(o_ok[k], o, c.i32(0));
-        o_h[k] = c.b.build_udiv(oc, hd);
+        o_h[k] = c.b.build_and(c.b.build_udiv(oc, hd), c.i32(static_cast<int>(kQsaMaxGroup - 1)));
         o_d[k] = c.b.build_sub(oc, c.b.build_mul(o_h[k], hd));
     }
     kb.for_range(kb.ctaid_x(), c.b.build_mul(p[5], nkv), kb.nctaid_x(), [&](Value* rk) {
@@ -163,16 +168,38 @@ void build_attn_indexed(Ctx& c, const std::vector<Value*>& p, Dtype dt) {
             kb.shared_store_f32_indexed(s_m, tid, c.f32(kNegMax));
             kb.shared_store_f32_indexed(s_l, tid, c.f32(0.0f));
         });
-        // a tile of the listed rows of K or V into s_kv (zeros for padding)
+        // a tile of the listed rows of K or V into padded s_kv (zeros for padding)
         auto stage = [&](Value* src, Value* cnt) {
-            kb.for_range(tid, c.b.build_mul(cnt, hd), block, [&](Value* e) {
-                Value* j = c.b.build_udiv(e, hd);
-                Value* d = c.b.build_sub(e, c.b.build_mul(j, hd));
-                Value* id = kb.shared_load_i32_indexed(s_id, j);
-                Value* ok = c.b.build_sge(id, c.i32(0));
-                Value* at = c.b.build_add(c.b.build_mul(c.b.build_select(ok, id, c.i32(0)), ldk), c.b.build_add(kof, d));
-                kb.shared_store_f32_indexed(s_kv, e, c.b.build_select(ok, load_elem_dt(c, dt, src, at), c.f32(0.0f)));
-            });
+            if (vec8 && dt != Dtype::FP32) {
+                kb.for_range(tid, c.b.build_mul(cnt, hd8), block, [&](Value* e) {
+                    Value* j = c.b.build_udiv(e, hd8);
+                    Value* d8 = c.b.build_sub(e, c.b.build_mul(j, hd8));
+                    Value* d = c.b.build_shl(d8, c.i32(3));
+                    Value* id = kb.shared_load_i32_indexed(s_id, j);
+                    Value* ok = c.b.build_sge(id, c.i32(0));
+                    auto vals = emit_if_else_values(
+                        c, ok, std::vector<Type>(8, Type::f32()),
+                        [&]() -> std::vector<Value*> {
+                            Value* at = c.b.build_add(c.b.build_mul(id, ldk), c.b.build_add(kof, d));
+                            return load_lanes(c, dt, 8, ptr_at(c, src, at, 2));
+                        },
+                        [&]() -> std::vector<Value*> { return std::vector<Value*>(8, c.f32(0.0f)); });
+                    Value* sbase = c.b.build_add(c.b.build_mul(j, hd_pad), d);
+                    for (int lane = 0; lane < 8; ++lane) {
+                        kb.shared_store_f32_indexed(s_kv, c.b.build_add(sbase, c.i32(lane)), vals[static_cast<std::size_t>(lane)]);
+                    }
+                });
+            } else {
+                kb.for_range(tid, c.b.build_mul(cnt, hd), block, [&](Value* e) {
+                    Value* j = c.b.build_udiv(e, hd);
+                    Value* d = c.b.build_sub(e, c.b.build_mul(j, hd));
+                    Value* id = kb.shared_load_i32_indexed(s_id, j);
+                    Value* ok = c.b.build_sge(id, c.i32(0));
+                    Value* at = c.b.build_add(c.b.build_mul(c.b.build_select(ok, id, c.i32(0)), ldk), c.b.build_add(kof, d));
+                    Value* sidx = c.b.build_add(c.b.build_mul(j, hd_pad), d);
+                    kb.shared_store_f32_indexed(s_kv, sidx, c.b.build_select(ok, load_elem_dt(c, dt, src, at), c.f32(0.0f)));
+                });
+            }
         };
         std::vector<Value*> zero(kOuts, c.f32(0.0f));
         std::vector<Type> ftypes(kOuts, Type::f32());
@@ -193,55 +220,92 @@ void build_attn_indexed(Ctx& c, const std::vector<Value*>& p, Dtype dt) {
                 [&]() -> std::vector<Value*> {
                     stage(p[1], cnt);
                     kb.sync();
-                    // scores (head h, row j) into s_p[h * T + j]
-                    kb.for_range(tid, c.b.build_mul(grp, cnt), block, [&](Value* x) {
-                        Value* h = c.b.build_udiv(x, cnt);
-                        Value* j = c.b.build_sub(x, c.b.build_mul(h, cnt));
-                        Value* qh = c.b.build_mul(h, hd);
-                        Value* kj = c.b.build_mul(j, hd);
-                        Value* dot = kb.for_range_reduce(c.i32(0), hd, c.i32(1), c.f32(0.0f), [&](Value* d, Value* a) {
-                            return c.b.build_fma_f32(kb.shared_load_f32_indexed(s_q, c.b.build_add(qh, d)),
-                                                     kb.shared_load_f32_indexed(s_kv, c.b.build_add(kj, d)), a);
+                    // scores (head h, row j) into s_p[h * T + j]: 8 lanes per (h, j), 32 pairs per iteration
+                    Value* n_pairs = c.b.build_mul(grp, cnt);
+                    kb.for_range(c.i32(0), n_pairs, c.i32(32), [&](Value* x0) {
+                        Value* x = c.b.build_add(x0, sub);
+                        Value* active_x = c.b.build_slt(x, n_pairs);
+                        Value* xs = c.b.build_select(active_x, x, c.i32(0));
+                        Value* h = c.b.build_udiv(xs, cnt);
+                        Value* j = c.b.build_sub(xs, c.b.build_mul(h, cnt));
+                        Value* ok = c.b.build_and(active_x, c.b.build_sge(kb.shared_load_i32_indexed(s_id, j), c.i32(0)));
+                        Value* part = emit_if_else_values(
+                            c, ok, {Type::f32()},
+                            [&]() -> std::vector<Value*> {
+                                Value* qh = c.b.build_mul(h, hd);
+                                Value* kj = c.b.build_mul(j, hd_pad);
+                                return {kb.for_range_reduce(ln, hd, c.i32(8), c.f32(0.0f), [&](Value* d, Value* a) {
+                                    return c.b.build_fma_f32(kb.shared_load_f32_indexed(s_q, c.b.build_add(qh, d)),
+                                                             kb.shared_load_f32_indexed(s_kv, c.b.build_add(kj, d)), a);
+                                })};
+                            },
+                            [&]() -> std::vector<Value*> { return {c.f32(0.0f)}; })[0];
+                        Value* dot = c.b.build_add(part, kb.shfl_bfly_f32(part, 4));
+                        dot = c.b.build_add(dot, kb.shfl_bfly_f32(dot, 2));
+                        dot = c.b.build_add(dot, kb.shfl_bfly_f32(dot, 1));
+                        kb.if_then(c.b.build_and(active_x, c.b.build_eq(ln, c.i32(0))), [&] {
+                            kb.shared_store_f32_indexed(s_p, c.b.build_add(c.b.build_mul(h, T), j),
+                                                        c.b.build_select(ok, dot, c.f32(kNegMax)));
                         });
-                        Value* ok = c.b.build_sge(kb.shared_load_i32_indexed(s_id, j), c.i32(0));
-                        kb.shared_store_f32_indexed(s_p, c.b.build_add(c.b.build_mul(h, T), j),
-                                                    c.b.build_select(ok, dot, c.f32(kNegMax)));
                     });
                     kb.sync();
-                    // per head: the running max and sum, the tile's weights
-                    kb.if_then(c.b.build_slt(tid, grp), [&] {
-                        Value* pb = c.b.build_mul(tid, T);
-                        Value* mold = kb.shared_load_f32_indexed(s_m, tid);
-                        Value* mx = kb.for_range_reduce(c.i32(0), cnt, c.i32(1), mold, [&](Value* j, Value* a) {
+                    // per head: 8-lane-parallel online softmax (running max, sum, tile weights)
+                    kb.for_range(c.i32(0), grp, c.i32(32), [&](Value* h0) {
+                        Value* h = c.b.build_add(h0, sub);
+                        Value* active_h = c.b.build_slt(h, grp);
+                        Value* hs = c.b.build_and(c.b.build_select(active_h, h, c.i32(0)),
+                                                  c.i32(static_cast<int>(kQsaMaxGroup - 1)));
+                        Value* pb = c.b.build_mul(hs, T);
+                        Value* mold = kb.shared_load_f32_indexed(s_m, hs);
+                        Value* mx_part = kb.for_range_reduce(ln, cnt, c.i32(8), mold, [&](Value* j, Value* a) {
                             return kb.fmax(a, kb.shared_load_f32_indexed(s_p, c.b.build_add(pb, j)));
                         });
-                        Value* sum = kb.for_range_reduce(c.i32(0), cnt, c.i32(1), c.f32(0.0f), [&](Value* j, Value* a) {
-                            Value* at = c.b.build_add(pb, j);
-                            Value* s = kb.shared_load_f32_indexed(s_p, at);
-                            Value* w = c.b.build_select(c.b.build_sgt(s, c.f32(-1e37f)), emit_exp(c, c.b.build_sub(s, mx)),
-                                                        c.f32(0.0f));
-                            kb.shared_store_f32_indexed(s_p, at, w);
-                            return c.b.build_add(a, w);
+                        Value* mx = kb.fmax(mx_part, kb.shfl_bfly_f32(mx_part, 4));
+                        mx = kb.fmax(mx, kb.shfl_bfly_f32(mx, 2));
+                        mx = kb.fmax(mx, kb.shfl_bfly_f32(mx, 1));
+                        Value* sum_part = emit_if_else_values(
+                            c, active_h, {Type::f32()},
+                            [&]() -> std::vector<Value*> {
+                                return {kb.for_range_reduce(ln, cnt, c.i32(8), c.f32(0.0f), [&](Value* j, Value* a) {
+                                    Value* at = c.b.build_add(pb, j);
+                                    Value* s = kb.shared_load_f32_indexed(s_p, at);
+                                    Value* w = c.b.build_select(c.b.build_sgt(s, c.f32(-1e37f)),
+                                                                emit_exp(c, c.b.build_sub(s, mx)), c.f32(0.0f));
+                                    kb.shared_store_f32_indexed(s_p, at, w);
+                                    return c.b.build_add(a, w);
+                                })};
+                            },
+                            [&]() -> std::vector<Value*> { return {c.f32(0.0f)}; })[0];
+                        Value* sum = c.b.build_add(sum_part, kb.shfl_bfly_f32(sum_part, 4));
+                        sum = c.b.build_add(sum, kb.shfl_bfly_f32(sum, 2));
+                        sum = c.b.build_add(sum, kb.shfl_bfly_f32(sum, 1));
+                        kb.if_then(c.b.build_and(active_h, c.b.build_eq(ln, c.i32(0))), [&] {
+                            Value* corr = c.b.build_select(c.b.build_sgt(mold, c.f32(-1e37f)),
+                                                           emit_exp(c, c.b.build_sub(mold, mx)), c.f32(0.0f));
+                            kb.shared_store_f32_indexed(s_corr, hs, corr);
+                            kb.shared_store_f32_indexed(s_m, hs, mx);
+                            kb.shared_store_f32_indexed(
+                                s_l, hs, c.b.build_fma_f32(kb.shared_load_f32_indexed(s_l, hs), corr, sum));
                         });
-                        Value* corr = c.b.build_select(c.b.build_sgt(mold, c.f32(-1e37f)), emit_exp(c, c.b.build_sub(mold, mx)),
-                                                       c.f32(0.0f));
-                        kb.shared_store_f32_indexed(s_corr, tid, corr);
-                        kb.shared_store_f32_indexed(s_m, tid, mx);
-                        kb.shared_store_f32_indexed(s_l, tid,
-                                                    c.b.build_fma_f32(kb.shared_load_f32_indexed(s_l, tid), corr, sum));
                     });
                     kb.sync();
                     stage(p[2], cnt);
                     kb.sync();
                     std::vector<Value*> next(kOuts);
                     for (int k = 0; k < kOuts; ++k) {
-                        Value* pb = c.b.build_mul(o_h[k], T);
-                        Value* a0 = c.b.build_mul(cur[k], kb.shared_load_f32_indexed(s_corr, o_h[k]));
-                        next[k] = kb.for_range_reduce(c.i32(0), cnt, c.i32(1), a0, [&](Value* j, Value* a) {
-                            return c.b.build_fma_f32(kb.shared_load_f32_indexed(s_p, c.b.build_add(pb, j)),
-                                                     kb.shared_load_f32_indexed(s_kv, c.b.build_add(c.b.build_mul(j, hd), o_d[k])),
-                                                     a);
-                        });
+                        next[k] = emit_if_else_values(
+                            c, o_ok[k], {Type::f32()},
+                            [&]() -> std::vector<Value*> {
+                                Value* pb = c.b.build_mul(o_h[k], T);
+                                Value* a0 = c.b.build_mul(cur[k], kb.shared_load_f32_indexed(s_corr, o_h[k]));
+                                return {kb.for_range_reduce(c.i32(0), cnt, c.i32(1), a0, [&](Value* j, Value* a) {
+                                    return c.b.build_fma_f32(
+                                        kb.shared_load_f32_indexed(s_p, c.b.build_add(pb, j)),
+                                        kb.shared_load_f32_indexed(s_kv, c.b.build_add(c.b.build_mul(j, hd_pad), o_d[k])),
+                                        a);
+                                })};
+                            },
+                            [&]() -> std::vector<Value*> { return {cur[k]}; })[0];
                     }
                     return next;
                 },

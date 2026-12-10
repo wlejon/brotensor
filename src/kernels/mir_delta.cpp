@@ -34,10 +34,10 @@ Value* sigmoid_stable(Ctx& c, Value* x) {
 
 }  // namespace
 
-brass::Function* build_delta_rule_mir(brass::Module& mod, std::uint32_t lpr, std::uint32_t ne) {
+brass::Function* build_delta_rule_mir(brass::Module& mod, std::uint32_t lpr, std::uint32_t ne, bool full_dk) {
     const std::uint32_t count = std::max<std::uint32_t>(1u, std::min<std::uint32_t>(ne, 16u));
     auto* fn = mod.create_function(
-        "mir_delta_" + std::to_string(lpr) + "_" + std::to_string(count), Type::void_type(),
+        "mir_delta_" + std::to_string(lpr) + "_" + std::to_string(count) + (full_dk ? "_f" : ""), Type::void_type(),
         {Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(),
          Type::i32(), Type::i32(), Type::i32(), Type::i32(), Type::i32(), Type::i32()});
     brass::codegen::KernelBuilder kb(mod, fn);
@@ -60,11 +60,15 @@ brass::Function* build_delta_rule_mir(brass::Module& mod, std::uint32_t lpr, std
     std::vector<Value*> S_init(count);
     for (std::uint32_t e = 0; e < count; ++e) {
         Value* j = c.b.build_add(lane, c.i32(static_cast<int>(e * lpr)));
-        Value* ok = c.b.build_and(active, c.b.build_ult(j, dk));
-        S_init[e] = emit_if_else_values(
-            c, ok, {Type::f32()},
-            [&]() -> std::vector<Value*> { return {c.kb.load_f32(ptr_at(c, s, c.b.build_add(sbase, j), 4))}; },
-            [&]() -> std::vector<Value*> { return {c.f32(0.0f)}; })[0];
+        if (full_dk) {
+            S_init[e] = c.kb.load_f32(ptr_at(c, s, c.b.build_add(sbase, j), 4));
+        } else {
+            Value* ok = c.b.build_and(active, c.b.build_ult(j, dk));
+            S_init[e] = emit_if_else_values(
+                c, ok, {Type::f32()},
+                [&]() -> std::vector<Value*> { return {c.kb.load_f32(ptr_at(c, s, c.b.build_add(sbase, j), 4))}; },
+                [&]() -> std::vector<Value*> { return {c.f32(0.0f)}; })[0];
+        }
     }
 
     Value* expA = emit_exp(c, c.kb.load_f32(ptr_at(c, loga, h, 4)));
@@ -82,17 +86,23 @@ brass::Function* build_delta_rule_mir(brass::Module& mod, std::uint32_t lpr, std
             Value* dot = c.f32(0.0f);
             for (std::uint32_t e = 0; e < count; ++e) {
                 Value* j = c.b.build_add(lane, c.i32(static_cast<int>(e * lpr)));
-                Value* ok = c.b.build_and(active, c.b.build_ult(j, dk));
-                auto pair = emit_if_else_values(
-                    c, ok, {Type::f32(), Type::f32()},
-                    [&]() -> std::vector<Value*> {
-                        Value* idx = c.b.build_add(qb, j);
-                        return {c.kb.load_f32(ptr_at(c, k, idx, 4)), c.kb.load_f32(ptr_at(c, q, idx, 4))};
-                    },
-                    [&]() -> std::vector<Value*> { return {c.f32(0.0f), c.f32(0.0f)}; });
-                kv[e] = pair[0];
-                qv[e] = pair[1];
-                dot = c.b.build_add(dot, c.b.build_mul(S_cur[e], kv[e]));
+                if (full_dk) {
+                    Value* idx = c.b.build_add(qb, j);
+                    kv[e] = c.kb.load_f32(ptr_at(c, k, idx, 4));
+                    qv[e] = c.kb.load_f32(ptr_at(c, q, idx, 4));
+                } else {
+                    Value* ok = c.b.build_and(active, c.b.build_ult(j, dk));
+                    auto pair = emit_if_else_values(
+                        c, ok, {Type::f32(), Type::f32()},
+                        [&]() -> std::vector<Value*> {
+                            Value* idx = c.b.build_add(qb, j);
+                            return {c.kb.load_f32(ptr_at(c, k, idx, 4)), c.kb.load_f32(ptr_at(c, q, idx, 4))};
+                        },
+                        [&]() -> std::vector<Value*> { return {c.f32(0.0f), c.f32(0.0f)}; });
+                    kv[e] = pair[0];
+                    qv[e] = pair[1];
+                }
+                dot = c.b.build_fma_f32(S_cur[e], kv[e], dot);
             }
 
             Value* ar = c.kb.load_f32(ptr_at(c, a, th_idx, 4));
@@ -101,17 +111,14 @@ brass::Function* build_delta_rule_mir(brass::Module& mod, std::uint32_t lpr, std
             Value* beta = sigmoid_stable(c, br);
 
             Value* dot_alpha = c.b.build_mul(group_sum(c, dot, lpr), alpha);
-            Value* v_t = emit_if_else_values(
-                c, active, {Type::f32()},
-                [&]() -> std::vector<Value*> { return {c.kb.load_f32(ptr_at(c, v, v_idx, 4))}; },
-                [&]() -> std::vector<Value*> { return {c.f32(0.0f)}; })[0];
+            Value* v_t = c.kb.load_f32(ptr_at(c, v, v_idx, 4));
             Value* sc = c.b.build_mul(beta, c.b.build_sub(v_t, dot_alpha));
 
             std::vector<Value*> S_next(count);
             Value* o_acc = c.f32(0.0f);
             for (std::uint32_t e = 0; e < count; ++e) {
-                S_next[e] = c.b.build_add(c.b.build_mul(alpha, S_cur[e]), c.b.build_mul(sc, kv[e]));
-                o_acc = c.b.build_add(o_acc, c.b.build_mul(S_next[e], qv[e]));
+                S_next[e] = c.b.build_fma_f32(alpha, S_cur[e], c.b.build_mul(sc, kv[e]));
+                o_acc = c.b.build_fma_f32(S_next[e], qv[e], o_acc);
             }
             Value* o_sum = group_sum(c, o_acc, lpr);
             c.kb.if_then(is_lane0, [&] { c.kb.store_f32(ptr_at(c, o, v_idx, 4), o_sum); });
@@ -120,7 +127,7 @@ brass::Function* build_delta_rule_mir(brass::Module& mod, std::uint32_t lpr, std
 
     for (std::uint32_t e = 0; e < count; ++e) {
         Value* j = c.b.build_add(lane, c.i32(static_cast<int>(e * lpr)));
-        Value* ok = c.b.build_and(active, c.b.build_ult(j, dk));
+        Value* ok = full_dk ? active : c.b.build_and(active, c.b.build_ult(j, dk));
         c.kb.if_then(ok, [&] { c.kb.store_f32(ptr_at(c, s, c.b.build_add(sbase, j), 4), S_fin[e]); });
     }
 

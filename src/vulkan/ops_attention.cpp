@@ -228,16 +228,17 @@ void run_rows(DeviceCtx& d, const AttnProblem& p, std::uint64_t nsplit_target = 
     if (p.hd > 8192) fail(p.op, "head_dim above 8192");
     const std::uint64_t entries = static_cast<std::uint64_t>(p.lq) * (p.hq / G);
     const std::uint64_t target = nsplit_target ? nsplit_target : 80u;
+    const std::uint64_t gran = entries <= 4u ? 64u : 128u;
     std::uint64_t nsplit = 1;
-    if (entries < target && p.lk > 128) {
-        nsplit = std::min<std::uint64_t>({cdiv(target, entries), cdiv(p.lk, 128), 64});
+    if (entries < target && p.lk > static_cast<int>(gran)) {
+        nsplit = std::min<std::uint64_t>({cdiv(target, entries), cdiv(p.lk, gran), 64});
     }
-    std::uint64_t chunk = cdiv(cdiv(p.lk, nsplit), 128) * 128;
+    std::uint64_t chunk = cdiv(cdiv(p.lk, nsplit), gran) * gran;
     nsplit = std::max<std::uint64_t>(1, cdiv(p.lk, chunk));
-    if (p.lk == 0) chunk = 128;
+    if (p.lk == 0) chunk = gran;
 
     dt_code(p.dt, p.op);
-    const bool vec = p.hd % 8 == 0 && p.k % 16 == 0 && p.ldk % 8 == 0 &&
+    const bool vec = p.hd % 8 == 0 && p.k % 16 == 0 && p.v % 16 == 0 && p.ldk % 8 == 0 &&
                      (p.dt != Dtype::FP32 || p.ldk % 4 == 0);
     const bool split = nsplit > 1;
     const std::uint8_t flags = static_cast<std::uint8_t>(

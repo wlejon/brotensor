@@ -43,9 +43,10 @@ void scan(const char* op, const Tensor& Q, const Tensor& K, const Tensor& V, con
     const std::uint64_t lanes = static_cast<std::uint64_t>(H) * dv * lpr;
     const std::uint64_t groups = (lanes + 255) / 256;
     if (groups > 65535) fail(op, "too many state rows for one dispatch");
+    const bool full_dk = static_cast<std::uint32_t>(dk) == ne * lpr;
+    const std::uint8_t flags = static_cast<std::uint8_t>(ne | (full_dk ? 0x80u : 0u));
     Launch l = launch_1d(op, Q.device,
-                         {MirKind::DeltaRule, lpr, Dtype::FP32, Dtype::FP32, 1, Dtype::FP32,
-                          static_cast<std::uint8_t>(ne)},
+                         {MirKind::DeltaRule, lpr, Dtype::FP32, Dtype::FP32, 1, Dtype::FP32, flags},
                          static_cast<std::uint32_t>(groups));
     l.subgroup = pin;
     launch(l, {Q.data, K.data, V.data, a_raw.data, beta.data, log_A.data, state.data, O.data,

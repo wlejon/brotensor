@@ -14,7 +14,7 @@ inline constexpr std::uint32_t kMoeBlock = 256;
 // most kQsaMaxTileKeys), their kQsaMaxScores scores beside them.
 inline constexpr std::uint32_t kQsaOutsPerThread = 8;
 inline constexpr std::uint32_t kQsaMaxGroupDim = kQsaOutsPerThread * kMoeBlock;
-inline constexpr std::uint32_t kQsaTileFloats = 3072;
+inline constexpr std::uint32_t kQsaTileFloats = 3200;
 inline constexpr std::uint32_t kQsaMaxScores = 2048;
 inline constexpr std::uint32_t kQsaMaxTileKeys = 256;
 inline constexpr std::uint32_t kQsaMaxGroup = 64;
@@ -24,7 +24,7 @@ brass::Function* build_moe_mir(brass::Module& mod, std::uint32_t op, Dtype dt0, 
 
 // The sparse-attention bodies (mir_qsa.cpp), built into build_moe_mir's function.
 void build_qsa_select(Ctx& c, const std::vector<Value*>& p);
-void build_attn_indexed(Ctx& c, const std::vector<Value*>& p, Dtype dt);
+void build_attn_indexed(Ctx& c, const std::vector<Value*>& p, Dtype dt, bool vec8 = false);
 // The device quantizers (mir_quantize.cpp).
 void build_quant_q4k(Ctx& c, const std::vector<Value*>& p, Dtype dt);
 void build_quant_q8_0(Ctx& c, const std::vector<Value*>& p, Dtype dt);
