@@ -95,6 +95,7 @@ Function* build_gemm_cm(Module& mod, const MirKey& k) {
     s.has_bias = bit(k, 16u);
     s.scale_a = bit(k, 32u);
     s.swizzle = bit(k, 64u);
+    s.grouped = bit(k, 128u);
     return build_gemm_cm_mir(mod, s);
 }
 

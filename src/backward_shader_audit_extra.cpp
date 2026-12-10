@@ -45,6 +45,13 @@ void audit_extra_mir_kernels(
         audit_mir_opts("gemm_cm_bf16_residual", cm_opts,
                        [s](brass::Module& m) { return kernels::build_gemm_cm_mir(m, s); }, false);
     }
+    {
+        kernels::GemmCmSpec s;
+        s.dt_a = Dtype::FP16; s.dt_b = Dtype::FP16; s.dt_c = Dtype::FP16;
+        s.cfg_idx = 3u; s.epi = EPI_STORE; s.qb = QF_Q4K; s.direct = false; s.grouped = true;
+        audit_mir_opts("gemm_cm_grouped_q4k", cm_opts,
+                       [s](brass::Module& m) { return kernels::build_gemm_cm_mir(m, s); }, false);
+    }
 
     // FaCm head_swizzle + softcap
     {

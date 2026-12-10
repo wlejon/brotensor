@@ -70,7 +70,8 @@ bool cm_vec_ok(const GemmArgs& g) {
 }
 
 bool gemv_eligible(DeviceCtx& d, const GemmArgs& g) {
-    if (g_override.load(std::memory_order_relaxed) != 0 || g.qb != 0 || g.epi == EPI_RESIDUAL_ADD) return false;
+    if (g.grouped || g_override.load(std::memory_order_relaxed) != 0 || g.qb != 0 || g.epi == EPI_RESIDUAL_ADD)
+        return false;
     const std::uint32_t sgs = d.info().subgroup_size;
     if (sgs < 32 || sgs > 64 || 64 % sgs != 0) return false;
     if (g.ta || g.nb || g.batch != 1 || g.m > 8) return false;
@@ -247,10 +248,10 @@ void gemm(DeviceCtx& d, const GemmArgs& g) {
     }
 
     if (coopmat_eligible(d, g)) {
-        const std::uint32_t heur_idx = pick_cm_idx(d, g, nout);
+        const std::uint32_t heur_idx = g.grouped ? 3u : pick_cm_idx(d, g, nout);
         const std::uint32_t heur_sw = 0u;
         GemmTuneCfg tuned{heur_idx, heur_sw, true};
-        if (g_cm_cfg.load(std::memory_order_relaxed) < 0) {
+        if (!g.grouped && g_cm_cfg.load(std::memory_order_relaxed) < 0) {
             tuned = autotune_gemm_cm(d, g, nout, tuned);
         }
         const std::uint32_t cfg_idx = tuned.cfg_idx;
@@ -258,7 +259,7 @@ void gemm(DeviceCtx& d, const GemmArgs& g) {
         const std::uint32_t wout = g.epi == EPI_SWIGLU ? c.bn / 2 : c.bn;
         const std::uint32_t gx = static_cast<std::uint32_t>(
             g.epi == EPI_SWIGLU ? cdiv(nout, wout) : cdiv(static_cast<std::uint64_t>(g.n), c.bn));
-        const std::uint32_t gy = static_cast<std::uint32_t>(cdiv(g.m, c.bm));
+        const std::uint32_t gy = g.grouped ? static_cast<std::uint32_t>(g.tiles) : static_cast<std::uint32_t>(cdiv(g.m, c.bm));
         // Range-safe BF16 / FP32: the per-row exponents of A, in a stream-ordered
         // scratch (freed here, reused only by later work on the stream).
         const bool scaled = scale_a(g);
@@ -278,12 +279,22 @@ void gemm(DeviceCtx& d, const GemmArgs& g) {
                                  ((static_cast<std::uint32_t>(g.qb) & 0x0fu) << 12);
         const std::uint8_t base_flags = static_cast<std::uint8_t>(
             (g.ta ? 1u : 0u) | (g.nb ? 2u : 0u) | (cm_vec_ok(g) ? 4u : 0u) |
-            (g.bias ? 16u : 0u) | (scaled ? 32u : 0u));
+            (g.bias ? 16u : 0u) | (scaled ? 32u : 0u) | (g.grouped ? 128u : 0u));
         auto kernel = [&](bool direct, bool swizzle) -> MirKernel {
             const std::uint8_t flags = static_cast<std::uint8_t>(
                 base_flags | (direct ? 8u : 0u) | (swizzle ? 64u : 0u));
             return mir_kernel(d, {MirKind::GemmCm, op, g.da, g.db, 1, g.dc, flags}, 32u);
         };
+        if (g.grouped) {
+            const MirKernel mk = kernel(false, false);
+            for (int t0 = 0; t0 < g.tiles; t0 += 65535) {
+                GemmArgs gs = g;
+                gs.scale = g.scale + static_cast<std::uint64_t>(t0) * 12u;
+                const std::uint32_t ny = static_cast<std::uint32_t>(std::min(65535, g.tiles - t0));
+                launch_cm_batched(d, mk, gs, ascale, 0u, 0u, gx, ny);
+            }
+            return;
+        }
         const bool direct = g.da == Dtype::FP16 && g.dc == Dtype::FP16 && g.epi != EPI_GEGLU && g.c % 16 == 0 && g.ldc % 8 == 0 &&
                             g.sc % 8 == 0 && (g.bias == 0 || g.bias % 16 == 0) &&
                             (g.epi != EPI_RESIDUAL_ADD || g.residual % 16 == 0);

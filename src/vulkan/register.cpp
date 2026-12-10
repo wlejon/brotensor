@@ -54,6 +54,7 @@ void probe_and_register() {
     ::brotensor::gpu::register_flash(::brotensor::DeviceType::VULKAN, &dv::flash_entry, &dv::flash_bwd_entry);
     ::brotensor::gpu::register_conv(::brotensor::DeviceType::VULKAN, &dv::conv_entry);
     ::brotensor::gpu::register_quant(::brotensor::DeviceType::VULKAN, &dv::quant_entry);
+    ::brotensor::gpu::register_quant_grouped(::brotensor::DeviceType::VULKAN, &dv::quant_grouped_entry);
     ::brotensor::gpu::fill_vtable(ops);
     ::brotensor::detail::register_backend(::brotensor::DeviceType::VULKAN, ops,
                                           dv::vulkan_alloc_table());

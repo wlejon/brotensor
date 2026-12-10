@@ -55,6 +55,7 @@ struct GemmCmSpec {
     bool has_bias = false;
     bool scale_a = false;
     bool swizzle = false;       // 2D L2 slab swizzle (group_m = 4, disables krot; requires tm0==tn0==0)
+    bool grouped = false;       // MoE grouped expert tiles: p[4] = tile_table (tiles, 3) i32 [e, m0, m_end]
 };
 
 // Params (18, or 19 with residual ptr at [6] when epi==EPI_RESIDUAL_ADD):

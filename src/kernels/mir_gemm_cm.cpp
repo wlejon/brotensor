@@ -72,7 +72,7 @@ brass::Function* build_gemm_cm_mir(brass::Module& mod, const GemmCmSpec& s) {
                              "_q" + std::to_string(s.qb) + (s.ta ? "_ta" : "") + (s.nb ? "_nb" : "") +
                              (s.vec ? "_v" : "_s") + (s.direct ? "_d" : "") +
                              (s.has_bias ? "_bi" : "") + (s.scale_a ? "_sc" : "") +
-                             (s.swizzle ? "_sw" : "");
+                             (s.swizzle ? "_sw" : "") + (s.grouped ? "_grp" : "");
 
     const bool has_res = (s.epi == EPI_RESIDUAL_ADD);
     std::vector<Type> params = {
@@ -125,52 +125,12 @@ brass::Function* build_gemm_cm_mir(brass::Module& mod, const GemmCmSpec& s) {
 
     Value* z = kb.ctaid_z();
     Value* A = batch_base(c, p[0], p[12], z, dt_eb(s.dt_a));
-    Value* B = (s.qb != 0u) ? p[1] : batch_base(c, p[1], p[13], z, 2);
     Value* C = batch_base(c, p[2], p[14], z, dt_eb(s.dt_c));
     Value* R = has_res ? batch_base(c, residual_ptr, p[14], z, dt_eb(s.dt_c)) : nullptr;
-    Value* m0 = c.b.build_mul(c.b.build_add(ty, p[16]), c.i32(static_cast<int>(BM)));
     const std::uint32_t bn_step = (s.epi == EPI_SWIGLU) ? (BN / 2u) : BN;
     Value* n0 = c.b.build_mul(c.b.build_add(tx, p[17]), c.i32(static_cast<int>(bn_step)));
     Value* wm0 = c.b.build_mul(c.b.build_umod(sg, c.i32(static_cast<int>(BM / WM))), c.i32(static_cast<int>(WM)));
     Value* wn0 = c.b.build_mul(c.b.build_udiv(sg, c.i32(static_cast<int>(BM / WM))), c.i32(static_cast<int>(WN)));
-
-    Value* AS = nullptr;
-    std::vector<std::array<Value*, 8>> amul(LA);
-    if (s.scale_a) {
-        Value* as_off = c.b.build_select(c.b.build_ne(p[12], c.i32(0)), c.b.build_mul(z, p[6]), c.i32(0));
-        AS = ptr_at(c, p[5], as_off, 4);
-        for (std::uint32_t j = 0; j < LA; ++j) {
-            Value* i = (j == 0) ? tid : c.b.build_add(tid, c.i32(static_cast<int>(j * WG)));
-            if (!s.ta) {
-                Value* r = c.b.build_udiv(i, c.i32(static_cast<int>(CA)));
-                Value* row = c.b.build_add(m0, r);
-                Value* ex = emit_if_else_values(
-                    c, c.b.build_ult(row, p[6]), {Type::i32()},
-                    [&]() -> std::vector<Value*> { return {kb.load_i32(ptr_at(c, AS, row, 4))}; },
-                    [&]() -> std::vector<Value*> { return {c.i32(0)}; })[0];
-                Value* mv = kb.ldexp_f32(c.f32(1.0f), c.b.build_neg(ex));
-                for (int e = 0; e < 8; ++e) amul[j][static_cast<std::size_t>(e)] = mv;
-            } else {
-                Value* mb = c.b.build_add(m0, c.b.build_shl(c.b.build_umod(i, c.i32(static_cast<int>(CA))), c.i32(3)));
-                for (int e = 0; e < 8; ++e) {
-                    Value* row = c.b.build_add(mb, c.i32(e));
-                    Value* ex = emit_if_else_values(
-                        c, c.b.build_ult(row, p[6]), {Type::i32()},
-                        [&]() -> std::vector<Value*> { return {kb.load_i32(ptr_at(c, AS, row, 4))}; },
-                        [&]() -> std::vector<Value*> { return {c.i32(0)}; })[0];
-                    amul[j][static_cast<std::size_t>(e)] = kb.ldexp_f32(c.f32(1.0f), c.b.build_neg(ex));
-                }
-            }
-        }
-    }
-
-    std::vector<Value*> fa(TM), fb(TN), acc(TM * TN);
-    for (std::uint32_t i = 0; i < TM; ++i) fa[i] = kb.coop_alloc_a();
-    for (std::uint32_t j = 0; j < TN; ++j) fb[j] = kb.coop_alloc_b();
-    for (std::uint32_t i = 0; i < TM * TN; ++i) {
-        acc[i] = kb.coop_alloc_acc();
-        kb.coop_fill_acc(acc[i], c.f32(0.0f));
-    }
 
     // Precompute per-chunk shared tile offsets & row/col coordinates fixed across K.
     std::vector<Value*> a_r(LA), a_q(LA), a_smem(LA);
@@ -203,6 +163,45 @@ brass::Function* build_gemm_cm_mir(brass::Module& mod, const GemmCmSpec& s) {
         }
     }
 
+    auto emit_body = [&](Value* m0, Value* m_end, Value* B) {
+    Value* AS = nullptr;
+    std::vector<std::array<Value*, 8>> amul(LA);
+    if (s.scale_a) {
+        Value* as_off = c.b.build_select(c.b.build_ne(p[12], c.i32(0)), c.b.build_mul(z, p[6]), c.i32(0));
+        AS = ptr_at(c, p[5], as_off, 4);
+        for (std::uint32_t j = 0; j < LA; ++j) {
+            Value* i = (j == 0) ? tid : c.b.build_add(tid, c.i32(static_cast<int>(j * WG)));
+            if (!s.ta) {
+                Value* r = c.b.build_udiv(i, c.i32(static_cast<int>(CA)));
+                Value* row = c.b.build_add(m0, r);
+                Value* ex = emit_if_else_values(
+                    c, c.b.build_ult(row, m_end), {Type::i32()},
+                    [&]() -> std::vector<Value*> { return {kb.load_i32(ptr_at(c, AS, row, 4))}; },
+                    [&]() -> std::vector<Value*> { return {c.i32(0)}; })[0];
+                Value* mv = kb.ldexp_f32(c.f32(1.0f), c.b.build_neg(ex));
+                for (int e = 0; e < 8; ++e) amul[j][static_cast<std::size_t>(e)] = mv;
+            } else {
+                Value* mb = c.b.build_add(m0, c.b.build_shl(c.b.build_umod(i, c.i32(static_cast<int>(CA))), c.i32(3)));
+                for (int e = 0; e < 8; ++e) {
+                    Value* row = c.b.build_add(mb, c.i32(e));
+                    Value* ex = emit_if_else_values(
+                        c, c.b.build_ult(row, m_end), {Type::i32()},
+                        [&]() -> std::vector<Value*> { return {kb.load_i32(ptr_at(c, AS, row, 4))}; },
+                        [&]() -> std::vector<Value*> { return {c.i32(0)}; })[0];
+                    amul[j][static_cast<std::size_t>(e)] = kb.ldexp_f32(c.f32(1.0f), c.b.build_neg(ex));
+                }
+            }
+        }
+    }
+
+    std::vector<Value*> fa(TM), fb(TN), acc(TM * TN);
+    for (std::uint32_t i = 0; i < TM; ++i) fa[i] = kb.coop_alloc_a();
+    for (std::uint32_t j = 0; j < TN; ++j) fb[j] = kb.coop_alloc_b();
+    for (std::uint32_t i = 0; i < TM * TN; ++i) {
+        acc[i] = kb.coop_alloc_acc();
+        kb.coop_fill_acc(acc[i], c.f32(0.0f));
+    }
+
     struct Loaded {
         std::vector<Value*> ra, ra2, va;
         std::vector<Value*> rb, vb, qk;
@@ -222,9 +221,9 @@ brass::Function* build_gemm_cm_mir(brass::Module& mod, const GemmCmSpec& s) {
         }
         for (std::uint32_t j = 0; j < LA; ++j) {
             Value* row = s.ta ? c.b.build_add(k0, a_r[j]) : c.b.build_add(m0, a_r[j]);
-            Value* row_ok = s.ta ? c.b.build_ult(row, p[8]) : c.b.build_ult(row, p[6]);
+            Value* row_ok = s.ta ? c.b.build_ult(row, p[8]) : c.b.build_ult(row, m_end);
             Value* col = c.b.build_add(s.ta ? m0 : k0, c.b.build_shl(a_q[j], c.i32(3)));
-            Value* ncols = s.ta ? p[6] : p[8];
+            Value* ncols = s.ta ? m_end : p[8];
             if (s.vec) {
                 Value* ok = c.b.build_and(row_ok, c.b.build_ult(col, ncols));
                 Value* idx = c.b.build_select(ok, c.b.build_add(c.b.build_mul(row, p[9]), col), c.i32(0));
@@ -363,7 +362,7 @@ brass::Function* build_gemm_cm_mir(brass::Module& mod, const GemmCmSpec& s) {
 
     const std::uint32_t step = (s.epi == EPI_SWIGLU) ? 2u : 1u;
 
-    if (s.direct) {
+    if (s.direct && !s.grouped) {
         Value* tmp_acc = (s.has_bias || s.epi == EPI_ACCUM || s.epi == EPI_RESIDUAL_ADD) ? kb.coop_alloc_acc() : nullptr;
         for (std::uint32_t i = 0; i < TM; ++i) {
             Value* gm = c.b.build_add(c.b.build_add(m0, wm0), c.i32(static_cast<int>(i * 16u)));
@@ -403,8 +402,7 @@ brass::Function* build_gemm_cm_mir(brass::Module& mod, const GemmCmSpec& s) {
                 kb.coop_store_acc(r, c_ptr, p[11], false, true);
             }
         }
-        c.b.build_ret_void();
-        return finalize_fn(fn);
+        return;
     }
 
     // Shared-scratch epilogue aliasing As (2 x 256 floats = 128 i32x4 per subgroup).
@@ -441,7 +439,7 @@ brass::Function* build_gemm_cm_mir(brass::Module& mod, const GemmCmSpec& s) {
                     Value* nr = c.b.build_add(
                         c.b.build_add(n0, wn0),
                         c.b.build_add(c.i32(static_cast<int>(j * 16u)), c.b.build_shl(pr, c.i32(1))));
-                    Value* ok = c.b.build_and(c.b.build_ult(gm, p[6]), c.b.build_ult(c.b.build_add(nr, c.i32(1)), p[7]));
+                    Value* ok = c.b.build_and(c.b.build_ult(gm, m_end), c.b.build_ult(c.b.build_add(nr, c.i32(1)), p[7]));
                     kb.if_then(ok, [&] {
                         Value* sc = row_mul(gm);
                         Value* fidx = c.b.build_add(sbase_f, c.b.build_shl(e, c.i32(1)));
@@ -460,7 +458,7 @@ brass::Function* build_gemm_cm_mir(brass::Module& mod, const GemmCmSpec& s) {
                     Value* e = (e0 == 0) ? lane : c.b.build_add(lane, c.i32(e0));
                     Value* gm = c.b.build_add(gm0, c.b.build_lshr(e, c.i32(4)));
                     Value* oc = c.b.build_add(oc0, c.b.build_and(e, c.i32(15)));
-                    Value* ok = c.b.build_and(c.b.build_ult(gm, p[6]), c.b.build_ult(oc, p[15]));
+                    Value* ok = c.b.build_and(c.b.build_ult(gm, m_end), c.b.build_ult(oc, p[15]));
                     kb.if_then(ok, [&] {
                         Value* sc = row_mul(gm);
                         Value* gv = c.b.build_add(
@@ -479,7 +477,7 @@ brass::Function* build_gemm_cm_mir(brass::Module& mod, const GemmCmSpec& s) {
                     Value* e = (e0 == 0) ? lane : c.b.build_add(lane, c.i32(e0));
                     Value* gm = c.b.build_add(gm0, c.b.build_lshr(e, c.i32(4)));
                     Value* nc = c.b.build_add(nc0, c.b.build_and(e, c.i32(15)));
-                    Value* ok = c.b.build_and(c.b.build_ult(gm, p[6]), c.b.build_ult(nc, p[7]));
+                    Value* ok = c.b.build_and(c.b.build_ult(gm, m_end), c.b.build_ult(nc, p[7]));
                     kb.if_then(ok, [&] {
                         Value* v = kb.shared_load_f32_from_v4(As, c.b.build_add(sbase_f, e));
                         if (s.scale_a) v = c.b.build_mul(v, row_mul(gm));
@@ -494,6 +492,23 @@ brass::Function* build_gemm_cm_mir(brass::Module& mod, const GemmCmSpec& s) {
             }
             kb.subgroup_barrier();
         }
+    }
+    };
+
+    if (s.grouped) {
+        Value* t3 = c.b.build_mul(ty, c.i32(3));
+        Value* grp_e = kb.load_i32(ptr_at(c, p[4], t3, 4));
+        Value* m0_g = kb.load_i32(ptr_at(c, p[4], c.b.build_add(t3, c.i32(1)), 4));
+        Value* m_end_g = kb.load_i32(ptr_at(c, p[4], c.b.build_add(t3, c.i32(2)), 4));
+        kb.if_then(c.b.build_sgt(m_end_g, m0_g), [&] {
+            Value* erows = c.b.build_mul(c.b.build_zext_i64(grp_e), c.b.build_zext_i64(p[7]));
+            Value* B_g = c.b.build_add(p[1], c.b.build_mul(erows, c.b.build_zext_i64(p[10])));
+            emit_body(m0_g, m_end_g, B_g);
+        });
+    } else {
+        Value* B0 = (s.qb != 0u) ? p[1] : batch_base(c, p[1], p[13], z, 2);
+        Value* m0 = c.b.build_mul(c.b.build_add(ty, p[16]), c.i32(static_cast<int>(BM)));
+        emit_body(m0, p[6], B0);
     }
 
     c.b.build_ret_void();

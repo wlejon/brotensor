@@ -5,6 +5,9 @@
 #include "detail/gemm.h"
 #include "detail/quant.h"
 
+#include "../kernels/mir_gemm_cm.h"
+#include "../kernels/op_codes.h"
+
 namespace brotensor::detail::vulkan {
 
 const char* quant_linear_path(DeviceCtx& d, int B) {
@@ -32,6 +35,36 @@ bool quant_entry(const gpu::QuantLinear& q) {
     g.ldc = q.ldy;
     g.act = q.act;
     g.epi = q.epi;
+    gemm(d, g);
+    return true;
+}
+
+bool quant_grouped_entry(const gpu::QuantLinear& q) {
+    static_assert(gpu::kGroupedTileRows == static_cast<int>(kernels::kGemmCmTiles[3].bm));
+    DeviceCtx& d = device(q.dev.index);
+    if (!d.info().coopmat_f16) return false;
+    if (q.dt != Dtype::FP16 && q.dt != Dtype::BF16) return false;
+    if (q.fmt != QF_Q4K && q.fmt != QF_Q6K && q.fmt != QF_Q8_0) return false;
+    if (q.k <= 0 || q.k % 8 != 0) return false;
+    if (!q.x) return true;
+    if (q.tiles <= 0 || q.b <= 0 || q.rows <= 0) return true;
+    GemmArgs g;
+    g.op = q.op;
+    g.a = gpu::addr(q.x);
+    g.b = gpu::addr(q.w);
+    g.c = gpu::addr(q.y);
+    g.scale = gpu::addr(q.tile_table);
+    g.da = g.db = g.dc = q.dt;
+    g.qb = q.fmt;
+    g.m = q.b;
+    g.n = q.rows;
+    g.k = q.k;
+    g.lda = q.ldx;
+    g.ldb = static_cast<int>(q.rowbytes);
+    g.ldc = q.ldy;
+    g.epi = EPI_STORE;
+    g.grouped = true;
+    g.tiles = q.tiles;
     gemm(d, g);
     return true;
 }

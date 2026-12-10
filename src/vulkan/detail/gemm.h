@@ -41,6 +41,8 @@ struct GemmArgs {
     int qb = 0;
     std::uint64_t scale = 0;
     int act = 0;                 // LACT_*
+    bool grouped = false;        // MoE grouped expert tiles: scale = tile_table (tiles, 3) i32
+    int tiles = 0;
     // An FP32 A (against 16-bit B, FP32 C) may be rounded to FP16 at a
     // per-row power-of-two scale and run on the cooperative-matrix kernel.
     // Only for A that is an op's own intermediate: the public FP32-activation

@@ -12,6 +12,7 @@
 namespace brotensor::detail::vulkan {
 
 bool quant_entry(const gpu::QuantLinear& q);
+bool quant_grouped_entry(const gpu::QuantLinear& q);
 
 // Which kernel gpu::quant_linear uses for B rows: "gemv", "coopmat" or
 // "dequant" (expand to FP16 once, then the dense GEMM: devices without
