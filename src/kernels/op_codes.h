@@ -222,6 +222,8 @@
 #define AU_CONVT_FWD        11
 #define AU_SINE_CYC         12   // sine_source_forward: per-frame cycle prefix
 #define AU_SINE_SRC         13   // sine_source_forward: the samples
+#define AU_CAUSAL_SEQ       14   // causal_conv1d_update (L > 1): Y parallel over (row, t)
+#define AU_CAUSAL_STATE     15   // causal_conv1d_update (L > 1): roll state parallel over (row, s)
 
 // Spectral (mir_spectral) and SP_BASIS's modes
 #define SP_BASIS            0

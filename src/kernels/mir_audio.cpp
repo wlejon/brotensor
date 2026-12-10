@@ -330,6 +330,56 @@ void build_causal_conv1d(Ctx& c, const std::vector<Value*>& p, Dtype dt, bool ha
     });
 }
 
+void build_causal_conv1d_seq(Ctx& c, const std::vector<Value*>& p, Dtype dt, bool has_bias) {
+    // p: X(0) W(1) bias(2) state(3) Y(4) C(5) L(6) kL(7) dil(8) total(9)
+    Value* C = p[5];
+    Value* L = p[6];
+    Value* kl = p[7];
+    Value* dil = p[8];
+    Value* hist = c.b.build_mul(c.b.build_sub(kl, c.i32(1)), dil);
+    emit_vec_grid_stride(c, p[9], 1, kAudioBlock, [&](Value* i) {
+        Value* row = c.b.build_udiv(i, L);
+        Value* t = c.b.build_sub(i, c.b.build_mul(row, L));
+        Value* ch = c.b.build_umod(row, C);
+        Value* sb = c.b.build_mul(row, hist);
+        Value* xb = c.b.build_mul(row, L);
+        Value* bv = has_bias ? load_elem_dt(c, dt, p[2], ch) : c.f32(0.0f);
+        Value* w_base = c.b.build_mul(ch, kl);
+        Value* acc = c.kb.for_range_reduce(c.i32(0), kl, c.i32(1), bv, [&](Value* k, Value* cur) {
+            Value* idx = c.b.build_add(t, c.b.build_mul(k, dil));
+            Value* v = emit_if_else_values(
+                c, c.b.build_ult(idx, hist), {Type::f32()},
+                [&]() -> std::vector<Value*> { return {load_elem_dt(c, dt, p[3], c.b.build_add(sb, idx))}; },
+                [&]() -> std::vector<Value*> {
+                    return {load_elem_dt(c, dt, p[0], c.b.build_add(xb, c.b.build_sub(idx, hist)))};
+                })[0];
+            Value* w = load_elem_dt(c, dt, p[1], c.b.build_add(w_base, k));
+            return c.b.build_add(cur, c.b.build_mul(w, v));
+        });
+        store_elem_dt(c, dt, p[4], i, acc);
+    });
+}
+
+void build_causal_conv1d_state(Ctx& c, const std::vector<Value*>& p, Dtype dt) {
+    // p: X(0) old_state(1) new_state(2) L(3) hist(4) total_state(5)
+    Value* L = p[3];
+    Value* hist = p[4];
+    emit_vec_grid_stride(c, p[5], 1, kAudioBlock, [&](Value* i) {
+        Value* row = c.b.build_udiv(i, hist);
+        Value* s = c.b.build_sub(i, c.b.build_mul(row, hist));
+        Value* idx = c.b.build_add(L, s);
+        Value* v = emit_if_else_values(
+            c, c.b.build_ult(idx, hist), {Type::f32()},
+            [&]() -> std::vector<Value*> {
+                return {load_elem_dt(c, dt, p[1], c.b.build_add(c.b.build_mul(row, hist), idx))};
+            },
+            [&]() -> std::vector<Value*> {
+                return {load_elem_dt(c, dt, p[0], c.b.build_add(c.b.build_mul(row, L), c.b.build_sub(idx, hist)))};
+            })[0];
+        store_elem_dt(c, dt, p[2], i, v);
+    });
+}
+
 void build_convt1d_bwd_w(Ctx& c, const std::vector<Value*>& p, Dtype dt) {
     // p: X(0) dY(1) dW(2) N(3) Cin(4) L(5) Cout(6) kL(7) st(8) pad(9) dil(10) Cgin(11) Cgout(12) Lout(13)
     Value* Cin = p[4];
@@ -633,8 +683,12 @@ brass::Function* build_audio_mir(brass::Module& mod, std::uint32_t op, Dtype dt,
             params = {Type::ptr(), Type::ptr(), Type::i32(), Type::i32(), Type::i32()};
             break;
         case AU_CAUSAL:
+        case AU_CAUSAL_SEQ:
             params = {Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(),
                       Type::i32(), Type::i32(), Type::i32(), Type::i32(), Type::i32()};
+            break;
+        case AU_CAUSAL_STATE:
+            params = {Type::ptr(), Type::ptr(), Type::ptr(), Type::i32(), Type::i32(), Type::i32()};
             break;
         case AU_CONVT_BWD_W:
             params = {Type::ptr(), Type::ptr(), Type::ptr(),
@@ -689,6 +743,12 @@ brass::Function* build_audio_mir(brass::Module& mod, std::uint32_t op, Dtype dt,
             break;
         case AU_CAUSAL:
             build_causal_conv1d(c, p, dt, aux0 != 0u);
+            break;
+        case AU_CAUSAL_SEQ:
+            build_causal_conv1d_seq(c, p, dt, aux0 != 0u);
+            break;
+        case AU_CAUSAL_STATE:
+            build_causal_conv1d_state(c, p, dt);
             break;
         case AU_CONVT_BWD_W:
             build_convt1d_bwd_w(c, p, dt);

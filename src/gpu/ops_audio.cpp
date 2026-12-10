@@ -215,9 +215,29 @@ void causal_conv1d_update(const Tensor& X, const Tensor& Wt, const Tensor* bias,
     Y.device = X.device;
     ensure(Y, N, C * L_step, X.dtype);
     if (N == 0) return;
-    run_audio(op, X.device, AU_CAUSAL, X.dtype, static_cast<std::uint8_t>(bias ? 1u : 0u), std::uint64_t(N) * C, false,
-              {X.data, Wt.data, data(bias), state.data, Y.data},
-              {i32(C), i32(L_step), i32(kL), i32(dilation), i32(N * C)});
+    if (L_step == 1) {
+        run_audio(op, X.device, AU_CAUSAL, X.dtype, static_cast<std::uint8_t>(bias ? 1u : 0u), std::uint64_t(N) * C,
+                  false, {X.data, Wt.data, data(bias), state.data, Y.data},
+                  {i32(C), i32(L_step), i32(kL), i32(dilation), i32(N * C)});
+        return;
+    }
+    const long long total = static_cast<long long>(N) * C * L_step;
+    need(op, total <= 0x7fffffffLL, "N*C*L_step exceeds 32-bit element index");
+    run_audio(op, X.device, AU_CAUSAL_SEQ, X.dtype, static_cast<std::uint8_t>(bias ? 1u : 0u),
+              static_cast<std::uint64_t>(total), false, {X.data, Wt.data, data(bias), state.data, Y.data},
+              {i32(C), i32(L_step), i32(kL), i32(dilation), i32(total)});
+    if (hist > 0) {
+        const long long st_total = static_cast<long long>(N) * C * hist;
+        need(op, st_total <= 0x7fffffffLL, "state exceeds 32-bit element index");
+        Tensor prev;
+        const void* old_s = state.data;
+        if (L_step < hist) {
+            prev = state.clone();
+            old_s = prev.data;
+        }
+        run_audio(op, X.device, AU_CAUSAL_STATE, X.dtype, 0u, static_cast<std::uint64_t>(st_total), false,
+                  {X.data, old_s, state.data}, {i32(L_step), i32(hist), i32(st_total)});
+    }
 }
 
 void check_pad(const char* op, int N, int C, int L, int pad_left, int pad_right, int mode) {

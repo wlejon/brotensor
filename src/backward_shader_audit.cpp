@@ -687,6 +687,12 @@ void audit_jit_spirv_and_ptx_kernels(BackwardShaderAuditReport& report) {
         audit_mir("audio_causal_f32", [](brass::Module& m) {
             return kernels::build_audio_mir(m, AU_CAUSAL, Dtype::FP32, 1u, false);
         });
+        audit_mir("audio_causal_seq_f32", [](brass::Module& m) {
+            return kernels::build_audio_mir(m, AU_CAUSAL_SEQ, Dtype::FP32, 1u, false);
+        });
+        audit_mir("audio_causal_state_f32", [](brass::Module& m) {
+            return kernels::build_audio_mir(m, AU_CAUSAL_STATE, Dtype::FP32, 0u, false);
+        });
         audit_mir("spectral_basis", [](brass::Module& m) {
             return kernels::build_spectral_mir(m, SP_BASIS, BASIS_R2C, true, true);
         });
