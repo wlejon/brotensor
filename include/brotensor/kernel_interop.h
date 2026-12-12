@@ -77,6 +77,13 @@ bool copy_tensor_to_external(const Tensor& src, const ExternalBufferHandle& ext,
 /// Releases any cached imported Vulkan/CUDA handles associated with `id`.
 void release_external_buffer(std::uint64_t id);
 
+/// Imports an exported external GPU memory buffer (`OPAQUE_FD` / `OPAQUE_WIN32`) directly
+/// into `dev` (Vulkan or CUDA) and wraps `[byte_offset, byte_offset + storage_bytes)`
+/// as a zero-copy `Tensor::view` sharing the exact physical VRAM.
+bool import_external_tensor_view(Device dev, const ExternalBufferHandle& ext,
+                                 std::size_t byte_offset, int rows, int cols, Dtype dt,
+                                 Tensor& out_view, std::string* err = nullptr);
+
 struct SpirvDispatchDesc {
     const std::uint32_t* words = nullptr;
     std::size_t word_count = 0;
@@ -152,6 +159,9 @@ using ExternalCopyToTensorHook = bool (*)(int device_index, const ExternalBuffer
 using ExternalCopyFromTensorHook = bool (*)(int device_index, const Tensor& src, const ExternalBufferHandle& ext,
                                             std::size_t dst_offset, std::size_t nbytes, std::string* err);
 using ExternalReleaseHook = void (*)(std::uint64_t id);
+using ExternalImportViewHook = bool (*)(int device_index, const ExternalBufferHandle& ext,
+                                        std::size_t byte_offset, int rows, int cols, Dtype dt,
+                                        Tensor& out_view, std::string* err);
 
 void register_vulkan_interop_hooks(VulkanAvailableHook avail_fn, VulkanDispatchHook dispatch_fn);
 void register_vulkan_float64_hook(VulkanFloat64Hook f64_fn);
@@ -159,12 +169,14 @@ void register_vulkan_external_hooks(UmaHostPtrHook uma_fn, ExternalCanImportHook
                                     ExternalCopyToTensorHook to_tensor_fn,
                                     ExternalCopyFromTensorHook from_tensor_fn,
                                     ExternalReleaseHook release_fn);
+void register_vulkan_external_view_hook(ExternalImportViewHook view_fn);
 
 using CudaDispatchHook = bool (*)(int device_index, const PtxDispatchDesc& desc, std::string* err);
 using CudaAvailableHook = bool (*)(int device_index);
 void register_cuda_interop_hooks(CudaAvailableHook avail_fn, CudaDispatchHook dispatch_fn);
 void register_cuda_external_hooks(ExternalCanImportHook can_fn, ExternalCopyToTensorHook to_tensor_fn,
                                   ExternalCopyFromTensorHook from_tensor_fn, ExternalReleaseHook release_fn);
+void register_cuda_external_view_hook(ExternalImportViewHook view_fn);
 
 using MetalDispatchHook = bool (*)(int device_index, const MslDispatchDesc& desc, std::string* err);
 using MetalAvailableHook = bool (*)(int device_index);

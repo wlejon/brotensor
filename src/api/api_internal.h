@@ -28,10 +28,15 @@ inline bronze::embed::HostClass g_safetensorsClass;
 struct GpuTensorHandle {
     brotensor::Tensor tensor;
     std::vector<int64_t> shape;
+    std::shared_ptr<void> external_owner;
 
     GpuTensorHandle() = default;
-    GpuTensorHandle(brotensor::Tensor&& t, std::vector<int64_t> s = {})
-        : tensor(std::move(t)), shape(std::move(s)) {}
+    GpuTensorHandle(brotensor::Tensor&& t, std::vector<int64_t> s = {}, std::shared_ptr<void> owner = {})
+        : tensor(std::move(t)), shape(std::move(s)), external_owner(std::move(owner)) {}
+    ~GpuTensorHandle() {
+        tensor = brotensor::Tensor{};
+        external_owner.reset();
+    }
     GpuTensorHandle(const GpuTensorHandle&) = delete;
     GpuTensorHandle& operator=(const GpuTensorHandle&) = delete;
 };

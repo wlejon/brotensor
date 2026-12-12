@@ -402,8 +402,33 @@ Span Allocator::resolve(std::uint64_t a, std::size_t n) const {
             return s;
         }
     }
+    auto eit = external_blocks_.upper_bound(a);
+    if (eit != external_blocks_.begin()) {
+        --eit;
+        const ExternalBlock& eb = eit->second;
+        if (a >= eb.addr && a + n <= eb.addr + eb.size) {
+            Span s;
+            s.buf = eb.buf;
+            s.offset = a - eb.addr;
+            s.host = nullptr;
+            s.coherent = true;
+            return s;
+        }
+    }
     throw std::runtime_error("brotensor: vulkan: address range is not inside a live allocation "
                              "of this device (use after free, or a range spanning two tensors)");
+}
+
+void Allocator::register_external(VkBuffer buf, VkDeviceAddress a, VkDeviceSize size) {
+    if (buf == VK_NULL_HANDLE || a == 0 || size == 0) return;
+    std::lock_guard<std::mutex> lk(mu_);
+    external_blocks_[a] = ExternalBlock{buf, a, size};
+}
+
+void Allocator::unregister_external(VkDeviceAddress a) {
+    if (a == 0) return;
+    std::lock_guard<std::mutex> lk(mu_);
+    external_blocks_.erase(a);
 }
 
 AllocatorStats Allocator::stats() const {

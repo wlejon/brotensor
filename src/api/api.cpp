@@ -104,4 +104,9 @@ bronze::Value createGpuTensorValue(brotensor::Tensor tensor) {
         std::make_unique<GpuTensorHandle>(std::move(tensor)));
 }
 
+bronze::Value createGpuTensorValueWithOwner(brotensor::Tensor tensor, std::shared_ptr<void> owner) {
+    return g_gpuTensorClass.createInstance(
+        std::make_unique<GpuTensorHandle>(std::move(tensor), std::vector<int64_t>{}, std::move(owner)));
+}
+
 } // namespace brotensor::api

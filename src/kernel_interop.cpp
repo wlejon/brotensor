@@ -19,6 +19,7 @@ std::atomic<detail::ExternalCanImportHook> g_vk_ext_can{nullptr};
 std::atomic<detail::ExternalCopyToTensorHook> g_vk_ext_to_tensor{nullptr};
 std::atomic<detail::ExternalCopyFromTensorHook> g_vk_ext_from_tensor{nullptr};
 std::atomic<detail::ExternalReleaseHook> g_vk_ext_release{nullptr};
+std::atomic<detail::ExternalImportViewHook> g_vk_ext_view{nullptr};
 
 std::atomic<detail::CudaAvailableHook> g_cuda_avail{nullptr};
 std::atomic<detail::CudaDispatchHook> g_cuda_dispatch{nullptr};
@@ -26,6 +27,7 @@ std::atomic<detail::ExternalCanImportHook> g_cuda_ext_can{nullptr};
 std::atomic<detail::ExternalCopyToTensorHook> g_cuda_ext_to_tensor{nullptr};
 std::atomic<detail::ExternalCopyFromTensorHook> g_cuda_ext_from_tensor{nullptr};
 std::atomic<detail::ExternalReleaseHook> g_cuda_ext_release{nullptr};
+std::atomic<detail::ExternalImportViewHook> g_cuda_ext_view{nullptr};
 
 std::atomic<detail::MetalAvailableHook> g_mtl_avail{nullptr};
 std::atomic<detail::MetalDispatchHook> g_mtl_dispatch{nullptr};
@@ -55,6 +57,10 @@ void register_vulkan_external_hooks(UmaHostPtrHook uma_fn, ExternalCanImportHook
     g_vk_ext_release.store(release_fn, std::memory_order_release);
 }
 
+void register_vulkan_external_view_hook(ExternalImportViewHook view_fn) {
+    g_vk_ext_view.store(view_fn, std::memory_order_release);
+}
+
 void register_cuda_interop_hooks(CudaAvailableHook avail_fn, CudaDispatchHook dispatch_fn) {
     g_cuda_avail.store(avail_fn, std::memory_order_release);
     g_cuda_dispatch.store(dispatch_fn, std::memory_order_release);
@@ -66,6 +72,10 @@ void register_cuda_external_hooks(ExternalCanImportHook can_fn, ExternalCopyToTe
     g_cuda_ext_to_tensor.store(to_tensor_fn, std::memory_order_release);
     g_cuda_ext_from_tensor.store(from_tensor_fn, std::memory_order_release);
     g_cuda_ext_release.store(release_fn, std::memory_order_release);
+}
+
+void register_cuda_external_view_hook(ExternalImportViewHook view_fn) {
+    g_cuda_ext_view.store(view_fn, std::memory_order_release);
 }
 
 void register_metal_interop_hooks(MetalAvailableHook avail_fn, MetalDispatchHook dispatch_fn) {
@@ -242,6 +252,31 @@ void release_external_buffer(std::uint64_t id) {
     if (id == 0) return;
     if (auto fn = g_vk_ext_release.load(std::memory_order_acquire)) fn(id);
     if (auto fn = g_cuda_ext_release.load(std::memory_order_acquire)) fn(id);
+}
+
+bool import_external_tensor_view(Device dev, const ExternalBufferHandle& ext,
+                                 std::size_t byte_offset, int rows, int cols, Dtype dt,
+                                 Tensor& out_view, std::string* err) {
+    if (rows < 0 || cols < 0) {
+        if (err) *err = "import_external_tensor_view: negative dimensions";
+        return false;
+    }
+    const std::size_t need_bytes = dtype_storage_bytes(dt, static_cast<std::int64_t>(rows) * cols);
+    if (byte_offset > ext.size_bytes || need_bytes > ext.size_bytes - byte_offset) {
+        if (err) *err = "import_external_tensor_view: view range exceeds external buffer size";
+        return false;
+    }
+    const Device resolved = brotensor::detail::resolve_device_alias(dev);
+    if (resolved.is_vulkan()) {
+        auto fn = g_vk_ext_view.load(std::memory_order_acquire);
+        return fn ? fn(resolved.index, ext, byte_offset, rows, cols, dt, out_view, err) : false;
+    }
+    if (resolved.is_cuda()) {
+        auto fn = g_cuda_ext_view.load(std::memory_order_acquire);
+        return fn ? fn(resolved.index, ext, byte_offset, rows, cols, dt, out_view, err) : false;
+    }
+    if (err) *err = "import_external_tensor_view: unsupported device backend";
+    return false;
 }
 
 bool vulkan_spirv_dispatch_available(Device dev) {

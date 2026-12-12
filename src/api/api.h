@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <string>
 #include "embed/embed.h"
 #include "brotensor/tensor.h"
@@ -48,5 +49,9 @@ brotensor::Tensor* getTensorFromHandle(bronze::Value val);
 
 /// Wrap a brotensor::Tensor into a Bronze GpuTensor Value handle.
 bronze::Value createGpuTensorValue(brotensor::Tensor tensor);
+
+/// Wrap a non-owning brotensor::Tensor::view into a Bronze GpuTensor Value handle
+/// while pinning `owner` alive until the GpuTensor handle is finalized.
+bronze::Value createGpuTensorValueWithOwner(brotensor::Tensor tensor, std::shared_ptr<void> owner);
 
 } // namespace brotensor::api

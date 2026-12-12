@@ -197,8 +197,16 @@ Value gpuTensorUpload(Value self, std::span<const Value> args) {
     if (ta.data && ta.elementKind == ev::elements::Float32) {
         computeUploadShape("upload", h->tensor, ta.elementCount, r, c);
         const float* ptr = reinterpret_cast<const float*>(ta.data);
+        const size_t nbytes = static_cast<size_t>(r) * static_cast<size_t>(c) * sizeof(float);
         BROTENSOR_API_TRY
-            h->tensor = brotensor::Tensor::from_host_on(brotensor::default_device(), ptr, r, c);
+            if (!h->tensor.empty() && h->tensor.dtype == brotensor::Dtype::FP32 &&
+                h->tensor.rows == r && h->tensor.cols == c &&
+                (h->external_owner != nullptr || h->tensor.device == brotensor::default_device())) {
+                h->tensor.copy_from_host_raw(ptr, nbytes);
+            } else {
+                h->external_owner.reset();
+                h->tensor = brotensor::Tensor::from_host_on(brotensor::default_device(), ptr, r, c);
+            }
         BROTENSOR_API_CATCH("upload")
         return ev::undefined();
     }
@@ -207,8 +215,16 @@ Value gpuTensorUpload(Value self, std::span<const Value> args) {
                             [](double d) { return static_cast<float>(d); });
     h = unwrapGpuTensor(selfP.get(), "upload");
     computeUploadShape("upload", h->tensor, buf.size(), r, c);
+    const size_t nbytes = static_cast<size_t>(r) * static_cast<size_t>(c) * sizeof(float);
     BROTENSOR_API_TRY
-        h->tensor = brotensor::Tensor::from_host_on(brotensor::default_device(), buf.data(), r, c);
+        if (!h->tensor.empty() && h->tensor.dtype == brotensor::Dtype::FP32 &&
+            h->tensor.rows == r && h->tensor.cols == c &&
+            (h->external_owner != nullptr || h->tensor.device == brotensor::default_device())) {
+            h->tensor.copy_from_host_raw(buf.data(), nbytes);
+        } else {
+            h->external_owner.reset();
+            h->tensor = brotensor::Tensor::from_host_on(brotensor::default_device(), buf.data(), r, c);
+        }
     BROTENSOR_API_CATCH("upload")
     return ev::undefined();
 }

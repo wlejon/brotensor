@@ -114,6 +114,11 @@ public:
     // one live block of this device.
     Span resolve(std::uint64_t addr, std::size_t n) const;
 
+    // Register / unregister an externally imported VkBuffer so resolve() handles
+    // zero-copy Tensor::view transfers (download/upload/zero/clone) on it.
+    void register_external(VkBuffer buf, VkDeviceAddress addr, VkDeviceSize size);
+    void unregister_external(VkDeviceAddress addr);
+
     // Destroy dedicated blocks whose last use has completed on the GPU.
     void collect(std::uint64_t completed_serial);
 
@@ -152,6 +157,12 @@ private:
     VkDeviceSize block_bytes_ = kBlockBytes;
 
     std::map<std::uint64_t, std::unique_ptr<Block>> blocks_;   // by base address
+    struct ExternalBlock {
+        VkBuffer buf = VK_NULL_HANDLE;
+        VkDeviceAddress addr = 0;
+        VkDeviceSize size = 0;
+    };
+    std::map<std::uint64_t, ExternalBlock> external_blocks_;   // by base address
     // Free-range index across all sub-allocation blocks: size -> (block, offset).
     std::multimap<VkDeviceSize, std::pair<Block*, VkDeviceSize>> by_size_;
     struct Live { Block* block; VkDeviceSize offset; VkDeviceSize size; };

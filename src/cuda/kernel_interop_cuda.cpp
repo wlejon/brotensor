@@ -221,12 +221,24 @@ void cuda_ext_release(std::uint64_t id) {
     if (rec.ext_mem) (void)drv::cuDestroyExternalMemory(rec.ext_mem);
 }
 
+bool cuda_ext_import_view(int device_index, const interop::ExternalBufferHandle& ext,
+                          std::size_t byte_offset, int rows, int cols, Dtype dt,
+                          Tensor& out_view, std::string* err) {
+    CUdeviceptr extPtr = 0;
+    if (!get_or_import_cuda_buffer(device_index, ext, extPtr, err)) return false;
+    out_view = Tensor::view(Device::cuda(device_index),
+                            reinterpret_cast<void*>(static_cast<std::uintptr_t>(extPtr + byte_offset)),
+                            rows, cols, dt);
+    return true;
+}
+
 } // namespace
 
 void register_cuda_interop_backend() {
     interop::detail::register_cuda_interop_hooks(cuda_interop_available, cuda_interop_dispatch_ptx);
     interop::detail::register_cuda_external_hooks(
         cuda_ext_can_import, cuda_ext_copy_to_tensor, cuda_ext_copy_from_tensor, cuda_ext_release);
+    interop::detail::register_cuda_external_view_hook(cuda_ext_import_view);
 }
 
 } // namespace brotensor::detail::cuda
