@@ -13,6 +13,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include <unistd.h>
+
 namespace brotensor::detail::metal {
 
 namespace {
@@ -192,11 +194,84 @@ void* mtl_interop_uma_ptr(int device_index, const void* data, std::size_t nbytes
     }
 }
 
+// An exporter's page-aligned host allocation (ExternalBufferHandle::host_ptr),
+// wrapped without a copy in a shared MTLBuffer the pool resolves like its own:
+// on unified memory the exporter (a Vulkan engine that imported the same pages)
+// and Metal read and write the same bytes. Keyed by the handle's id.
+struct ImportedHost {
+    void* host = nullptr;
+};
+
+std::mutex& imported_mu() {
+    static std::mutex m;
+    return m;
+}
+
+std::unordered_map<std::uint64_t, ImportedHost>& imported_map() {
+    static std::unordered_map<std::uint64_t, ImportedHost> m;
+    return m;
+}
+
+bool mtl_ext_can_import(int device_index, const std::uint8_t*) {
+    return mtl_interop_available(device_index);
+}
+
+void mtl_ext_release(std::uint64_t id) {
+    void* host = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(imported_mu());
+        auto it = imported_map().find(id);
+        if (it == imported_map().end()) return;
+        host = it->second.host;
+        imported_map().erase(it);
+    }
+    // Work still queued on the wrapped buffer finishes before the exporter
+    // frees the pages.
+    brotensor::sync(Device::Metal);
+    metal_impl::pool_release(host);
+}
+
+bool mtl_ext_import_view(int device_index, const interop::ExternalBufferHandle& ext, std::size_t byte_offset,
+                         int rows, int cols, Dtype dt, Tensor& out_view, std::string* err) {
+    if (!mtl_interop_available(device_index)) {
+        if (err) *err = "import_external_tensor_view: Metal device is not available";
+        return false;
+    }
+    const std::size_t page = static_cast<std::size_t>(getpagesize());
+    if (!ext.host_ptr || ext.size_bytes == 0 || reinterpret_cast<std::uintptr_t>(ext.host_ptr) % page != 0 ||
+        ext.size_bytes % page != 0) {
+        if (err) *err = "import_external_tensor_view: Metal imports a page-aligned host_ptr of whole pages";
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lk(imported_mu());
+        auto it = imported_map().find(ext.id);
+        if (it == imported_map().end() || it->second.host != ext.host_ptr) {
+            @autoreleasepool {
+                id<MTLBuffer> buf = [metal_impl::device() newBufferWithBytesNoCopy:ext.host_ptr
+                                                                             length:ext.size_bytes
+                                                                            options:MTLResourceStorageModeShared
+                                                                        deallocator:nil];
+                if (!buf) {
+                    if (err) *err = "import_external_tensor_view: newBufferWithBytesNoCopy failed";
+                    return false;
+                }
+                metal_impl::pool_register(ext.host_ptr, buf);
+            }
+            imported_map()[ext.id] = ImportedHost{ext.host_ptr};
+        }
+    }
+    out_view = Tensor::view(Device::metal(device_index), static_cast<std::uint8_t*>(ext.host_ptr) + byte_offset,
+                            rows, cols, dt);
+    return true;
+}
+
 } // namespace
 
 void register_metal_interop_backend() {
     interop::detail::register_metal_interop_hooks(mtl_interop_available, mtl_interop_dispatch_msl);
     interop::detail::register_metal_uma_hook(mtl_interop_uma_ptr);
+    interop::detail::register_metal_external_hooks(mtl_ext_can_import, mtl_ext_release, mtl_ext_import_view);
 }
 
 } // namespace brotensor::detail::metal

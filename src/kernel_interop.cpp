@@ -32,6 +32,9 @@ std::atomic<detail::ExternalImportViewHook> g_cuda_ext_view{nullptr};
 std::atomic<detail::MetalAvailableHook> g_mtl_avail{nullptr};
 std::atomic<detail::MetalDispatchHook> g_mtl_dispatch{nullptr};
 std::atomic<detail::UmaHostPtrHook> g_mtl_uma{nullptr};
+std::atomic<detail::ExternalCanImportHook> g_mtl_ext_can{nullptr};
+std::atomic<detail::ExternalReleaseHook> g_mtl_ext_release{nullptr};
+std::atomic<detail::ExternalImportViewHook> g_mtl_ext_view{nullptr};
 
 } // namespace
 
@@ -85,6 +88,13 @@ void register_metal_interop_hooks(MetalAvailableHook avail_fn, MetalDispatchHook
 
 void register_metal_uma_hook(UmaHostPtrHook uma_fn) {
     g_mtl_uma.store(uma_fn, std::memory_order_release);
+}
+
+void register_metal_external_hooks(ExternalCanImportHook can_fn, ExternalReleaseHook release_fn,
+                                   ExternalImportViewHook view_fn) {
+    g_mtl_ext_can.store(can_fn, std::memory_order_release);
+    g_mtl_ext_release.store(release_fn, std::memory_order_release);
+    g_mtl_ext_view.store(view_fn, std::memory_order_release);
 }
 
 } // namespace detail
@@ -207,6 +217,10 @@ bool can_import_external_buffer(Device dev, const std::uint8_t device_uuid[16]) 
         auto fn = g_cuda_ext_can.load(std::memory_order_acquire);
         return fn ? fn(resolved.index, device_uuid) : false;
     }
+    if (resolved.is_metal()) {
+        auto fn = g_mtl_ext_can.load(std::memory_order_acquire);
+        return fn ? fn(resolved.index, device_uuid) : false;
+    }
     return false;
 }
 
@@ -252,6 +266,7 @@ void release_external_buffer(std::uint64_t id) {
     if (id == 0) return;
     if (auto fn = g_vk_ext_release.load(std::memory_order_acquire)) fn(id);
     if (auto fn = g_cuda_ext_release.load(std::memory_order_acquire)) fn(id);
+    if (auto fn = g_mtl_ext_release.load(std::memory_order_acquire)) fn(id);
 }
 
 bool import_external_tensor_view(Device dev, const ExternalBufferHandle& ext,
@@ -273,6 +288,10 @@ bool import_external_tensor_view(Device dev, const ExternalBufferHandle& ext,
     }
     if (resolved.is_cuda()) {
         auto fn = g_cuda_ext_view.load(std::memory_order_acquire);
+        return fn ? fn(resolved.index, ext, byte_offset, rows, cols, dt, out_view, err) : false;
+    }
+    if (resolved.is_metal()) {
+        auto fn = g_mtl_ext_view.load(std::memory_order_acquire);
         return fn ? fn(resolved.index, ext, byte_offset, rows, cols, dt, out_view, err) : false;
     }
     if (err) *err = "import_external_tensor_view: unsupported device backend";

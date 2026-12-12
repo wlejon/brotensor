@@ -56,10 +56,15 @@ struct ExternalBufferHandle {
     std::size_t size_bytes = 0;
     int fd = -1;
     void* win32_handle = nullptr;
+    /// A page-aligned host allocation of `size_bytes` (a multiple of the page
+    /// size) the exporter owns, e.g. one it imported with
+    /// VK_EXT_external_memory_host. Metal (unified memory) wraps it in place.
+    void* host_ptr = nullptr;
 };
 
-/// Returns true when `dev` (Vulkan or CUDA) matches `device_uuid` and supports
-/// external memory import for device-to-device copies.
+/// Returns true when `dev` matches `device_uuid` (Vulkan or CUDA) and supports
+/// external memory import for device-to-device copies. Metal imports a
+/// `host_ptr` handle and ignores the UUID.
 bool can_import_external_buffer(Device dev, const std::uint8_t device_uuid[16]);
 
 /// Device-to-device copy from an exported external buffer into `dst` (syncs
@@ -78,7 +83,7 @@ bool copy_tensor_to_external(const Tensor& src, const ExternalBufferHandle& ext,
 void release_external_buffer(std::uint64_t id);
 
 /// Imports an exported external GPU memory buffer (`OPAQUE_FD` / `OPAQUE_WIN32`) directly
-/// into `dev` (Vulkan or CUDA) and wraps `[byte_offset, byte_offset + storage_bytes)`
+/// into `dev` (Vulkan or CUDA), or a `host_ptr` handle into Metal, and wraps `[byte_offset, byte_offset + storage_bytes)`
 /// as a zero-copy `Tensor::view` sharing the exact physical VRAM.
 bool import_external_tensor_view(Device dev, const ExternalBufferHandle& ext,
                                  std::size_t byte_offset, int rows, int cols, Dtype dt,
@@ -182,6 +187,8 @@ using MetalDispatchHook = bool (*)(int device_index, const MslDispatchDesc& desc
 using MetalAvailableHook = bool (*)(int device_index);
 void register_metal_interop_hooks(MetalAvailableHook avail_fn, MetalDispatchHook dispatch_fn);
 void register_metal_uma_hook(UmaHostPtrHook uma_fn);
+void register_metal_external_hooks(ExternalCanImportHook can_fn, ExternalReleaseHook release_fn,
+                                   ExternalImportViewHook view_fn);
 } // namespace detail
 
 } // namespace brotensor::interop
