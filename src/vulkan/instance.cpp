@@ -124,6 +124,19 @@ bool probe_physical(const LoaderFns& f, VkPhysicalDevice pd, PhysInfo& info, std
     info.memory_budget = has_extension(exts, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     info.portability_subset = has_extension(exts, "VK_KHR_portability_subset");
     info.cooperative_matrix = has_extension(exts, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
+    if (has_extension(exts, VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME)) {
+        VkPhysicalDeviceShaderAtomicFloatFeaturesEXT aff{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
+        VkPhysicalDeviceFeatures2 af2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        af2.pNext = &aff;
+        f.vkGetPhysicalDeviceFeatures2(pd, &af2);
+        info.atomic_float32_add = aff.shaderBufferFloat32AtomicAdd == VK_TRUE;
+        info.atomic_float32_atomics = aff.shaderBufferFloat32Atomics == VK_TRUE;
+        info.atomic_shared_float32_add = aff.shaderSharedFloat32AtomicAdd == VK_TRUE;
+        info.atomic_shared_float32_atomics = aff.shaderSharedFloat32Atomics == VK_TRUE;
+        info.atomic_float = info.atomic_float32_add || info.atomic_float32_atomics ||
+                            info.atomic_shared_float32_add || info.atomic_shared_float32_atomics;
+    }
 #if defined(_WIN32)
     info.external_memory = has_extension(exts, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME) &&
                            has_extension(exts, VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME);
@@ -250,6 +263,12 @@ DeviceCtx::DeviceCtx(int index, const PhysInfo& info) : index_(index), info_(inf
     const LoaderFns& f = in.fns();
     const bool v13 = info.props.apiVersion >= VK_API_VERSION_1_3;
 
+    VkPhysicalDeviceShaderAtomicFloatFeaturesEXT aff{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
+    aff.shaderBufferFloat32AtomicAdd = info.atomic_float32_add ? VK_TRUE : VK_FALSE;
+    aff.shaderBufferFloat32Atomics = info.atomic_float32_atomics ? VK_TRUE : VK_FALSE;
+    aff.shaderSharedFloat32AtomicAdd = info.atomic_shared_float32_add ? VK_TRUE : VK_FALSE;
+    aff.shaderSharedFloat32Atomics = info.atomic_shared_float32_atomics ? VK_TRUE : VK_FALSE;
     VkPhysicalDeviceCooperativeMatrixFeaturesKHR cmf{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
     cmf.cooperativeMatrix = VK_TRUE;
@@ -257,7 +276,6 @@ DeviceCtx::DeviceCtx(int index, const PhysInfo& info) : index_(index), info_(inf
     f13.subgroupSizeControl = info.subgroup_size_control ? VK_TRUE : VK_FALSE;
     f13.computeFullSubgroups = info.subgroup_size_control ? VK_TRUE : VK_FALSE;
     f13.shaderIntegerDotProduct = info.integer_dot_product ? VK_TRUE : VK_FALSE;
-    if (info.cooperative_matrix) f13.pNext = &cmf;
     VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     f12.bufferDeviceAddress = VK_TRUE;
     f12.timelineSemaphore = VK_TRUE;
@@ -270,8 +288,10 @@ DeviceCtx::DeviceCtx(int index, const PhysInfo& info) : index_(index), info_(inf
         f12.vulkanMemoryModel = VK_TRUE;
         f12.vulkanMemoryModelDeviceScope = VK_TRUE;
     }
-    if (v13) f12.pNext = &f13;
-    else if (info.cooperative_matrix) f12.pNext = &cmf;
+    void** pNextTail = &f12.pNext;
+    if (v13) { *pNextTail = &f13; pNextTail = &f13.pNext; }
+    if (info.cooperative_matrix) { *pNextTail = &cmf; pNextTail = &cmf.pNext; }
+    if (info.atomic_float) { *pNextTail = &aff; pNextTail = &aff.pNext; }
     VkPhysicalDeviceVulkan11Features f11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
     f11.storageBuffer16BitAccess = VK_TRUE;
     f11.pNext = &f12;
@@ -286,6 +306,7 @@ DeviceCtx::DeviceCtx(int index, const PhysInfo& info) : index_(index), info_(inf
     std::vector<const char*> exts;
     if (info.memory_budget) exts.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     if (info.cooperative_matrix) exts.push_back(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
+    if (info.atomic_float) exts.push_back(VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME);
     if (info.portability_subset) exts.push_back("VK_KHR_portability_subset");
     if (info.external_memory) {
         exts.push_back(VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME);

@@ -53,6 +53,11 @@ struct PhysInfo {
     bool coopmat_f16 = false;            // 16x16x16 FP16 -> FP32 fragments at subgroup 32: the
                                          // GEMM kernels' tensor-core path (BROTENSOR_VK_NO_COOPMAT=1 off)
     bool external_memory = false;        // VK_KHR_external_memory + platform OPAQUE_FD / OPAQUE_WIN32
+    bool atomic_float = false;           // VK_EXT_shader_atomic_float (enabled when present)
+    bool atomic_float32_add = false;     // shaderBufferFloat32AtomicAdd
+    bool atomic_float32_atomics = false; // shaderBufferFloat32Atomics
+    bool atomic_shared_float32_add = false;     // shaderSharedFloat32AtomicAdd
+    bool atomic_shared_float32_atomics = false; // shaderSharedFloat32Atomics
     std::uint8_t device_uuid[16]{};      // VkPhysicalDeviceVulkan11Properties::deviceUUID
     std::string name;
     std::string driver;
