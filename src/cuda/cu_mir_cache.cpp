@@ -174,6 +174,7 @@ CUfunction compile_mir(const MirKey& k, int dev) {
                 brass::GpuOptOptions gopt;
                 gopt.opt_level = 2;
                 gopt.enable_fma = true;
+                gopt.enable_superopt = false;
                 gopt.enable_gpu_superopt = true;
                 const bool mma_loop =
                     (k.kind == MirKind::GemmMma || k.kind == MirKind::GemmMmaNn ||
@@ -182,6 +183,7 @@ CUfunction compile_mir(const MirKey& k, int dev) {
                      k.kind == MirKind::Conv2dIgemmF32 || k.kind == MirKind::DecodeGqa ||
                      k.kind == MirKind::FaFusedMma || k.kind == MirKind::FaPackedMma ||
                      k.kind == MirKind::FaVarlenF32);
+                gopt.enable_smt_guard_elim = !(mma_loop || k.kind == MirKind::ConvDirect);
                 gopt.enable_small_loop_unroll = !mma_loop;
                 gopt.enable_load_coalesce = !mma_loop;
                 gopt.enable_proof_guided_opt = true;

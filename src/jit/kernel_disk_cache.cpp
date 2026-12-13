@@ -302,7 +302,7 @@ brass::cache::CacheKey KernelDiskCache::blob_key(std::string_view kind, std::str
 brass::cache::CacheKey KernelDiskCache::cpu_key(std::string_view signature, std::string_view entry_name,
                                                 const CpuCompileOptions& o) {
     return brass::cache::KeyBuilder(kKeyDomain)
-        .add_brass_build()
+        .add_brass_codegen()
         .add("brotensor.kernels", kernel_source_fingerprint())
         .add("kind", "cpu")
         .add("signature", signature)
@@ -331,7 +331,9 @@ std::filesystem::path KernelDiskCache::cpu_entry_path(std::string_view signature
                                                       const CpuCompileOptions& opts) const {
     auto st = stores();
     if (!st) return {};
-    return st->store.path_for(st->natives.storage_key(cpu_key(signature, entry_name, opts), {}));
+    brass::cache::NativeOptions nopts;
+    nopts.key_by_codegen = true;
+    return st->store.path_for(st->natives.storage_key(cpu_key(signature, entry_name, opts), nopts));
 }
 
 uint64_t KernelDiskCache::trim() {
@@ -509,8 +511,10 @@ void* KernelDiskCache::compile_or_load_cpu_kernel(
             return true;
         };
         std::string error;
+        brass::cache::NativeOptions nopts;
+        nopts.key_by_codegen = true;
         std::shared_ptr<const brass::cache::NativeModule> m =
-            st->natives.get_or_build_object(cpu_key(signature, entry_name, opts), build_obj, {}, &error);
+            st->natives.get_or_build_object(cpu_key(signature, entry_name, opts), build_obj, nopts, &error);
         if (thrown) std::rethrow_exception(thrown);
         if (m) {
             if (void* sym = m->symbol(entry_name)) {

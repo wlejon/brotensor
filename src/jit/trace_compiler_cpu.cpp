@@ -291,6 +291,8 @@ static std::shared_ptr<TraceHandleImpl> compile_cpu_elementwise(const TraceDAG& 
         Type::ptr(), // const float* const* in_ptrs
         Type::i64()  // int64_t n
     });
+    fn->set_param_noalias(0);
+    fn->set_param_noalias(1);
 
     TraceBuilder tb(mod, fn);
 
@@ -309,11 +311,19 @@ static std::shared_ptr<TraceHandleImpl> compile_cpu_elementwise(const TraceDAG& 
     std::vector<Value*> in_ptrs_val;
     for (size_t k = 0; k < input_node_ids.size(); ++k) {
         Value* p = tb.builder().build_load(Type::ptr(), p_in_ptrs, static_cast<int32_t>(k * 8));
+        if (p && p->is_instruction()) {
+            p->defining_instruction()->set_alias_class(1);
+            p->defining_instruction()->set_non_trapping_load(true);
+        }
         in_ptrs_val.push_back(p);
     }
     std::vector<Value*> out_ptrs_val;
     for (size_t m = 0; m < output_node_ids.size(); ++m) {
         Value* p = tb.builder().build_load(Type::ptr(), p_out_ptrs, static_cast<int32_t>(m * 8));
+        if (p && p->is_instruction()) {
+            p->defining_instruction()->set_alias_class(1);
+            p->defining_instruction()->set_non_trapping_load(true);
+        }
         out_ptrs_val.push_back(p);
     }
 

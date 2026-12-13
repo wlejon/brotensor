@@ -18,10 +18,6 @@ namespace {
 namespace ev = bronze::embed;
 using Value = bronze::Value;
 
-thread_local std::vector<float> tl_download_f32;
-thread_local std::vector<uint16_t> tl_download_u16;
-thread_local std::vector<int8_t> tl_download_i8;
-
 int32_t toI32Trunc(Value v) {
     double d = ev::toDouble(v);
     if (!std::isfinite(d)) return 0;
@@ -85,26 +81,6 @@ void readHostElements(Value src, bronze::ElementKind fastKind, const char* label
 }
 
 // ---- GpuTensor methods / accessors -----------------------------------------
-
-Value gpuTensorRowsGet(Value self, std::span<const Value>) {
-    auto* h = unwrapGpuTensor(self, "rows");
-    return ev::fromDouble(h->tensor.rows);
-}
-
-Value gpuTensorColsGet(Value self, std::span<const Value>) {
-    auto* h = unwrapGpuTensor(self, "cols");
-    return ev::fromDouble(h->tensor.cols);
-}
-
-Value gpuTensorSizeGet(Value self, std::span<const Value>) {
-    auto* h = unwrapGpuTensor(self, "size");
-    return ev::fromDouble(h->tensor.size());
-}
-
-Value gpuTensorBytesGet(Value self, std::span<const Value>) {
-    auto* h = unwrapGpuTensor(self, "bytes");
-    return ev::fromDouble(static_cast<double>(h->tensor.bytes()));
-}
 
 Value gpuTensorShapeGet(Value self, std::span<const Value>) {
     auto* h = unwrapGpuTensor(self, "shape");
@@ -244,7 +220,8 @@ void copyTensorToF32(const brotensor::Tensor& t, float* dst, const char* label) 
 }
 
 Value gpuTensorDownload(Value self, std::span<const Value> args) {
-    auto* h = unwrapGpuTensor(self, "download");
+    ev::Persistent selfP(self);
+    auto* h = unwrapGpuTensor(selfP.get(), "download");
     const size_t n = static_cast<size_t>(h->tensor.size());
     if (!args.empty() && !ev::isUndefined(arg(args, 0)) && !ev::isNull(arg(args, 0))) {
         ev::Persistent dstP(arg(args, 0));
@@ -257,22 +234,18 @@ Value gpuTensorDownload(Value self, std::span<const Value> args) {
                                 " elements, tensor has " + std::to_string(n));
         }
         if (!h->tensor.empty()) {
-            tl_download_f32.resize(n);
-            copyTensorToF32(h->tensor, tl_download_f32.data(), "download(dst)");
-            ev::TypedArrayInfo dstInfo = ev::typedArrayInfo(dstP.get());
-            std::memcpy(dstInfo.data, tl_download_f32.data(), n * sizeof(float));
+            copyTensorToF32(h->tensor, reinterpret_cast<float*>(ta.data), "download(dst)");
         }
         return dstP.get();
     }
     if (h->tensor.empty()) {
         return ev::createTypedArray(ev::elements::Float32, 0);
     }
-    tl_download_f32.resize(n);
-    copyTensorToF32(h->tensor, tl_download_f32.data(), "download");
-    Value out = ev::createTypedArray(ev::elements::Float32, static_cast<uint32_t>(n));
-    ev::fillTypedArray(out, std::span<const uint8_t>(
-        reinterpret_cast<const uint8_t*>(tl_download_f32.data()), n * sizeof(float)));
-    return out;
+    ev::Persistent outP(ev::createTypedArray(ev::elements::Float32, static_cast<uint32_t>(n)));
+    h = unwrapGpuTensor(selfP.get(), "download");
+    ev::TypedArrayInfo ta = ev::typedArrayInfo(outP.get());
+    copyTensorToF32(h->tensor, reinterpret_cast<float*>(ta.data), "download");
+    return outP.get();
 }
 
 Value gpuTensorUploadFp16(Value self, std::span<const Value> args) {
@@ -303,27 +276,28 @@ Value gpuTensorUploadFp16(Value self, std::span<const Value> args) {
 }
 
 Value gpuTensorDownloadFp16(Value self, std::span<const Value>) {
-    auto* h = unwrapGpuTensor(self, "downloadFp16");
+    ev::Persistent selfP(self);
+    auto* h = unwrapGpuTensor(selfP.get(), "downloadFp16");
     if (h->tensor.empty()) {
         return ev::createTypedArray(ev::elements::Uint16, 0);
     }
     const size_t n = static_cast<size_t>(h->tensor.size());
-    tl_download_u16.resize(n);
+    ev::Persistent outP(ev::createTypedArray(ev::elements::Uint16, static_cast<uint32_t>(n)));
+    h = unwrapGpuTensor(selfP.get(), "downloadFp16");
+    ev::TypedArrayInfo ta = ev::typedArrayInfo(outP.get());
+    auto* dst = reinterpret_cast<uint16_t*>(ta.data);
     BROTENSOR_API_TRY
         if (h->tensor.dtype == brotensor::Dtype::FP16) {
-            h->tensor.copy_to_host_fp16(tl_download_u16.data());
+            h->tensor.copy_to_host_fp16(dst);
         } else {
             auto host_t = h->tensor.to(brotensor::Device::CPU);
             brotensor::Tensor fp16_t = brotensor::Tensor::empty_on(
                 brotensor::Device::CPU, h->tensor.rows, h->tensor.cols, brotensor::Dtype::FP16);
             brotensor::cast(host_t, fp16_t, brotensor::Dtype::FP16);
-            fp16_t.copy_to_host_fp16(tl_download_u16.data());
+            fp16_t.copy_to_host_fp16(dst);
         }
     BROTENSOR_API_CATCH("downloadFp16")
-    Value out = ev::createTypedArray(ev::elements::Uint16, static_cast<uint32_t>(n));
-    ev::fillTypedArray(out, std::span<const uint8_t>(
-        reinterpret_cast<const uint8_t*>(tl_download_u16.data()), n * sizeof(uint16_t)));
-    return out;
+    return outP.get();
 }
 
 Value gpuTensorUploadInt8(Value self, std::span<const Value> args) {
@@ -354,20 +328,22 @@ Value gpuTensorUploadInt8(Value self, std::span<const Value> args) {
 }
 
 Value gpuTensorDownloadInt8(Value self, std::span<const Value>) {
-    auto* h = unwrapGpuTensor(self, "downloadInt8");
+    ev::Persistent selfP(self);
+    auto* h = unwrapGpuTensor(selfP.get(), "downloadInt8");
     if (h->tensor.empty()) {
         return ev::createTypedArray(ev::elements::Int8, 0);
     }
+    const size_t n = static_cast<size_t>(h->tensor.bytes());
+    ev::Persistent outP(ev::createTypedArray(ev::elements::Int8, static_cast<uint32_t>(n)));
+    h = unwrapGpuTensor(selfP.get(), "downloadInt8");
+    ev::TypedArrayInfo ta = ev::typedArrayInfo(outP.get());
     BROTENSOR_API_TRY
         auto host_t = h->tensor.to(brotensor::Device::CPU);
-        tl_download_i8.resize(host_t.bytes());
-        std::memcpy(tl_download_i8.data(), host_t.host_raw(), host_t.bytes());
+        if (ta.data && host_t.bytes() > 0) {
+            std::memcpy(ta.data, host_t.host_raw(), std::min<size_t>(n, host_t.bytes()));
+        }
     BROTENSOR_API_CATCH("downloadInt8")
-    const size_t n = tl_download_i8.size();
-    Value out = ev::createTypedArray(ev::elements::Int8, static_cast<uint32_t>(n));
-    ev::fillTypedArray(out, std::span<const uint8_t>(
-        reinterpret_cast<const uint8_t*>(tl_download_i8.data()), n));
-    return out;
+    return outP.get();
 }
 
 // ---- namespace functions / properties --------------------------------------
@@ -438,10 +414,10 @@ void installTensorCore(bronze::Value ns) {
             return ev::throwTypeError(
                 "bro.tensor.GpuTensor is not constructible: instances come from the natives that return one");
         })
-        .rawProp("rows", &gpuTensorRowsGet)
-        .rawProp("cols", &gpuTensorColsGet)
-        .rawProp("size", &gpuTensorSizeGet)
-        .rawProp("bytes", &gpuTensorBytesGet)
+        .prop<&GpuTensorHandle::rowsGet>("rows")
+        .prop<&GpuTensorHandle::colsGet>("cols")
+        .prop<&GpuTensorHandle::sizeGet>("size")
+        .prop<&GpuTensorHandle::bytesGet>("bytes")
         .rawProp("shape", &gpuTensorShapeGet, &gpuTensorShapeSet)
         .rawMethod("zero", 0, &gpuTensorZero)
         .rawMethod("resize", 2, &gpuTensorResize)

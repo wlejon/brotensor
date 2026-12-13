@@ -39,6 +39,11 @@ struct GpuTensorHandle {
     }
     GpuTensorHandle(const GpuTensorHandle&) = delete;
     GpuTensorHandle& operator=(const GpuTensorHandle&) = delete;
+
+    double rowsGet() const noexcept { return static_cast<double>(tensor.rows); }
+    double colsGet() const noexcept { return static_cast<double>(tensor.cols); }
+    double sizeGet() const noexcept { return static_cast<double>(tensor.size()); }
+    double bytesGet() const noexcept { return static_cast<double>(tensor.bytes()); }
 };
 
 struct SafetensorsHandle {
@@ -213,7 +218,8 @@ inline void readTensorArrayVal(bronze::Value v, std::vector<brotensor::Tensor*>&
     if (!bronze::embed::isObject(v)) {
         bronze::embed::throwTypeError(std::string(label) + ": expected array of GpuTensor");
     }
-    bronze::Value lenVal = bronze::embed::getProperty(v, "length");
+    bronze::embed::Persistent arrP(v);
+    bronze::Value lenVal = bronze::embed::getProperty(arrP.get(), "length");
     if (!bronze::embed::isNumber(lenVal)) {
         bronze::embed::throwTypeError(std::string(label) + ": expected array of GpuTensor");
     }
@@ -224,7 +230,7 @@ inline void readTensorArrayVal(bronze::Value v, std::vector<brotensor::Tensor*>&
     uint32_t n = static_cast<uint32_t>(lenD);
     out.reserve(n);
     for (uint32_t i = 0; i < n; ++i) {
-        out.push_back(requireTensor(bronze::embed::getElement(v, i), label, "array element"));
+        out.push_back(requireTensor(bronze::embed::getElement(arrP.get(), i), label, "array element"));
     }
 }
 
