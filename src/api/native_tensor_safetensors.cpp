@@ -178,17 +178,19 @@ Value stSaveSafetensors(Value, std::span<const Value> args) {
 
     struct NamedHandle {
         std::string key;
+        ev::Persistent pin;
         GpuTensorHandle* gh;
     };
     std::vector<NamedHandle> items;
     items.reserve(names.size());
     for (const std::string& key : names) {
         Value tVal = ev::getProperty(tensorsObj.get(), key);
-        auto* gh = toHandle(tVal);
+        ev::Persistent tPin(tVal);
+        auto* gh = toHandle(tPin.get());
         if (!gh) {
             ev::throwTypeError("saveSafetensors: value for '" + key + "' is not a tensor");
         }
-        items.push_back({key, gh});
+        items.push_back({key, std::move(tPin), gh});
     }
 
     std::string resolved = gatedPath(pathStr.c_str(), true);
@@ -213,7 +215,7 @@ Value stSaveSafetensors(Value, std::span<const Value> args) {
             if (!item.gh->shape.empty()) {
                 int64_t numel = 1;
                 for (int64_t dim : item.gh->shape) {
-                    if (dim < 0) {
+                    if (dim < 0 || (dim > 0 && numel > INT64_MAX / dim)) {
                         numel = -1;
                         break;
                     }

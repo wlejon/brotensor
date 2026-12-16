@@ -23,6 +23,8 @@
 #include <brotensor/tensor.h>
 
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 
@@ -78,11 +80,14 @@ void run_scan(const ::brotensor::Tensor& Q,
         throw std::runtime_error(std::string(op) +
                                  ": num_heads, d_k, d_v must be positive");
     }
-    if (Q.cols != num_heads * d_k || K.cols != num_heads * d_k) {
+    const std::int64_t qk_cols = static_cast<std::int64_t>(num_heads) * static_cast<std::int64_t>(d_k);
+    const std::int64_t v_cols = static_cast<std::int64_t>(num_heads) * static_cast<std::int64_t>(d_v);
+    const std::int64_t state_cols = static_cast<std::int64_t>(d_v) * static_cast<std::int64_t>(d_k);
+    if (static_cast<std::int64_t>(Q.cols) != qk_cols || static_cast<std::int64_t>(K.cols) != qk_cols) {
         throw std::runtime_error(std::string(op) +
                                  ": Q/K cols must equal num_heads * d_k");
     }
-    if (V.cols != num_heads * d_v) {
+    if (static_cast<std::int64_t>(V.cols) != v_cols) {
         throw std::runtime_error(std::string(op) +
                                  ": V.cols must equal num_heads * d_v");
     }
@@ -102,7 +107,7 @@ void run_scan(const ::brotensor::Tensor& Q,
         throw std::runtime_error(std::string(op) +
                                  ": log_A must be (num_heads, 1)");
     }
-    if (state.rows != num_heads || state.cols != d_v * d_k) {
+    if (state.rows != num_heads || static_cast<std::int64_t>(state.cols) != state_cols) {
         throw std::runtime_error(std::string(op) +
                                  ": state must be (num_heads, d_v*d_k)");
     }
@@ -124,22 +129,25 @@ void run_scan(const ::brotensor::Tensor& Q,
     float* Sp = state.host_f32_mut();        // (num_heads, d_v * d_k)
     float* Op = O.host_f32_mut();
 
-    const int Sh_stride = d_v * d_k;         // per-head state stride
+    const std::size_t Sh_stride = static_cast<std::size_t>(d_v) * static_cast<std::size_t>(d_k);
 
     // Per head independently — each head has its own S, and there is no
     // cross-head interaction. We loop heads-outer / tokens-inner so the
     // d_v * d_k state stays hot in cache for the whole sequence.
     for (int h = 0; h < num_heads; ++h) {
-        float* S = Sp + h * Sh_stride;        // S[v, k] = S[v*d_k + k]
+        float* S = Sp + static_cast<std::size_t>(h) * Sh_stride;        // S[v, k] = S[v*d_k + k]
         const float exp_A = std::exp(logA[h]);
 
         for (int t = 0; t < L; ++t) {
-            const float* qt = Qp + t * Dq + h * d_k;
-            const float* kt = Kp + t * Dq + h * d_k;
-            const float* vt = Vp + t * Dv + h * d_v;
+            const float* qt = Qp + static_cast<std::size_t>(t) * static_cast<std::size_t>(Dq)
+                                 + static_cast<std::size_t>(h) * static_cast<std::size_t>(d_k);
+            const float* kt = Kp + static_cast<std::size_t>(t) * static_cast<std::size_t>(Dq)
+                                 + static_cast<std::size_t>(h) * static_cast<std::size_t>(d_k);
+            const float* vt = Vp + static_cast<std::size_t>(t) * static_cast<std::size_t>(Dv)
+                                 + static_cast<std::size_t>(h) * static_cast<std::size_t>(d_v);
 
-            const float a_raw_t = Ap[t * num_heads + h];
-            const float beta_t  = sigmoid(Bp[t * num_heads + h]);
+            const float a_raw_t = Ap[static_cast<std::size_t>(t) * static_cast<std::size_t>(num_heads) + static_cast<std::size_t>(h)];
+            const float beta_t  = sigmoid(Bp[static_cast<std::size_t>(t) * static_cast<std::size_t>(num_heads) + static_cast<std::size_t>(h)]);
             // alpha = exp(-softplus(a_raw) * exp(log_A))  ∈ (0, 1]
             const float alpha = std::exp(-softplus(a_raw_t) * exp_A);
 
@@ -176,9 +184,10 @@ void run_scan(const ::brotensor::Tensor& Q,
             // a re-read-and-rewrite pass into a single pass (2 sweeps of the
             // state matrix total, counting the output pass below, instead of
             // 3).
-            float* orow = Op + t * Dv + h * d_v;
+            float* orow = Op + static_cast<std::size_t>(t) * static_cast<std::size_t>(Dv)
+                             + static_cast<std::size_t>(h) * static_cast<std::size_t>(d_v);
             for (int v = 0; v < d_v; ++v) {
-                float* Sv = S + v * d_k;
+                float* Sv = S + static_cast<std::size_t>(v) * static_cast<std::size_t>(d_k);
                 float u_v = 0.0f;
                 for (int k = 0; k < d_k; ++k) u_v += Sv[k] * kt[k];
                 u_v *= alpha;
@@ -191,7 +200,7 @@ void run_scan(const ::brotensor::Tensor& Q,
             }
             // pass B — o = S @ q (overwrites the stashed delta)
             for (int v = 0; v < d_v; ++v) {
-                const float* Sv = S + v * d_k;
+                const float* Sv = S + static_cast<std::size_t>(v) * static_cast<std::size_t>(d_k);
                 float o_v = 0.0f;
                 for (int k = 0; k < d_k; ++k) o_v += Sv[k] * qt[k];
                 orow[v] = o_v;

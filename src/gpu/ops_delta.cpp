@@ -10,6 +10,7 @@
 #include "common.h"
 #include "ops.h"
 
+#include <cstdint>
 #include <initializer_list>
 
 namespace brotensor::gpu {
@@ -24,13 +25,18 @@ void scan(const char* op, const Tensor& Q, const Tensor& K, const Tensor& V, con
         if (t->dtype != Dtype::FP32) fail(op, "Q, K, V, a_raw, beta, log_A and state must be FP32");
     }
     if (H <= 0 || dk <= 0 || dv <= 0) fail(op, "num_heads, d_k, d_v must be positive");
-    if (Q.cols != H * dk || K.cols != H * dk) fail(op, "Q/K cols must equal num_heads * d_k");
-    if (V.cols != H * dv) fail(op, "V.cols must equal num_heads * d_v");
+    const std::int64_t qk_cols = static_cast<std::int64_t>(H) * static_cast<std::int64_t>(dk);
+    const std::int64_t v_cols = static_cast<std::int64_t>(H) * static_cast<std::int64_t>(dv);
+    const std::int64_t state_cols = static_cast<std::int64_t>(dv) * static_cast<std::int64_t>(dk);
+    if (static_cast<std::int64_t>(Q.cols) != qk_cols || static_cast<std::int64_t>(K.cols) != qk_cols)
+        fail(op, "Q/K cols must equal num_heads * d_k");
+    if (static_cast<std::int64_t>(V.cols) != v_cols) fail(op, "V.cols must equal num_heads * d_v");
     if (K.rows != Q.rows || V.rows != Q.rows) fail(op, "Q/K/V row count mismatch");
     if (a_raw.rows != Q.rows || a_raw.cols != H) fail(op, "a_raw must be (L, num_heads)");
     if (beta.rows != Q.rows || beta.cols != H) fail(op, "beta must be (L, num_heads)");
     if (log_A.rows != H || log_A.cols != 1) fail(op, "log_A must be (num_heads, 1)");
-    if (state.rows != H || state.cols != dv * dk) fail(op, "state must be (num_heads, d_v*d_k)");
+    if (state.rows != H || static_cast<std::int64_t>(state.cols) != state_cols)
+        fail(op, "state must be (num_heads, d_v*d_k)");
     const int L = Q.rows;
     ensure(O, L, V.cols, Dtype::FP32);
     if (L == 0) return;

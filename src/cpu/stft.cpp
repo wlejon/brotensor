@@ -42,6 +42,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -69,10 +71,12 @@ void require_fp32_host(const char* op, const ::brotensor::Tensor& t,
 
 // Common parameter validation + derived sizes for all four ops.
 struct StftGeom {
-    int bins = 0;       // n_fft/2 + 1
-    int frames = 0;     // frames per signal
-    int padded_len = 0; // signal length the frame loop indexes into
-    int pad_lo = 0;     // (n_fft - win_length) / 2 — window offset in buffer
+    int bins = 0;            // n_fft/2 + 1
+    int frames = 0;          // frames per signal
+    std::int64_t padded_len = 0; // signal length the frame loop indexes into
+    int pad_lo = 0;          // (n_fft - win_length) / 2 — window offset in buffer
+    int out_rows = 0;        // N * frames (checked <= INT_MAX)
+    int out_cols = 0;        // 2 * bins (checked <= INT_MAX)
 };
 
 StftGeom check_geom(const char* op, int N, int signal_len, int n_fft,
@@ -96,15 +100,30 @@ StftGeom check_geom(const char* op, int N, int signal_len, int n_fft,
         if (signal_len < n_fft / 2 + 1) {
             fail(op, "center=true needs signal_len >= n_fft/2 + 1");
         }
-        g.padded_len = signal_len + n_fft;
-        g.frames = 1 + signal_len / hop_length;
+        g.padded_len = static_cast<std::int64_t>(signal_len) + static_cast<std::int64_t>(n_fft);
+        const std::int64_t frames64 = 1 + static_cast<std::int64_t>(signal_len) / hop_length;
+        if (frames64 > std::numeric_limits<int>::max()) {
+            fail(op, "frame count overflow");
+        }
+        g.frames = static_cast<int>(frames64);
     } else {
         if (signal_len < n_fft) {
             fail(op, "center=false needs signal_len >= n_fft");
         }
-        g.padded_len = signal_len;
-        g.frames = 1 + (signal_len - n_fft) / hop_length;
+        g.padded_len = static_cast<std::int64_t>(signal_len);
+        const std::int64_t frames64 = 1 + static_cast<std::int64_t>(signal_len - n_fft) / hop_length;
+        if (frames64 > std::numeric_limits<int>::max()) {
+            fail(op, "frame count overflow");
+        }
+        g.frames = static_cast<int>(frames64);
     }
+    const std::int64_t out_rows64 = static_cast<std::int64_t>(N) * static_cast<std::int64_t>(g.frames);
+    const std::int64_t out_cols64 = 2 * static_cast<std::int64_t>(g.bins);
+    if (out_rows64 > std::numeric_limits<int>::max() || out_cols64 > std::numeric_limits<int>::max()) {
+        fail(op, "output spectrogram dimensions overflow");
+    }
+    g.out_rows = static_cast<int>(out_rows64);
+    g.out_cols = static_cast<int>(out_cols64);
     return g;
 }
 
@@ -113,17 +132,17 @@ StftGeom check_geom(const char* op, int N, int signal_len, int n_fft,
 // at the borders (numpy 'reflect': edge sample not repeated).
 //
 // Reflection over [0, L-1] with period 2*(L-1): fold q into that range.
-inline int reflect_index(int q, int L) {
+inline int reflect_index(std::int64_t q, int L) {
     if (L == 1) return 0;
-    const int period = 2 * (L - 1);
-    int m = q % period;
+    const std::int64_t period = 2 * static_cast<std::int64_t>(L - 1);
+    std::int64_t m = q % period;
     if (m < 0) m += period;
-    return (m < L) ? m : period - m;
+    return static_cast<int>((m < L) ? m : period - m);
 }
 
-inline int padded_index(int p, int signal_len, int n_fft, bool center) {
-    if (!center) return p;
-    return reflect_index(p - n_fft / 2, signal_len);
+inline int padded_index(std::int64_t p, int signal_len, int n_fft, bool center) {
+    if (!center) return static_cast<int>(p);
+    return reflect_index(p - static_cast<std::int64_t>(n_fft / 2), signal_len);
 }
 
 } // namespace
@@ -145,8 +164,8 @@ void stft(const ::brotensor::Tensor& signal, const ::brotensor::Tensor& window,
     }
     const StftGeom g = check_geom("stft", N, signal_len, n_fft, hop_length,
                                   win_length, center);
-    const int out_rows = N * g.frames;
-    const int out_cols = 2 * g.bins;
+    const int out_rows = g.out_rows;
+    const int out_cols = g.out_cols;
     if (spec.rows != out_rows || spec.cols != out_cols) {
         spec.resize(out_rows, out_cols);
     }
@@ -177,10 +196,10 @@ void stft(const ::brotensor::Tensor& signal, const ::brotensor::Tensor& window,
         const float* srow = sig + static_cast<std::size_t>(b) * signal_len;
 
         std::vector<Cd> buf(static_cast<std::size_t>(n_fft)), out;
-        const int base = f * hop_length;  // padded-position start
+        const std::int64_t base = static_cast<std::int64_t>(f) * static_cast<std::int64_t>(hop_length);  // padded-position start
         for (int j = 0; j < win_length; ++j) {
             const int i = g.pad_lo + j;
-            const int p = base + i;
+            const std::int64_t p = base + i;
             const int s = padded_index(p, signal_len, n_fft, center);
             buf[static_cast<std::size_t>(i)] =
                 {static_cast<double>(srow[s]) * static_cast<double>(win[j]), 0.0};
@@ -223,17 +242,17 @@ void stft_backward(const ::brotensor::Tensor& dSpec,
     }
     const StftGeom g = check_geom("stft_backward", N, signal_len, n_fft,
                                   hop_length, win_length, center);
-    const int exp_rows = N * g.frames;
-    const int exp_cols = 2 * g.bins;
+    const int exp_rows = g.out_rows;
+    const int exp_cols = g.out_cols;
     if (dSpec.rows != exp_rows || dSpec.cols != exp_cols) {
         fail("stft_backward", "dSpec shape must match the stft output shape");
     }
     if (dSignal.rows != N || dSignal.cols != signal_len) {
         dSignal.resize(N, signal_len);
     }
-    if (dSignal.size() != 0) {
-        float* z = dSignal.host_f32_mut();
-        for (int i = 0; i < dSignal.size(); ++i) z[i] = 0.0f;
+    const std::size_t dsig_count = static_cast<std::size_t>(dSignal.rows) * static_cast<std::size_t>(dSignal.cols);
+    if (dsig_count != 0) {
+        std::fill_n(dSignal.host_f32_mut(), dsig_count, 0.0f);
     }
     if (exp_rows == 0) return;
 
@@ -263,10 +282,10 @@ void stft_backward(const ::brotensor::Tensor& dSpec,
             }
             dft_1d(spec, tbuf, +1);  // adjoint of truncated forward DFT
             // W^T (window) then P^T (scatter-add into the signal).
-            const int base = f * hop_length;
+            const std::int64_t base = static_cast<std::int64_t>(f) * static_cast<std::int64_t>(hop_length);
             for (int j = 0; j < win_length; ++j) {
                 const int i = g.pad_lo + j;
-                const int p = base + i;
+                const std::int64_t p = base + i;
                 const int s = padded_index(p, signal_len, n_fft, center);
                 drow[s] += static_cast<float>(
                     tbuf[static_cast<std::size_t>(i)].re *
@@ -295,17 +314,17 @@ void istft(const ::brotensor::Tensor& spec, const ::brotensor::Tensor& window,
     }
     const StftGeom g = check_geom("istft", N, signal_len, n_fft, hop_length,
                                   win_length, center);
-    const int exp_rows = N * g.frames;
-    const int exp_cols = 2 * g.bins;
+    const int exp_rows = g.out_rows;
+    const int exp_cols = g.out_cols;
     if (spec.rows != exp_rows || spec.cols != exp_cols) {
         fail("istft", "spec shape must match the stft output shape");
     }
     if (signal.rows != N || signal.cols != signal_len) {
         signal.resize(N, signal_len);
     }
-    if (signal.size() != 0) {
-        float* z = signal.host_f32_mut();
-        for (int i = 0; i < signal.size(); ++i) z[i] = 0.0f;
+    const std::size_t sig_count = static_cast<std::size_t>(signal.rows) * static_cast<std::size_t>(signal.cols);
+    if (sig_count != 0) {
+        std::fill_n(signal.host_f32_mut(), sig_count, 0.0f);
     }
     if (exp_rows == 0) return;
 
@@ -321,9 +340,9 @@ void istft(const ::brotensor::Tensor& spec, const ::brotensor::Tensor& window,
     // COLA envelope: overlap-added squared window, in padded coordinates.
     std::vector<double> env(static_cast<std::size_t>(g.padded_len), 0.0);
     for (int f = 0; f < g.frames; ++f) {
-        const int base = f * hop_length;
+        const std::int64_t base = static_cast<std::int64_t>(f) * static_cast<std::int64_t>(hop_length);
         for (int j = 0; j < win_length; ++j) {
-            const int p = base + g.pad_lo + j;
+            const std::int64_t p = base + g.pad_lo + j;
             const double w = static_cast<double>(win[j]);
             env[static_cast<std::size_t>(p)] += w * w;
         }
@@ -350,10 +369,10 @@ void istft(const ::brotensor::Tensor& spec, const ::brotensor::Tensor& window,
                 full[static_cast<std::size_t>(n_fft - k)] = {c.re, -c.im};
             }
             dft_1d(full, out, +1);  // inverse DFT, still needs *1/n_fft
-            const int base = f * hop_length;
+            const std::int64_t base = static_cast<std::int64_t>(f) * static_cast<std::int64_t>(hop_length);
             for (int j = 0; j < win_length; ++j) {
                 const int i = g.pad_lo + j;
-                const int p = base + i;
+                const std::int64_t p = base + i;
                 const double t = out[static_cast<std::size_t>(i)].re * invN;
                 acc[static_cast<std::size_t>(p)] +=
                     t * static_cast<double>(win[j]);
@@ -361,9 +380,9 @@ void istft(const ::brotensor::Tensor& spec, const ::brotensor::Tensor& window,
         }
         // COLA-divide and strip centre padding back to the raw signal.
         float* drow = sig + static_cast<std::size_t>(b) * signal_len;
-        const int shift = center ? n_fft / 2 : 0;
+        const std::int64_t shift = center ? static_cast<std::int64_t>(n_fft / 2) : 0;
         for (int n = 0; n < signal_len; ++n) {
-            const int p = n + shift;
+            const std::int64_t p = static_cast<std::int64_t>(n) + shift;
             const double e = env[static_cast<std::size_t>(p)];
             drow[n] = (e > 1e-10)
                           ? static_cast<float>(acc[static_cast<std::size_t>(p)]
@@ -407,8 +426,8 @@ void istft_backward(const ::brotensor::Tensor& dSignal,
     }
     const StftGeom g = check_geom("istft_backward", N, signal_len, n_fft,
                                   hop_length, win_length, center);
-    const int out_rows = N * g.frames;
-    const int out_cols = 2 * g.bins;
+    const int out_rows = g.out_rows;
+    const int out_cols = g.out_cols;
     if (dSpec.rows != out_rows || dSpec.cols != out_cols) {
         dSpec.resize(out_rows, out_cols);
     }
@@ -424,9 +443,9 @@ void istft_backward(const ::brotensor::Tensor& dSignal,
     // Same COLA envelope as istft (window/hop only).
     std::vector<double> env(static_cast<std::size_t>(g.padded_len), 0.0);
     for (int f = 0; f < g.frames; ++f) {
-        const int base = f * hop_length;
+        const std::int64_t base = static_cast<std::int64_t>(f) * static_cast<std::int64_t>(hop_length);
         for (int j = 0; j < win_length; ++j) {
-            const int p = base + g.pad_lo + j;
+            const std::int64_t p = base + g.pad_lo + j;
             const double w = static_cast<double>(win[j]);
             env[static_cast<std::size_t>(p)] += w * w;
         }
@@ -439,9 +458,9 @@ void istft_backward(const ::brotensor::Tensor& dSignal,
         // D^T then E^{-1}: scatter dSignal into padded coords, COLA-divide.
         std::fill(gacc.begin(), gacc.end(), 0.0);
         const float* drow = dsig + static_cast<std::size_t>(b) * signal_len;
-        const int shift = center ? n_fft / 2 : 0;
+        const std::int64_t shift = center ? static_cast<std::int64_t>(n_fft / 2) : 0;
         for (int n = 0; n < signal_len; ++n) {
-            const int p = n + shift;
+            const std::int64_t p = static_cast<std::int64_t>(n) + shift;
             const double e = env[static_cast<std::size_t>(p)];
             gacc[static_cast<std::size_t>(p)] =
                 (e > 1e-10) ? static_cast<double>(drow[n]) / e : 0.0;
@@ -449,10 +468,10 @@ void istft_backward(const ::brotensor::Tensor& dSignal,
         for (int f = 0; f < g.frames; ++f) {
             // P^T (gather) then W^T (window): the frame's n_fft time buffer.
             for (int k = 0; k < n_fft; ++k) frame[static_cast<std::size_t>(k)] = Cd{};
-            const int base = f * hop_length;
+            const std::int64_t base = static_cast<std::int64_t>(f) * static_cast<std::int64_t>(hop_length);
             for (int j = 0; j < win_length; ++j) {
                 const int i = g.pad_lo + j;
-                const int p = base + i;
+                const std::int64_t p = base + i;
                 frame[static_cast<std::size_t>(i)] =
                     {gacc[static_cast<std::size_t>(p)] *
                          static_cast<double>(win[j]),

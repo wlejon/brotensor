@@ -147,18 +147,30 @@ std::size_t dtype_storage_bytes(Dtype d, std::int64_t numel) {
     if (numel < 0) {
         throw std::runtime_error("brotensor: dtype_storage_bytes: negative numel");
     }
+    const std::uint64_t unumel = static_cast<std::uint64_t>(numel);
+    if (unumel > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
+        throw std::runtime_error("brotensor: dtype_storage_bytes: numel overflow");
+    }
     if (!dtype_is_quant(d)) {
-        return static_cast<std::size_t>(numel) *
-               static_cast<std::size_t>(dtype_size_bytes(d));
+        const std::size_t elem_bytes = static_cast<std::size_t>(dtype_size_bytes(d));
+        const std::size_t n = static_cast<std::size_t>(unumel);
+        if (elem_bytes > 0 && n > std::numeric_limits<std::size_t>::max() / elem_bytes) {
+            throw std::runtime_error("brotensor: dtype_storage_bytes: byte size overflow");
+        }
+        return n * elem_bytes;
     }
     const int bs = dtype_block_size(d);
     const int bb = dtype_block_bytes(d);
-    if (numel % bs != 0) {
+    if (bs <= 0 || numel % bs != 0) {
         throw std::runtime_error(
             "brotensor: dtype_storage_bytes: numel not a multiple of block size");
     }
-    return (static_cast<std::size_t>(numel) / static_cast<std::size_t>(bs)) *
-           static_cast<std::size_t>(bb);
+    const std::size_t blocks = static_cast<std::size_t>(unumel) / static_cast<std::size_t>(bs);
+    const std::size_t block_bytes = static_cast<std::size_t>(bb);
+    if (block_bytes > 0 && blocks > std::numeric_limits<std::size_t>::max() / block_bytes) {
+        throw std::runtime_error("brotensor: dtype_storage_bytes: byte size overflow");
+    }
+    return blocks * block_bytes;
 }
 
 const Device Device::CPU{DeviceType::CPU, 0};
@@ -810,8 +822,8 @@ std::vector<float> Tensor::to_host_vector() const {
     if (dtype != Dtype::FP32) {
         throw_msg("brotensor: to_host_vector: dtype not FP32");
     }
-    std::vector<float> out(static_cast<std::size_t>(rows) * cols);
     const std::size_t n = bytes();
+    std::vector<float> out(static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols));
     if (n == 0) return out;
     if (device.is_cpu()) {
         std::memcpy(out.data(), data, n);
@@ -825,8 +837,8 @@ std::vector<uint16_t> Tensor::to_host_vector_fp16() const {
     if (dtype != Dtype::FP16) {
         throw_msg("brotensor: to_host_vector_fp16: dtype not FP16");
     }
-    std::vector<uint16_t> out(static_cast<std::size_t>(rows) * cols);
     const std::size_t n = bytes();
+    std::vector<uint16_t> out(static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols));
     if (n == 0) return out;
     if (device.is_cpu()) {
         std::memcpy(out.data(), data, n);
@@ -840,8 +852,8 @@ std::vector<uint16_t> Tensor::to_host_vector_bf16() const {
     if (dtype != Dtype::BF16) {
         throw_msg("brotensor: to_host_vector_bf16: dtype not BF16");
     }
-    std::vector<uint16_t> out(static_cast<std::size_t>(rows) * cols);
     const std::size_t n = bytes();
+    std::vector<uint16_t> out(static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols));
     if (n == 0) return out;
     if (device.is_cpu()) {
         std::memcpy(out.data(), data, n);

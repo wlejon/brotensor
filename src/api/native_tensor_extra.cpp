@@ -310,47 +310,68 @@ bronze::Value runJitBackward(bronze::Value, std::span<const bronze::Value> a) {
                                     std::to_string(compiled->num_inputs) + " primal input(s)");
             }
             std::vector<Tensor> primals;
+            std::vector<ev::Persistent> primalPins;
             primals.reserve(compiled->num_inputs);
+            primalPins.reserve(compiled->num_inputs);
             for (size_t i = 0; i < compiled->num_inputs; ++i) {
                 const std::string argName = "primals[" + std::to_string(i) + "]";
                 bronze::Value pv = isArr ? ev::getElement(primalsPin.get(), static_cast<uint32_t>(i))
                                          : primalsPin.get();
-                Tensor* t = requireTensor(pv, rlb, argName.c_str());
+                primalPins.emplace_back(pv);
+                Tensor* t = requireTensor(primalPins.back().get(), rlb, argName.c_str());
                 primals.push_back(Tensor::view(t->device, t->data, t->rows, t->cols, t->dtype));
             }
             Tensor* dY = requireTensor(gradOutPin.get(), rlb, "gradOut");
-            const bool hasOutArr = ev::isObject(gradInsPin.get()) &&
-                                   ev::isNumber(ev::getProperty(gradInsPin.get(), "length"));
-            const uint32_t outArrLen = hasOutArr
-                ? static_cast<uint32_t>(std::max(0.0, ev::toDouble(ev::getProperty(gradInsPin.get(), "length"))))
-                : 0;
+            bool hasOutArr = false;
+            uint32_t outArrLen = 0;
+            if (ev::isObject(gradInsPin.get())) {
+                bronze::Value outLenVal = ev::getProperty(gradInsPin.get(), "length");
+                if (ev::isNumber(outLenVal)) {
+                    const double d = ev::toDouble(outLenVal);
+                    if (std::isfinite(d) && d >= 0.0 && d <= 4294967295.0) {
+                        hasOutArr = true;
+                        outArrLen = static_cast<uint32_t>(d);
+                    }
+                }
+            }
 
             ev::ArrayBuilder outs(compiled->num_inputs);
             for (size_t i = 0; i < compiled->num_inputs; ++i) {
-                bronze::Value dxVal = ev::undefined();
+                ev::Persistent dxPin(ev::undefined());
                 Tensor* dxPtr = nullptr;
                 if (hasOutArr && i < outArrLen) {
                     bronze::Value cand = ev::getElement(gradInsPin.get(), static_cast<uint32_t>(i));
-                    if (auto* h = toHandle(cand)) {
-                        dxVal = cand;
+                    dxPin = ev::Persistent(cand);
+                    if (auto* h = toHandle(dxPin.get())) {
                         dxPtr = &h->tensor;
                     }
                 }
-                if (!dxPtr) {
-                    Tensor zero;
-                    BROTENSOR_API_TRY
-                        zero = Tensor::zeros_on(brotensor::default_device(), dY->rows, dY->cols,
-                                                brotensor::Dtype::FP32);
-                    BROTENSOR_API_CATCH("runJitBackwardInput")
-                    auto handle = std::make_unique<GpuTensorHandle>(std::move(zero));
-                    dxPtr = &handle->tensor;
-                    dxVal = g_gpuTensorClass.createInstance(std::move(handle));
-                }
-                ev::Persistent dxPin(dxVal);
+                Tensor computedGrad;
                 BROTENSOR_API_TRY
                     Tensor g = compiled->execute_for_input(static_cast<int>(i), primals, *dY);
-                    brotensor::copy_d2d(g, 0, *dxPtr, 0, g.size());
+                    if (dxPtr) {
+                        if (dxPtr->device != g.device) {
+                            throw std::runtime_error("gradIns[" + std::to_string(i) + "] device mismatch");
+                        }
+                        if (dxPtr->dtype != g.dtype) {
+                            throw std::runtime_error("gradIns[" + std::to_string(i) + "] dtype mismatch");
+                        }
+                        const int64_t gElems = static_cast<int64_t>(g.rows) * static_cast<int64_t>(g.cols);
+                        const int64_t dxElems = static_cast<int64_t>(dxPtr->rows) * static_cast<int64_t>(dxPtr->cols);
+                        if (gElems < 0 || dxElems < gElems) {
+                            throw std::runtime_error("gradIns[" + std::to_string(i) + "] too small for gradient");
+                        }
+                        if (gElems > 0) {
+                            brotensor::copy_d2d(g, 0, *dxPtr, 0, static_cast<int>(gElems));
+                        }
+                    } else {
+                        computedGrad = std::move(g);
+                    }
                 BROTENSOR_API_CATCH("runJitBackwardInput")
+                if (!dxPtr) {
+                    auto handle = std::make_unique<GpuTensorHandle>(std::move(computedGrad));
+                    dxPin = ev::Persistent(g_gpuTensorClass.createInstance(std::move(handle)));
+                }
                 outs.set(static_cast<uint32_t>(i), dxPin.get());
             }
             return outs.build();
@@ -371,8 +392,10 @@ void installTensorExtra(bronze::Value ns) {
         ev::ObjectBuilder proto(protoVal);
 
         proto.def("uploadInt32", 1, [](bronze::Value self, std::span<const bronze::Value> a) -> bronze::Value {
-            Tensor* t = requireTensor(self, "uploadInt32", "this");
-            bronze::Value dataVal = argAt(a, 0);
+            ev::Persistent selfPin(self);
+            ev::Persistent dataPin(argAt(a, 0));
+            Tensor* t = requireTensor(selfPin.get(), "uploadInt32", "this");
+            bronze::Value dataVal = dataPin.get();
             if (ev::isUndefined(dataVal) || ev::isNull(dataVal)) {
                 ev::throwTypeError("uploadInt32: data is required");
             }
@@ -381,12 +404,12 @@ void installTensorExtra(bronze::Value ns) {
             const int32_t* ptr = nullptr;
             size_t len = 0;
 
-            ev::TypedArrayInfo ta = ev::typedArrayInfo(dataVal);
+            ev::TypedArrayInfo ta = ev::typedArrayInfo(dataPin.get());
             if (ta && ta.elementKind == ev::elements::Int32) {
                 ptr = reinterpret_cast<const int32_t*>(ta.data);
                 len = ta.elementCount;
-            } else if (ev::isObject(dataVal)) {
-                bronze::Value lenVal = ev::getProperty(dataVal, "length");
+            } else if (ev::isObject(dataPin.get())) {
+                bronze::Value lenVal = ev::getProperty(dataPin.get(), "length");
                 if (!ev::isNumber(lenVal)) {
                     ev::throwTypeError("uploadInt32: data must be an Int32Array or array");
                 }
@@ -395,11 +418,12 @@ void installTensorExtra(bronze::Value ns) {
                     setError("uploadInt32: invalid array length");
                 }
                 len = static_cast<size_t>(lenD);
-                tmp.resize(len);
+                tmp.reserve(std::min<size_t>(len, 4096));
                 for (size_t i = 0; i < len; ++i) {
-                    tmp[i] = toInt32Js(ev::toDouble(ev::getElement(dataVal, static_cast<uint32_t>(i))));
+                    tmp.push_back(toInt32Js(ev::toDouble(ev::getElement(dataPin.get(), static_cast<uint32_t>(i)))));
                 }
                 ptr = tmp.data();
+                t = requireTensor(selfPin.get(), "uploadInt32", "this");
             } else {
                 ev::throwTypeError("uploadInt32: data must be an Int32Array or array");
             }

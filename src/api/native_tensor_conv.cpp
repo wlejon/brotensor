@@ -653,21 +653,22 @@ ev::Value jsImageNormalize(ev::Value, std::span<const ev::Value> args) {
 
 ev::Value jsImageU8ToF32NhwcToNchw(ev::Value, std::span<const ev::Value> args) {
     const char* L = "imageU8ToF32NhwcToNchw";
-    ev::Value srcVal = arg(args, 0);
+    ev::Persistent srcPin(arg(args, 0));
+    ev::Persistent yPin(arg(args, 7));
     int32_t N = argInt(arg(args, 1), 0);
     int32_t H = argInt(arg(args, 2), 0);
     int32_t W = argInt(arg(args, 3), 0);
     int32_t C = argInt(arg(args, 4), 0);
     double scale = argNum(arg(args, 5), 1.0);
     double bias = argNum(arg(args, 6), 0.0);
-    Tensor* yt = requireTensor(arg(args, 7), L, "Y");
+    Tensor* yt = requireTensor(yPin.get(), L, "Y");
     if (N < 0 || H < 0 || W < 0 || C < 0) {
         setError(std::string(L) + ": negative dimension");
     }
     const int64_t want = extra::prod({N, H, W, C});
 
-    if (ev::isTypedArray(srcVal)) {
-        ev::TypedArrayInfo ta = ev::typedArrayInfo(srcVal);
+    if (ev::isTypedArray(srcPin.get())) {
+        ev::TypedArrayInfo ta = ev::typedArrayInfo(srcPin.get());
         if (ta.elementKind != ev::elements::Uint8) {
             ev::throwTypeError(std::string(L) + ": src must be a Uint8Array");
         }
@@ -679,8 +680,8 @@ ev::Value jsImageU8ToF32NhwcToNchw(ev::Value, std::span<const ev::Value> args) {
         return ev::undefined();
     }
 
-    if (ev::isObject(srcVal)) {
-        ev::Value lenVal = ev::getProperty(srcVal, "length");
+    if (ev::isObject(srcPin.get())) {
+        ev::Value lenVal = ev::getProperty(srcPin.get(), "length");
         if (!ev::isNumber(lenVal)) {
             ev::throwTypeError(std::string(L) + ": src must be a Uint8Array");
         }
@@ -696,8 +697,9 @@ ev::Value jsImageU8ToF32NhwcToNchw(ev::Value, std::span<const ev::Value> args) {
         std::vector<uint8_t> bytes(static_cast<size_t>(want));
         for (int64_t i = 0; i < want; ++i) {
             bytes[static_cast<size_t>(i)] =
-                byteFromDouble(ev::toDouble(ev::getElement(srcVal, static_cast<uint32_t>(i))));
+                byteFromDouble(ev::toDouble(ev::getElement(srcPin.get(), static_cast<uint32_t>(i))));
         }
+        yt = requireTensor(yPin.get(), L, "Y");
         runImageU8ToF32(L, bytes.data(), N, H, W, C, want, scale, bias, yt);
         return ev::undefined();
     }

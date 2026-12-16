@@ -8,6 +8,7 @@
 #include "embed/embed_access.h"
 #include "embed/embed_bind.h"
 
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstddef>
@@ -15,6 +16,7 @@
 #include <cstring>
 #include <exception>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -213,8 +215,10 @@ inline uint64_t readSeedValue(bronze::Value v, uint64_t def, const char* label =
 }
 
 inline void readTensorArrayVal(bronze::Value v, std::vector<brotensor::Tensor*>& out,
-                               const char* label = "op") {
+                               const char* label = "op",
+                               std::vector<bronze::embed::Persistent>* roots = nullptr) {
     out.clear();
+    if (roots) roots->clear();
     if (!bronze::embed::isObject(v)) {
         bronze::embed::throwTypeError(std::string(label) + ": expected array of GpuTensor");
     }
@@ -227,10 +231,20 @@ inline void readTensorArrayVal(bronze::Value v, std::vector<brotensor::Tensor*>&
     if (!std::isfinite(lenD) || lenD < 0.0 || lenD > 4294967295.0) {
         bronze::embed::throwRangeError(std::string(label) + ": invalid array length");
     }
+    constexpr uint32_t kMaxTensorArray = 1u << 20;
     uint32_t n = static_cast<uint32_t>(lenD);
-    out.reserve(n);
+    if (n > kMaxTensorArray) {
+        bronze::embed::throwRangeError(std::string(label) + ": array length exceeds limit");
+    }
+    const size_t initialCap = std::min<size_t>(n, 4096);
+    out.reserve(initialCap);
+    std::vector<bronze::embed::Persistent> localRoots;
+    auto& rootVec = roots ? *roots : localRoots;
+    rootVec.reserve(initialCap);
     for (uint32_t i = 0; i < n; ++i) {
-        out.push_back(requireTensor(bronze::embed::getElement(arrP.get(), i), label, "array element"));
+        bronze::Value elem = bronze::embed::getElement(arrP.get(), i);
+        rootVec.emplace_back(elem);
+        out.push_back(requireTensor(rootVec.back().get(), label, "array element"));
     }
 }
 
@@ -285,9 +299,17 @@ inline bool needSameDtype(const char* label, const char* name,
 }
 
 inline int64_t elems(std::initializer_list<int64_t> dims) {
-    int64_t n = 1;
     for (int64_t d : dims) {
         if (d < 0) return -1;
+    }
+    for (int64_t d : dims) {
+        if (d == 0) return 0;
+    }
+    int64_t n = 1;
+    for (int64_t d : dims) {
+        if (n > std::numeric_limits<int64_t>::max() / d) {
+            return std::numeric_limits<int64_t>::max();
+        }
         n *= d;
     }
     return n;
