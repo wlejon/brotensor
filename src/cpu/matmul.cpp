@@ -25,13 +25,18 @@ void matmul(const ::brotensor::Tensor& A, const ::brotensor::Tensor& B,
     if (A.dtype != B.dtype) {
         throw std::runtime_error("matmul: A and B must share dtype");
     }
+    if (A.dtype != ::brotensor::Dtype::FP32) {
+        throw std::runtime_error("matmul: CPU backend requires FP32");
+    }
     const int M = A.rows;
     const int K = A.cols;
     if (B.rows != K) {
         throw std::runtime_error("matmul: shape mismatch (A.cols != B.rows)");
     }
     const int N = B.cols;
-    if (C.rows != M || C.cols != N) C.resize(M, N);
+    if (C.rows != M || C.cols != N || C.dtype != ::brotensor::Dtype::FP32) {
+        C.resize(M, N, ::brotensor::Dtype::FP32);
+    }
     if (M == 0 || N == 0) return;
     if (K == 0) {
         C.zero();
@@ -49,7 +54,7 @@ void matmul(const ::brotensor::Tensor& A, const ::brotensor::Tensor& B,
         float* Crow = Cp + static_cast<size_t>(m) * N;
         for (int n = 0; n < N; ++n) Crow[n] = 0.0f;
         for (int k = 0; k < K; ++k) {
-            const float a_mk = Ap[m * K + k];
+            const float a_mk = Ap[static_cast<size_t>(m) * K + k];
             const float* Brow = Bp + static_cast<size_t>(k) * N;
             for (int n = 0; n < N; ++n) {
                 Crow[n] += a_mk * Brow[n];
@@ -78,7 +83,35 @@ void matmul_abt(const ::brotensor::Tensor& A, const ::brotensor::Tensor& B,
     if (bias && bias->dtype != A.dtype) {
         throw std::runtime_error("matmul_abt: bias dtype must match operands");
     }
+    if (M < 0 || N < 0 || K < 0) {
+        throw std::runtime_error("matmul_abt: negative dimension");
+    }
     if (batch <= 0 || M == 0 || N == 0) return;
+    if (strideA < 0 || strideB < 0 || strideC < 0) {
+        throw std::runtime_error("matmul_abt: negative stride");
+    }
+
+    const long long needA = static_cast<long long>(batch - 1) * strideA +
+                            static_cast<long long>(M) * K;
+    const long long needB = static_cast<long long>(batch - 1) * strideB +
+                            static_cast<long long>(N) * K;
+    const long long needC = static_cast<long long>(batch - 1) * strideC +
+                            static_cast<long long>(M) * N;
+    const long long hasA = static_cast<long long>(A.rows) * A.cols;
+    const long long hasB = static_cast<long long>(B.rows) * B.cols;
+    const long long hasC = static_cast<long long>(C.rows) * C.cols;
+    if (needA > hasA || (K > 0 && A.data == nullptr)) {
+        throw std::runtime_error("matmul_abt: A storage smaller than batch/stride/M*K");
+    }
+    if (needB > hasB || (K > 0 && B.data == nullptr)) {
+        throw std::runtime_error("matmul_abt: B storage smaller than batch/stride/N*K");
+    }
+    if (needC > hasC || C.data == nullptr) {
+        throw std::runtime_error("matmul_abt: C storage smaller than batch/stride/M*N");
+    }
+    if (bias && static_cast<long long>(bias->rows) * bias->cols < N) {
+        throw std::runtime_error("matmul_abt: bias smaller than N");
+    }
 
     const uint16_t* Ap = is_fp16 ? A.host_fp16() : A.host_bf16();
     const uint16_t* Bp = is_fp16 ? B.host_fp16() : B.host_bf16();
@@ -121,10 +154,11 @@ void matmul_abt(const ::brotensor::Tensor& A, const ::brotensor::Tensor& B,
             for (int n = 0; n < N; ++n) {
                 float acc = 0.0f;
                 for (int k = 0; k < K; ++k) {
-                    acc += to_f32(Ab[m * K + k]) * to_f32(Bb[n * K + k]);
+                    acc += to_f32(Ab[static_cast<size_t>(m) * K + k]) *
+                           to_f32(Bb[static_cast<size_t>(n) * K + k]);
                 }
                 if (bp) acc += to_f32(bp[n]);
-                Cb[m * N + n] = from_f32(apply_act(acc));
+                Cb[static_cast<size_t>(m) * N + n] = from_f32(apply_act(acc));
             }
         }
     }
@@ -168,9 +202,10 @@ void matmul_backward(const ::brotensor::Tensor& A, const ::brotensor::Tensor& B,
         for (int k = 0; k < K; ++k) {
             float acc = 0.0f;
             for (int n = 0; n < N; ++n) {
-                acc += dCp[m * N + n] * Bp[k * N + n];
+                acc += dCp[static_cast<size_t>(m) * N + n] *
+                       Bp[static_cast<size_t>(k) * N + n];
             }
-            dAp[m * K + k] += acc;
+            dAp[static_cast<size_t>(m) * K + k] += acc;
         }
     });
     // dB[k, n] += sum_m A[m, k] * dC[m, n]  (accumulate — matches GPU atomicAdd)
@@ -185,7 +220,7 @@ void matmul_backward(const ::brotensor::Tensor& A, const ::brotensor::Tensor& B,
         const int k = static_cast<int>(ki);
         float* dBrow = dBp + static_cast<size_t>(k) * N;
         for (int m = 0; m < M; ++m) {
-            const float a_mk = Ap[m * K + k];
+            const float a_mk = Ap[static_cast<size_t>(m) * K + k];
             const float* dCrow = dCp + static_cast<size_t>(m) * N;
             for (int n = 0; n < N; ++n) {
                 dBrow[n] += a_mk * dCrow[n];

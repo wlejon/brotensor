@@ -30,6 +30,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <exception>
 #include <functional>
 #include <thread>
 #include <vector>
@@ -80,11 +81,17 @@ private:
     std::size_t n_ = 0;
     std::atomic<std::size_t> cursor_{0};
     std::atomic<int> outstanding_{0};  // workers still draining this job
+    std::atomic<bool> has_exc_{false};
+    std::exception_ptr exc_;
 
     // Bumped once per run() call; workers block in generation_.wait(seen)
     // until it changes, then pick up the new job (or exit, on shutdown).
     std::atomic<int> generation_{0};
     std::atomic<bool> shutdown_{false};
+    // Lock-free busy flag so concurrent external callers to run() never race
+    // on fn_/n_/cursor_/outstanding_; a second concurrent caller falls back to
+    // running sequentially on its own thread instead of blocking or racing.
+    std::atomic<bool> busy_{false};
 };
 
 inline void parallel_for(std::size_t n, const std::function<void(std::size_t)>& fn) {

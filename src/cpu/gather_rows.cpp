@@ -71,8 +71,12 @@ void gather_rows(const ::brotensor::Tensor& X,
     const int32_t* Ip = static_cast<const int32_t*>(Idx.data);
     float* Yp = Y.host_f32_mut();
 
+    const int R_src = X.rows;
     for (int m = 0; m < M; ++m) {
         const int r = Ip[m];
+        if (r < 0 || r >= R_src) {
+            fail(op, "index out of range");
+        }
         std::memcpy(Yp + static_cast<long>(m) * C,
                     Xp + static_cast<long>(r) * C,
                     static_cast<size_t>(C) * sizeof(float));
@@ -94,7 +98,10 @@ void scatter_rows_add(const ::brotensor::Tensor& dY,
     if (dX.rows != R || dX.cols != C || dX.dtype != Dtype::FP32) {
         dX.resize(R, C, Dtype::FP32);
     }
-    if (R == 0 || C == 0) return;
+    if (R == 0 || C == 0) {
+        if (M > 0 && C > 0) fail(op, "index out of range (R == 0)");
+        return;
+    }
 
     const float* dYp = dY.host_f32();
     const int32_t* Ip = static_cast<const int32_t*>(Idx.data);
@@ -105,6 +112,9 @@ void scatter_rows_add(const ::brotensor::Tensor& dY,
 
     for (int m = 0; m < M; ++m) {
         const int r = Ip[m];
+        if (r < 0 || r >= R) {
+            fail(op, "index out of range");
+        }
         const float* src = dYp + static_cast<long>(m) * C;
         float* dst = dXp + static_cast<long>(r) * C;
         for (int c = 0; c < C; ++c) dst[c] += src[c];
@@ -128,8 +138,12 @@ void scatter_rows(const ::brotensor::Tensor& Y,
     const int32_t* Ip = static_cast<const int32_t*>(Idx.data);
     float* Xp = X.host_f32_mut();
 
+    const int R_dst = X.rows;
     for (int m = 0; m < M; ++m) {
         const int r = Ip[m];
+        if (r < 0 || r >= R_dst) {
+            fail(op, "index out of range");
+        }
         std::memcpy(Xp + static_cast<long>(r) * C,
                     Yp + static_cast<long>(m) * C,
                     static_cast<size_t>(C) * sizeof(float));

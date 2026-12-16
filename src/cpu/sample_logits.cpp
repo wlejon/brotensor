@@ -106,6 +106,53 @@ inline float philox_uniform(uint64_t key64, uint64_t substream) {
     return static_cast<float>(ctr[0] >> 8) / 16777216.0f;  // top 24 bits
 }
 
+inline bool prob_prefers(const std::vector<float>& prob, int a, int b) {
+    const float pa = prob[a], pb = prob[b];
+    const bool na = std::isnan(pa), nb = std::isnan(pb);
+    if (na != nb) return !na;
+    if (na) return a < b;
+    return pa > pb || (pa == pb && a < b);
+}
+
+inline void logits_row_to_probs(const float* row, int V, float temperature,
+                                std::vector<float>& prob) {
+    float max_logit = -3.4028235e38f;
+    bool has_finite = false;
+    bool has_pos_inf = false;
+    for (int v = 0; v < V; ++v) {
+        const float s = row[v] / temperature;
+        if (std::isnan(s)) continue;
+        if (std::isinf(s)) {
+            if (s > 0.0f) has_pos_inf = true;
+            continue;
+        }
+        if (!has_finite || s > max_logit) {
+            max_logit = s;
+            has_finite = true;
+        }
+    }
+    double sum = 0.0;
+    if (has_pos_inf) {
+        for (int v = 0; v < V; ++v) {
+            const float s = row[v] / temperature;
+            const float e = (std::isinf(s) && s > 0.0f) ? 1.0f : 0.0f;
+            prob[v] = e;
+            sum += e;
+        }
+    } else if (has_finite) {
+        for (int v = 0; v < V; ++v) {
+            const float s = row[v] / temperature;
+            const float e = std::isfinite(s) ? std::exp(s - max_logit) : 0.0f;
+            prob[v] = std::isfinite(e) ? e : 0.0f;
+            sum += prob[v];
+        }
+    } else {
+        for (int v = 0; v < V; ++v) prob[v] = 0.0f;
+    }
+    const float inv_sum = (sum > 0.0) ? static_cast<float>(1.0 / sum) : 0.0f;
+    for (int v = 0; v < V; ++v) prob[v] *= inv_sum;
+}
+
 } // namespace
 
 // ─── sample_logits ──────────────────────────────────────────────────────────
@@ -116,13 +163,13 @@ void sample_logits(const ::brotensor::Tensor& logits, float temperature,
     if (logits.dtype != ::brotensor::Dtype::FP32) {
         fail("sample_logits", "logits must be FP32 (CPU backend is FP32-only)");
     }
-    if (temperature < 0.0f) {
+    if (std::isnan(temperature) || temperature < 0.0f) {
         fail("sample_logits", "temperature must be >= 0");
     }
     if (top_k < 0) {
         fail("sample_logits", "top_k must be >= 0");
     }
-    if (top_p < 0.0f) {
+    if (std::isnan(top_p) || top_p < 0.0f) {
         fail("sample_logits", "top_p must be >= 0");
     }
 
@@ -161,20 +208,7 @@ void sample_logits(const ::brotensor::Tensor& logits, float temperature,
         }
 
         // ── 1. temperature scale + 2. softmax (numerically stable). ──
-        float max_logit = -3.4028235e38f;
-        for (int v = 0; v < V; ++v) {
-            const float s = row[v] / temperature;
-            if (s > max_logit) max_logit = s;
-        }
-        double sum = 0.0;
-        for (int v = 0; v < V; ++v) {
-            const float s = row[v] / temperature;
-            const float e = std::exp(s - max_logit);
-            prob[v] = e;
-            sum += e;
-        }
-        const float inv_sum = (sum > 0.0) ? static_cast<float>(1.0 / sum) : 0.0f;
-        for (int v = 0; v < V; ++v) prob[v] *= inv_sum;
+        logits_row_to_probs(row, V, temperature, prob);
 
         // ── 3. top-k filter: keep the top_k highest-probability tokens. ──
         // Only the top `bound` entries are ever consulted below (top-p can
@@ -188,10 +222,7 @@ void sample_logits(const ::brotensor::Tensor& logits, float temperature,
 
         for (int v = 0; v < V; ++v) order[v] = v;
         std::partial_sort(order.begin(), order.begin() + bound, order.end(),
-                          [&](int a, int b) {
-                              return prob[a] > prob[b] ||
-                                     (prob[a] == prob[b] && a < b);
-                          });
+                          [&](int a, int b) { return prob_prefers(prob, a, b); });
 
         int keep = bound;
 
@@ -249,9 +280,9 @@ void sample_logits_into(const ::brotensor::Tensor& logits, float temperature,
     if (logits.dtype != ::brotensor::Dtype::FP32) {
         fail(op, "logits must be FP32 (CPU backend is FP32-only)");
     }
-    if (temperature < 0.0f) fail(op, "temperature must be >= 0");
+    if (std::isnan(temperature) || temperature < 0.0f) fail(op, "temperature must be >= 0");
     if (top_k < 0)          fail(op, "top_k must be >= 0");
-    if (top_p < 0.0f)       fail(op, "top_p must be >= 0");
+    if (std::isnan(top_p) || top_p < 0.0f) fail(op, "top_p must be >= 0");
 
     const int N = logits.rows;
     const int V = logits.cols;
@@ -297,20 +328,7 @@ void sample_logits_into(const ::brotensor::Tensor& logits, float temperature,
             continue;
         }
 
-        float max_logit = -3.4028235e38f;
-        for (int v = 0; v < V; ++v) {
-            const float s = row[v] / temperature;
-            if (s > max_logit) max_logit = s;
-        }
-        double sum = 0.0;
-        for (int v = 0; v < V; ++v) {
-            const float s = row[v] / temperature;
-            const float e = std::exp(s - max_logit);
-            prob[v] = e;
-            sum += e;
-        }
-        const float inv_sum = (sum > 0.0) ? static_cast<float>(1.0 / sum) : 0.0f;
-        for (int v = 0; v < V; ++v) prob[v] *= inv_sum;
+        logits_row_to_probs(row, V, temperature, prob);
 
         // See the matching comment in sample_logits() above: bound to the
         // number of entries top-p/top-k can ever consult, and break ties by
@@ -320,10 +338,7 @@ void sample_logits_into(const ::brotensor::Tensor& logits, float temperature,
 
         for (int v = 0; v < V; ++v) order[v] = v;
         std::partial_sort(order.begin(), order.begin() + bound, order.end(),
-                          [&](int a, int b) {
-                              return prob[a] > prob[b] ||
-                                     (prob[a] == prob[b] && a < b);
-                          });
+                          [&](int a, int b) { return prob_prefers(prob, a, b); });
 
         int keep = bound;
 

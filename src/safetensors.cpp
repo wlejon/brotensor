@@ -524,25 +524,51 @@ const TensorView& File::get(std::string_view name) const {
 
 // ─── Upload ────────────────────────────────────────────────────────────────
 
-void upload(const TensorView& view, int rows, int cols, brotensor::Tensor& dst) {
+namespace {
+
+std::size_t checked_upload_bytes(const TensorView& view, int rows, int cols,
+                                 const char* who) {
     if (rows <= 0 || cols <= 0) {
-        throw std::runtime_error("safetensors::upload: rows/cols must be positive");
+        throw std::runtime_error(std::string(who) + ": rows/cols must be positive");
     }
-    const std::size_t expected =
-        static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols) *
-        static_cast<std::size_t>(dtype_size_bytes(view.dtype));
+    const std::size_t dsz = static_cast<std::size_t>(dtype_size_bytes(view.dtype));
+    const std::size_t n = static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols);
+    if (dsz == 0 || n > std::numeric_limits<std::size_t>::max() / dsz) {
+        throw std::runtime_error(
+            std::string(who) + ": byte count overflow for tensor '" + view.name + "'");
+    }
+    const std::size_t expected = n * dsz;
     if (expected != view.nbytes) {
         throw std::runtime_error(
-            "safetensors::upload: byte count mismatch for tensor '" + view.name + "'");
+            std::string(who) + ": byte count mismatch for tensor '" + view.name + "'");
     }
+    if (view.nbytes > 0 && !view.data) {
+        throw std::runtime_error(
+            std::string(who) + ": null data pointer for tensor '" + view.name + "'");
+    }
+    return n;
+}
+
+template <typename T>
+inline T read_unaligned(const uint8_t* p, std::size_t idx) noexcept {
+    T v;
+    std::memcpy(&v, p + idx * sizeof(T), sizeof(T));
+    return v;
+}
+
+}  // namespace
+
+void upload(const TensorView& view, int rows, int cols, brotensor::Tensor& dst) {
+    checked_upload_bytes(view, rows, cols, "safetensors::upload");
     if (view.dtype == Dtype::F32) {
-        dst = brotensor::Tensor::from_host(reinterpret_cast<const float*>(view.data), rows, cols);
+        dst = brotensor::Tensor::from_raw_bytes_on(
+            brotensor::default_device(), view.data, rows, cols, brotensor::Dtype::FP32, view.nbytes);
     } else if (view.dtype == Dtype::F16) {
-        dst = brotensor::Tensor::from_host_fp16(
-            reinterpret_cast<const uint16_t*>(view.data), rows, cols);
+        dst = brotensor::Tensor::from_raw_bytes_on(
+            brotensor::default_device(), view.data, rows, cols, brotensor::Dtype::FP16, view.nbytes);
     } else if (view.dtype == Dtype::BF16) {
-        dst = brotensor::Tensor::from_host_bf16(
-            reinterpret_cast<const uint16_t*>(view.data), rows, cols);
+        dst = brotensor::Tensor::from_raw_bytes_on(
+            brotensor::default_device(), view.data, rows, cols, brotensor::Dtype::BF16, view.nbytes);
     } else {
         throw std::runtime_error(
             std::string("safetensors::upload: unsupported dtype ") +
@@ -551,23 +577,14 @@ void upload(const TensorView& view, int rows, int cols, brotensor::Tensor& dst) 
 }
 
 void upload_fp16(const TensorView& view, int rows, int cols, brotensor::Tensor& dst) {
-    if (rows <= 0 || cols <= 0) {
-        throw std::runtime_error("safetensors::upload_fp16: rows/cols must be positive");
-    }
-    const std::size_t n = static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols);
-    const std::size_t expected = n * static_cast<std::size_t>(dtype_size_bytes(view.dtype));
-    if (expected != view.nbytes) {
-        throw std::runtime_error(
-            "safetensors::upload_fp16: byte count mismatch for tensor '" + view.name + "'");
-    }
+    const std::size_t n = checked_upload_bytes(view, rows, cols, "safetensors::upload_fp16");
     if (view.dtype == Dtype::F16) {
-        dst = brotensor::Tensor::from_host_fp16(
-            reinterpret_cast<const uint16_t*>(view.data), rows, cols);
+        dst = brotensor::Tensor::from_raw_bytes_on(
+            brotensor::default_device(), view.data, rows, cols, brotensor::Dtype::FP16, view.nbytes);
     } else if (view.dtype == Dtype::F32) {
-        const float* src = reinterpret_cast<const float*>(view.data);
         std::vector<uint16_t> tmp(n);
         for (std::size_t i = 0; i < n; ++i) {
-            tmp[i] = brotensor::fp32_to_fp16_bits(src[i]);
+            tmp[i] = brotensor::fp32_to_fp16_bits(read_unaligned<float>(view.data, i));
         }
         dst = brotensor::Tensor::from_host_fp16(tmp.data(), rows, cols);
     } else {
@@ -579,15 +596,7 @@ void upload_fp16(const TensorView& view, int rows, int cols, brotensor::Tensor& 
 
 void upload_as(const TensorView& view, int rows, int cols,
                brotensor::Dtype want, brotensor::Tensor& dst) {
-    if (rows <= 0 || cols <= 0) {
-        throw std::runtime_error("safetensors::upload_as: rows/cols must be positive");
-    }
-    const std::size_t n = static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols);
-    const std::size_t expected = n * static_cast<std::size_t>(dtype_size_bytes(view.dtype));
-    if (expected != view.nbytes) {
-        throw std::runtime_error(
-            "safetensors::upload_as: byte count mismatch for tensor '" + view.name + "'");
-    }
+    const std::size_t n = checked_upload_bytes(view, rows, cols, "safetensors::upload_as");
     if (view.dtype != Dtype::F16 && view.dtype != Dtype::F32 &&
         view.dtype != Dtype::BF16) {
         throw std::runtime_error(
@@ -595,22 +604,17 @@ void upload_as(const TensorView& view, int rows, int cols,
             dtype_name(view.dtype) + " for tensor '" + view.name + "'");
     }
 
-    // Decode any source element to FP32.
-    const float*    src32 = reinterpret_cast<const float*>(view.data);
-    const uint16_t* src16 = reinterpret_cast<const uint16_t*>(view.data);
-
     // GPU fast path: when the on-disk dtype differs from the compute dtype
     // (e.g. BF16 checkpoints with an FP16 compute policy), upload the raw bytes
     // at the source dtype and cast on-device. The host convert-then-upload path
     // below is a single-threaded scalar loop over every element — for a 2.6B-param
     // encoder that is ~13 s, versus a ~0.1 s device cast after the same H2D copy.
     if (brotensor::default_device() != brotensor::Device::CPU) {
-        brotensor::Tensor raw;
-        switch (view.dtype) {
-            case Dtype::F32:  raw = brotensor::Tensor::from_host(src32, rows, cols); break;
-            case Dtype::F16:  raw = brotensor::Tensor::from_host_fp16(src16, rows, cols); break;
-            default:          raw = brotensor::Tensor::from_host_bf16(src16, rows, cols); break;
-        }
+        brotensor::Dtype src_dt = brotensor::Dtype::BF16;
+        if (view.dtype == Dtype::F32) src_dt = brotensor::Dtype::FP32;
+        else if (view.dtype == Dtype::F16) src_dt = brotensor::Dtype::FP16;
+        brotensor::Tensor raw = brotensor::Tensor::from_raw_bytes_on(
+            brotensor::default_device(), view.data, rows, cols, src_dt, view.nbytes);
         if (raw.dtype == want) {
             dst = std::move(raw);
         } else {
@@ -620,16 +624,17 @@ void upload_as(const TensorView& view, int rows, int cols,
     }
     auto at_f32 = [&](std::size_t i) -> float {
         switch (view.dtype) {
-            case Dtype::F32:  return src32[i];
-            case Dtype::F16:  return brotensor::fp16_bits_to_fp32(src16[i]);
-            default:          return brotensor::bf16_bits_to_fp32(src16[i]);
+            case Dtype::F32:  return read_unaligned<float>(view.data, i);
+            case Dtype::F16:  return brotensor::fp16_bits_to_fp32(read_unaligned<uint16_t>(view.data, i));
+            default:          return brotensor::bf16_bits_to_fp32(read_unaligned<uint16_t>(view.data, i));
         }
     };
 
     switch (want) {
         case brotensor::Dtype::FP32: {
             if (view.dtype == Dtype::F32) {
-                dst = brotensor::Tensor::from_host(src32, rows, cols);
+                dst = brotensor::Tensor::from_raw_bytes_on(
+                    brotensor::default_device(), view.data, rows, cols, brotensor::Dtype::FP32, view.nbytes);
                 return;
             }
             std::vector<float> tmp(n);
@@ -639,7 +644,8 @@ void upload_as(const TensorView& view, int rows, int cols,
         }
         case brotensor::Dtype::FP16: {
             if (view.dtype == Dtype::F16) {
-                dst = brotensor::Tensor::from_host_fp16(src16, rows, cols);
+                dst = brotensor::Tensor::from_raw_bytes_on(
+                    brotensor::default_device(), view.data, rows, cols, brotensor::Dtype::FP16, view.nbytes);
                 return;
             }
             std::vector<uint16_t> tmp(n);
@@ -651,7 +657,8 @@ void upload_as(const TensorView& view, int rows, int cols,
         }
         case brotensor::Dtype::BF16: {
             if (view.dtype == Dtype::BF16) {
-                dst = brotensor::Tensor::from_host_bf16(src16, rows, cols);
+                dst = brotensor::Tensor::from_raw_bytes_on(
+                    brotensor::default_device(), view.data, rows, cols, brotensor::Dtype::BF16, view.nbytes);
                 return;
             }
             std::vector<uint16_t> tmp(n);

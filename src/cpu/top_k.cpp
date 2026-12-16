@@ -22,6 +22,7 @@
 #include <brotensor/tensor.h>
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -43,9 +44,12 @@ inline void check_fp32(const ::brotensor::Tensor& t,
 }
 
 // "(a, idx_a) precedes (b, idx_b)" in our descending-value, ascending-index
-// ordering. Returns true iff a is strictly preferable to b (i.e. should
-// appear earlier in the output).
+// ordering. Strict total order even when inputs contain NaN (NaNs sort last).
 inline bool prefers(float a, int idx_a, float b, int idx_b) {
+    const bool na = std::isnan(a);
+    const bool nb = std::isnan(b);
+    if (na != nb) return !na;
+    if (na) return idx_a < idx_b;
     if (a != b) return a > b;
     return idx_a < idx_b;
 }

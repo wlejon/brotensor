@@ -208,8 +208,19 @@ inline uint64_t readSeedValue(bronze::Value v, uint64_t def, const char* label =
         if (!std::isfinite(d)) {
             bronze::embed::throwRangeError(std::string(label) + ": seed must be finite");
         }
-        return d >= 0.0 ? static_cast<uint64_t>(d)
-                        : static_cast<uint64_t>(static_cast<int64_t>(d));
+        // Bound before integer cast to avoid float-cast-overflow UB.
+        constexpr double kMaxU64 = 18446744073709551616.0;  // 2^64
+        constexpr double kMinI64 = -9223372036854775808.0;  // -2^63
+        if (d >= 0.0) {
+            if (d >= kMaxU64) {
+                bronze::embed::throwRangeError(std::string(label) + ": seed out of uint64 range");
+            }
+            return static_cast<uint64_t>(d);
+        }
+        if (d < kMinI64) {
+            bronze::embed::throwRangeError(std::string(label) + ": seed out of int64 range");
+        }
+        return static_cast<uint64_t>(static_cast<int64_t>(d));
     }
     bronze::embed::throwTypeError(std::string(label) + ": seed must be a number or BigInt");
 }

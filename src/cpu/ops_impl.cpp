@@ -24,12 +24,17 @@ void linear_forward(const ::brotensor::Tensor& W, const ::brotensor::Tensor& b,
                     const ::brotensor::Tensor& x, ::brotensor::Tensor& y) {
     const int out = W.rows;
     const int in  = W.cols;
-    assert(x.size() == in);
-    assert(b.size() == out);
+    if (static_cast<std::int64_t>(x.rows) * x.cols != in) {
+        throw std::runtime_error("linear_forward: x size != W.cols");
+    }
+    if (static_cast<std::int64_t>(b.rows) * b.cols != out) {
+        throw std::runtime_error("linear_forward: b size != W.rows");
+    }
 
     if (y.rows != out || y.cols != 1 || y.dtype != ::brotensor::Dtype::FP32) {
         y.resize(out, 1, ::brotensor::Dtype::FP32);
     }
+    if (out == 0) return;
 
     const float* Wp = W.host_f32();
     const float* xp = x.host_f32();
@@ -50,14 +55,23 @@ void linear_backward(const ::brotensor::Tensor& W, const ::brotensor::Tensor& x,
                      ::brotensor::Tensor& dB) {
     const int out = W.rows;
     const int in  = W.cols;
-    assert(x.size() == in);
-    assert(dY.size() == out);
-    assert(dW.rows == out && dW.cols == in);
-    assert(dB.size() == out);
+    if (static_cast<std::int64_t>(x.rows) * x.cols != in) {
+        throw std::runtime_error("linear_backward: x size != W.cols");
+    }
+    if (static_cast<std::int64_t>(dY.rows) * dY.cols != out) {
+        throw std::runtime_error("linear_backward: dY size != W.rows");
+    }
+    if (dW.rows != out || dW.cols != in) {
+        throw std::runtime_error("linear_backward: dW shape != W shape");
+    }
+    if (static_cast<std::int64_t>(dB.rows) * dB.cols != out) {
+        throw std::runtime_error("linear_backward: dB size != W.rows");
+    }
 
     if (dX.size() != in || dX.dtype != ::brotensor::Dtype::FP32) {
         dX.resize(in, 1, ::brotensor::Dtype::FP32);
     }
+    if (out == 0 && in == 0) return;
 
     const float* Wp  = W.host_f32();
     const float* xp  = x.host_f32();
@@ -102,6 +116,9 @@ void relu_forward(const ::brotensor::Tensor& x, ::brotensor::Tensor& y) {
 
 void relu_backward(const ::brotensor::Tensor& x, const ::brotensor::Tensor& dY,
                    ::brotensor::Tensor& dX) {
+    if (static_cast<std::int64_t>(dY.rows) * dY.cols != static_cast<std::int64_t>(x.rows) * x.cols) {
+        throw std::runtime_error("relu_backward: dY size != x size");
+    }
     ensure_match(x, dX);
     const int n = x.size();
     const float* xp  = x.host_f32();
@@ -120,6 +137,9 @@ void tanh_forward(const ::brotensor::Tensor& x, ::brotensor::Tensor& y) {
 
 void tanh_backward(const ::brotensor::Tensor& y, const ::brotensor::Tensor& dY,
                    ::brotensor::Tensor& dX) {
+    if (static_cast<std::int64_t>(dY.rows) * dY.cols != static_cast<std::int64_t>(y.rows) * y.cols) {
+        throw std::runtime_error("tanh_backward: dY size != y size");
+    }
     ensure_match(y, dX);
     const int n = y.size();
     const float* yp  = y.host_f32();
@@ -144,6 +164,9 @@ void sigmoid_forward(const ::brotensor::Tensor& x, ::brotensor::Tensor& y) {
 
 void sigmoid_backward(const ::brotensor::Tensor& y, const ::brotensor::Tensor& dY,
                       ::brotensor::Tensor& dX) {
+    if (static_cast<std::int64_t>(dY.rows) * dY.cols != static_cast<std::int64_t>(y.rows) * y.cols) {
+        throw std::runtime_error("sigmoid_backward: dY size != y size");
+    }
     ensure_match(y, dX);
     const int n = y.size();
     const float* yp  = y.host_f32();
@@ -181,8 +204,15 @@ void softmax_forward(const ::brotensor::Tensor& logits, ::brotensor::Tensor& pro
 
 void softmax_rows_forward(const ::brotensor::Tensor& X, ::brotensor::Tensor& Y,
                           int rows, int cols) {
+    if (rows < 0 || cols < 0) {
+        throw std::runtime_error("softmax_rows_forward: negative rows or cols");
+    }
+    if (static_cast<std::int64_t>(rows) * cols > static_cast<std::int64_t>(X.rows) * X.cols) {
+        throw std::runtime_error("softmax_rows_forward: rows*cols exceeds X storage");
+    }
     if (Y.rows != X.rows || Y.cols != X.cols || Y.dtype != X.dtype)
         Y.resize(X.rows, X.cols, X.dtype);
+    if (rows == 0 || cols == 0) return;
     const float* xp = X.host_f32();
     float* yp = Y.host_f32_mut();
     for (int r = 0; r < rows; ++r) {
@@ -203,6 +233,9 @@ void softmax_rows_forward(const ::brotensor::Tensor& X, ::brotensor::Tensor& Y,
 void softmax_backward(const ::brotensor::Tensor& probs,
                       const ::brotensor::Tensor& dProbs,
                       ::brotensor::Tensor& dLogits) {
+    if (static_cast<std::int64_t>(dProbs.rows) * dProbs.cols != static_cast<std::int64_t>(probs.rows) * probs.cols) {
+        throw std::runtime_error("softmax_backward: dProbs size != probs size");
+    }
     ensure_match(probs, dLogits);
     const int n = probs.size();
     const float* pp = probs.host_f32();
@@ -254,6 +287,9 @@ float softmax_xent(const ::brotensor::Tensor& logits,
                    const ::brotensor::Tensor& target,
                    ::brotensor::Tensor& probs, ::brotensor::Tensor& dLogits,
                    const float* mask) {
+    if (static_cast<std::int64_t>(target.rows) * target.cols != static_cast<std::int64_t>(logits.rows) * logits.cols) {
+        throw std::runtime_error("softmax_xent: target size != logits size");
+    }
     ensure_match(logits, probs);
     ensure_match(logits, dLogits);
     return softmax_xent_segment(logits.host_f32(), target.host_f32(),
@@ -273,7 +309,10 @@ float mse_scalar(float pred, float target, float& dPred) {
 
 void add_inplace(::brotensor::Tensor& y, const ::brotensor::Tensor& x) {
     const int n = y.size();
-    assert(x.size() == n);
+    if (static_cast<std::int64_t>(x.rows) * x.cols != static_cast<std::int64_t>(y.rows) * y.cols) {
+        throw std::runtime_error("add_inplace: shape mismatch");
+    }
+    if (n == 0) return;
     const float* xp = x.host_f32();
     float* yp = y.host_f32_mut();
     for (int i = 0; i < n; ++i) yp[i] += xp[i];
@@ -281,12 +320,23 @@ void add_inplace(::brotensor::Tensor& y, const ::brotensor::Tensor& x) {
 
 void add_scalar_inplace(::brotensor::Tensor& y, float s) {
     const int n = y.size();
+    if (n == 0) return;
     float* yp = y.host_f32_mut();
     for (int i = 0; i < n; ++i) yp[i] += s;
 }
 
 void add_channel_bias_inplace(::brotensor::Tensor& y, const ::brotensor::Tensor& bias,
                               int C, int L) {
+    if (C < 0 || L < 0) {
+        throw std::runtime_error("add_channel_bias_inplace: negative C or L");
+    }
+    if (static_cast<std::int64_t>(bias.rows) * bias.cols < C) {
+        throw std::runtime_error("add_channel_bias_inplace: bias size < C");
+    }
+    if (static_cast<std::int64_t>(C) * L > static_cast<std::int64_t>(y.rows) * y.cols) {
+        throw std::runtime_error("add_channel_bias_inplace: C*L exceeds y storage");
+    }
+    if (C == 0 || L == 0) return;
     float* yp = y.host_f32_mut();
     const float* bp = bias.host_f32();
     for (int c = 0; c < C; ++c) {
@@ -313,9 +363,10 @@ static inline float u01(uint64_t& s) {
 }
 
 void xavier_init(::brotensor::Tensor& W, uint64_t& rng_state) {
+    const int n = W.size();
+    if (n == 0) return;
     // fan-in = cols, fan-out = rows ; limit = sqrt(6 / (in + out))
     const float limit = std::sqrt(6.0f / static_cast<float>(W.rows + W.cols));
-    const int n = W.size();
     float* wp = W.host_f32_mut();
     for (int i = 0; i < n; ++i) {
         const float u = u01(rng_state);       // [0,1)
@@ -327,8 +378,13 @@ void xavier_init(::brotensor::Tensor& W, uint64_t& rng_state) {
 
 void sgd_step(::brotensor::Tensor& param, ::brotensor::Tensor& grad,
               ::brotensor::Tensor& velocity, float lr, float momentum) {
-    const int n = param.size();
-    assert(grad.size() == n && velocity.size() == n);
+    const std::int64_t n64 = static_cast<std::int64_t>(param.rows) * param.cols;
+    if (static_cast<std::int64_t>(grad.rows) * grad.cols != n64 ||
+        static_cast<std::int64_t>(velocity.rows) * velocity.cols != n64) {
+        throw std::runtime_error("sgd_step: shape mismatch");
+    }
+    if (n64 == 0) return;
+    const int n = static_cast<int>(n64);
     float* p = param.host_f32_mut();
     const float* g = grad.host_f32();
     float* v = velocity.host_f32_mut();
@@ -342,8 +398,17 @@ void sgd_step(::brotensor::Tensor& param, ::brotensor::Tensor& grad,
 void adam_step(::brotensor::Tensor& param, const ::brotensor::Tensor& grad,
                ::brotensor::Tensor& m, ::brotensor::Tensor& v,
                float lr, float beta1, float beta2, float eps, int step) {
-    const int n = param.size();
-    assert(grad.size() == n && m.size() == n && v.size() == n);
+    if (step <= 0) {
+        throw std::runtime_error("adam_step: step must be >= 1");
+    }
+    const std::int64_t n64 = static_cast<std::int64_t>(param.rows) * param.cols;
+    if (static_cast<std::int64_t>(grad.rows) * grad.cols != n64 ||
+        static_cast<std::int64_t>(m.rows) * m.cols != n64 ||
+        static_cast<std::int64_t>(v.rows) * v.cols != n64) {
+        throw std::runtime_error("adam_step: shape mismatch");
+    }
+    if (n64 == 0) return;
+    const int n = static_cast<int>(n64);
     const float inv_bc1 = 1.0f / (1.0f - std::pow(beta1, static_cast<float>(step)));
     const float inv_bc2 = 1.0f / (1.0f - std::pow(beta2, static_cast<float>(step)));
     float* p = param.host_f32_mut();
@@ -387,6 +452,10 @@ void layernorm_forward(const ::brotensor::Tensor& x,
         xhat.resize(x.rows, x.cols, ::brotensor::Dtype::FP32);
     }
     if (n == 0) { mean_out = 0.0f; rstd_out = 0.0f; return; }
+    if (static_cast<std::int64_t>(gamma.rows) * gamma.cols != n ||
+        static_cast<std::int64_t>(beta.rows) * beta.cols != n) {
+        throw std::runtime_error("layernorm_forward: gamma/beta size != x size");
+    }
 
     const float* xp = x.host_f32();
     const float* gp = gamma.host_f32();
@@ -429,6 +498,12 @@ void layernorm_backward(const ::brotensor::Tensor& dY,
         dX.resize(dY.rows, dY.cols, ::brotensor::Dtype::FP32);
     }
     if (n == 0) return;
+    if (static_cast<std::int64_t>(xhat.rows) * xhat.cols != n ||
+        static_cast<std::int64_t>(gamma.rows) * gamma.cols != n ||
+        static_cast<std::int64_t>(dGamma.rows) * dGamma.cols != n ||
+        static_cast<std::int64_t>(dBeta.rows) * dBeta.cols != n) {
+        throw std::runtime_error("layernorm_backward: operand size mismatch");
+    }
 
     const float* dYp = dY.host_f32();
     const float* xhp = xhat.host_f32();

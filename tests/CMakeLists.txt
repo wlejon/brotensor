@@ -131,6 +131,7 @@ endif()
 endif() # BROTENSOR_API_COMPILED_JS
 
 brotensor_add_test(brotensor_test_cpu_ops test_cpu_ops.cpp)
+brotensor_add_test(brotensor_test_adversarial test_adversarial.cpp)
 brotensor_add_test(brotensor_test_dispatch test_dispatch.cpp)
 brotensor_add_test(brotensor_test_kernel_interop test_kernel_interop.cpp)
 if(TARGET brass AND BRASS_WITH_SPIRV)

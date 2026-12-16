@@ -117,7 +117,11 @@ void moe_route(const ::brotensor::Tensor& L, int E, int k, bool normalize, ::bro
         const float* lr = l + static_cast<long long>(r) * L.cols;
         for (int e = 0; e < E; ++e) order[static_cast<std::size_t>(e)] = e;
         std::partial_sort(order.begin(), order.begin() + k, order.end(), [&](int a, int b) {
-            return lr[a] > lr[b] || (lr[a] == lr[b] && a < b);
+            const float va = lr[a], vb = lr[b];
+            const bool na = std::isnan(va), nb = std::isnan(vb);
+            if (na != nb) return !na;
+            if (na) return a < b;
+            return va > vb || (va == vb && a < b);
         });
         const float m = lr[order[0]];
         double all = 0.0, sel = 0.0;
@@ -210,28 +214,44 @@ void quantize_gguf(const ::brotensor::Tensor& X, Dtype q, ::brotensor::Tensor& Y
 
 void qsa_select(const ::brotensor::Tensor& Scores, const ::brotensor::Tensor& Pos, int ratio, int k,
                 ::brotensor::Tensor& Idx) {
-    const int R = Scores.rows, G = Scores.cols, ncol = k * ratio + ratio - 1;
+    const int64_t ncol64 = static_cast<int64_t>(k) * ratio + ratio - 1;
+    if (ncol64 < 0 || ncol64 > INT32_MAX) {
+        throw std::runtime_error("qsa_select: k*ratio + ratio - 1 overflows int");
+    }
+    const int R = Scores.rows, G = Scores.cols, ncol = static_cast<int>(ncol64);
     if (Idx.rows != R || Idx.cols != ncol || Idx.dtype != Dtype::INT32) Idx.resize(R, ncol, Dtype::INT32);
+    if (R == 0) return;
     const float* s = Scores.host_f32();
     const int32_t pos0 = *static_cast<const int32_t*>(Pos.data);
+    if (pos0 < 0) {
+        throw std::runtime_error("qsa_select: negative start position");
+    }
     auto* idx = static_cast<int32_t*>(Idx.data);
     std::vector<int> order;
     for (int r = 0; r < R; ++r) {
-        const int pos = pos0 + r, cg = (pos + 1) / ratio, cgv = std::min(cg, G);
+        const int64_t pos = static_cast<int64_t>(pos0) + r;
+        const int64_t cg = (pos + 1) / ratio;
+        const int cgv = static_cast<int>(std::min<int64_t>(cg, G));
         int32_t* o = idx + static_cast<long long>(r) * ncol;
         std::fill(o, o + ncol, -1);
         order.resize(static_cast<std::size_t>(cgv));
         for (int g = 0; g < cgv; ++g) order[static_cast<std::size_t>(g)] = g;
         if (cgv > k) {
             const float* sr = s + static_cast<long long>(r) * G;
-            std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return sr[a] > sr[b]; });
+            std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+                const float va = sr[a], vb = sr[b];
+                const bool na = std::isnan(va), nb = std::isnan(vb);
+                if (na != nb) return !na;
+                if (na) return false;
+                return va > vb;
+            });
             order.resize(static_cast<std::size_t>(k));
             std::sort(order.begin(), order.end());
         }
         for (std::size_t i = 0; i < order.size(); ++i)
             for (int t = 0; t < ratio; ++t) o[i * ratio + t] = order[i] * ratio + t;
         for (int t = 0; t < ratio - 1; ++t)
-            if (cg * ratio + t <= pos) o[k * ratio + t] = cg * ratio + t;
+            if (cg * ratio + t <= pos) o[k * ratio + t] = static_cast<int32_t>(cg * ratio + t);
     }
 }
 
@@ -253,6 +273,7 @@ void attention_indexed(const ::brotensor::Tensor& Q, const ::brotensor::Tensor& 
             for (int j = 0; j < n; ++j) {
                 const int id = idx[static_cast<long long>(r) * n + j];
                 if (id < 0) continue;
+                if (id >= K.rows) throw std::runtime_error("attention_indexed: index out of range");
                 double d = 0.0;
                 for (int e = 0; e < hd; ++e) d += static_cast<double>(qr[e]) * k[static_cast<long long>(id) * ldk + kof + e];
                 p[static_cast<std::size_t>(j)] = d * scale;
@@ -271,7 +292,7 @@ void attention_indexed(const ::brotensor::Tensor& Q, const ::brotensor::Tensor& 
                     const int id = idx[static_cast<long long>(r) * n + j];
                     if (id >= 0) acc += p[static_cast<std::size_t>(j)] * v[static_cast<long long>(id) * ldk + kof + e];
                 }
-                orow[e] = static_cast<float>(acc / l);
+                orow[e] = l > 0.0 ? static_cast<float>(acc / l) : 0.0f;
             }
         }
 }

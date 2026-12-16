@@ -19,6 +19,8 @@
 
 #include <brotensor/tensor.h>
 
+#include <climits>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 
@@ -79,6 +81,20 @@ inline void check_args(const char* op,
     }
 }
 
+inline int checked_add3(const char* op, int a, int b, int c) {
+    const int64_t s = static_cast<int64_t>(a) + b + c;
+    if (s > INT_MAX) fail(op, "padded dimension overflows int");
+    return static_cast<int>(s);
+}
+
+inline int checked_mul3(const char* op, int a, int b, int c) {
+    const int64_t ab = static_cast<int64_t>(a) * b;
+    if (ab > INT_MAX) fail(op, "dimension product overflows int");
+    const int64_t abc = ab * c;
+    if (abc > INT_MAX) fail(op, "dimension product overflows int");
+    return static_cast<int>(abc);
+}
+
 } // namespace
 
 // ─── pad2d_forward ─────────────────────────────────────────────────────────
@@ -91,12 +107,13 @@ void pad2d_forward(const ::brotensor::Tensor& X,
     const char* op = "pad2d_forward";
     check_fp32(X, op, "X");
     check_args(op, N, C, H, W, pad_top, pad_bottom, pad_left, pad_right, mode);
-    if (X.rows != N || X.cols != C * H * W) {
+    const int cols_in = checked_mul3(op, C, H, W);
+    if (X.rows != N || X.cols != cols_in) {
         fail(op, "X shape must be (N, C*H*W)");
     }
-    const int H_pad = H + pad_top + pad_bottom;
-    const int W_pad = W + pad_left + pad_right;
-    const int cols_out = C * H_pad * W_pad;
+    const int H_pad = checked_add3(op, H, pad_top, pad_bottom);
+    const int W_pad = checked_add3(op, W, pad_left, pad_right);
+    const int cols_out = checked_mul3(op, C, H_pad, W_pad);
     if (Y.rows != N || Y.cols != cols_out || Y.dtype != Dtype::FP32) {
         Y.resize(N, cols_out, Dtype::FP32);
     }
@@ -139,12 +156,13 @@ void pad2d_backward(const ::brotensor::Tensor& dY,
     const char* op = "pad2d_backward";
     check_fp32(dY, op, "dY");
     check_args(op, N, C, H, W, pad_top, pad_bottom, pad_left, pad_right, mode);
-    const int H_pad = H + pad_top + pad_bottom;
-    const int W_pad = W + pad_left + pad_right;
-    if (dY.rows != N || dY.cols != C * H_pad * W_pad) {
+    const int H_pad = checked_add3(op, H, pad_top, pad_bottom);
+    const int W_pad = checked_add3(op, W, pad_left, pad_right);
+    const int cols_out = checked_mul3(op, C, H_pad, W_pad);
+    if (dY.rows != N || dY.cols != cols_out) {
         fail(op, "dY shape must be (N, C*(H+pt+pb)*(W+pl+pr))");
     }
-    const int cols_in = C * H * W;
+    const int cols_in = checked_mul3(op, C, H, W);
     if (dX.rows != N || dX.cols != cols_in || dX.dtype != Dtype::FP32) {
         dX.resize(N, cols_in, Dtype::FP32);
     }

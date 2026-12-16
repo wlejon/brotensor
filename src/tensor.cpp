@@ -31,17 +31,23 @@ namespace brotensor {
 // diagnostic; the fast path (flag unset) is a single getenv-cached bool check.
 namespace {
 struct LoadProf {
-    bool   on   = false;
-    double alloc = 0.0, copy = 0.0, bytes = 0.0;
-    long   calls = 0;
+    bool                 on = false;
+    std::atomic<int64_t> alloc_ns{0};
+    std::atomic<int64_t> copy_ns{0};
+    std::atomic<uint64_t> bytes{0};
+    std::atomic<long>    calls{0};
     LoadProf() { on = std::getenv("BROTENSOR_TIME_LOAD") != nullptr; }
     ~LoadProf() {
-        if (!on || calls == 0) return;
+        const long c = calls.load(std::memory_order_relaxed);
+        if (!on || c == 0) return;
+        const double b = static_cast<double>(bytes.load(std::memory_order_relaxed));
+        const double alloc = static_cast<double>(alloc_ns.load(std::memory_order_relaxed)) * 1e-9;
+        const double copy = static_cast<double>(copy_ns.load(std::memory_order_relaxed)) * 1e-9;
         std::fprintf(stderr,
             "[brotensor load] %ld uploads, %.2f GB: alloc %.2f s, h2d %.2f s "
             "(%.2f GB/s copy)\n",
-            calls, bytes / 1e9, alloc, copy,
-            copy > 0 ? (bytes / 1e9) / copy : 0.0);
+            c, b / 1e9, alloc, copy,
+            copy > 0 ? (b / 1e9) / copy : 0.0);
     }
 };
 LoadProf g_loadprof;
@@ -580,6 +586,7 @@ Tensor from_host_typed(Device d, const void* src, int r, int c, Dtype dt) {
     Tensor t = Tensor::empty_on(d, r, c, dt);
     const std::size_t n = t.bytes();
     if (n == 0) return t;
+    if (!src) throw_msg("brotensor: from_host: null source pointer for non-empty tensor");
     auto t1 = clock::now();
     if (d == Device::CPU) {
         std::memcpy(t.data, src, n);
@@ -588,10 +595,14 @@ Tensor from_host_typed(Device d, const void* src, int r, int c, Dtype dt) {
     }
     if (prof) {
         auto t2 = clock::now();
-        g_loadprof.alloc += std::chrono::duration<double>(t1 - t0).count();
-        g_loadprof.copy  += std::chrono::duration<double>(t2 - t1).count();
-        g_loadprof.bytes += static_cast<double>(n);
-        ++g_loadprof.calls;
+        g_loadprof.alloc_ns.fetch_add(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count(),
+            std::memory_order_relaxed);
+        g_loadprof.copy_ns.fetch_add(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(t2 - t1).count(),
+            std::memory_order_relaxed);
+        g_loadprof.bytes.fetch_add(static_cast<uint64_t>(n), std::memory_order_relaxed);
+        g_loadprof.calls.fetch_add(1, std::memory_order_relaxed);
     }
     return t;
 }
@@ -613,6 +624,7 @@ Tensor Tensor::from_host_int8_on(Device d, const int8_t* src, int r, int c) {
     Tensor t = empty_on(d, r, c, Dtype::INT8);
     const std::size_t n = t.bytes();
     if (n == 0) return t;
+    if (!src) throw_msg("brotensor: from_host_int8_on: null source pointer for non-empty tensor");
     if (d == Device::CPU) {
         std::memcpy(t.data, src, n);
     } else {
@@ -629,6 +641,7 @@ Tensor Tensor::from_raw_bytes_on(Device target, const void* src, int r, int c,
             "brotensor: from_raw_bytes_on: nbytes does not match tensor size");
     }
     if (nbytes == 0) return t;
+    if (!src) throw_msg("brotensor: from_raw_bytes_on: null source pointer for non-empty tensor");
     if (target == Device::CPU) {
         std::memcpy(t.data, src, nbytes);
     } else {
@@ -656,6 +669,9 @@ Tensor Tensor::from_host_int8(const int8_t* src, int r, int c) {
 Tensor Tensor::view(Device d, void* data, int r, int c, Dtype dt) {
     check_dims(r, c, "view");
     check_quant_cols(dt, c, "Tensor::view");
+    if (r > 0 && c > 0 && data == nullptr) {
+        throw_msg("brotensor: view: null data pointer for non-empty view");
+    }
     d = detail::resolve_device_alias(d);
     Tensor t;
     t.device = d;
@@ -744,6 +760,8 @@ void Tensor::resize(int r, int c, Dtype dt) {
     // (required when the op sequence using it is CUDA-graph captured).
     if (new_bytes > cap_bytes_ || !owns_) {
         release_();
+        rows = 0;
+        cols = 0;
         device = detail::resolve_device_alias(device);
         data = backend_alloc(device, new_bytes);
         owns_ = (data != nullptr);
@@ -799,18 +817,20 @@ const void* Tensor::host_raw() const {
 }
 
 float& Tensor::at(int r, int c) {
+    check_not_symbolic(*this, "at");
     check_host(*this, "at");
     check_dtype(*this, Dtype::FP32, "at");
-    if (r < 0 || r >= rows || c < 0 || c >= cols) {
+    if (r < 0 || r >= rows || c < 0 || c >= cols || !data) {
         throw_msg("brotensor: at: index out of range");
     }
     return static_cast<float*>(data)[static_cast<std::size_t>(r) * cols + c];
 }
 
 float Tensor::at(int r, int c) const {
+    check_not_symbolic(*this, "at");
     check_host(*this, "at");
     check_dtype(*this, Dtype::FP32, "at");
-    if (r < 0 || r >= rows || c < 0 || c >= cols) {
+    if (r < 0 || r >= rows || c < 0 || c >= cols || !data) {
         throw_msg("brotensor: at: index out of range");
     }
     return static_cast<const float*>(data)[static_cast<std::size_t>(r) * cols + c];
@@ -819,12 +839,14 @@ float Tensor::at(int r, int c) const {
 // ─── Host roundtrip ────────────────────────────────────────────────────────
 
 std::vector<float> Tensor::to_host_vector() const {
+    check_not_symbolic(*this, "to_host_vector");
     if (dtype != Dtype::FP32) {
         throw_msg("brotensor: to_host_vector: dtype not FP32");
     }
     const std::size_t n = bytes();
     std::vector<float> out(static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols));
     if (n == 0) return out;
+    if (!data) throw_msg("brotensor: to_host_vector: null data pointer");
     if (device.is_cpu()) {
         std::memcpy(out.data(), data, n);
     } else {
@@ -834,12 +856,14 @@ std::vector<float> Tensor::to_host_vector() const {
 }
 
 std::vector<uint16_t> Tensor::to_host_vector_fp16() const {
+    check_not_symbolic(*this, "to_host_vector_fp16");
     if (dtype != Dtype::FP16) {
         throw_msg("brotensor: to_host_vector_fp16: dtype not FP16");
     }
     const std::size_t n = bytes();
     std::vector<uint16_t> out(static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols));
     if (n == 0) return out;
+    if (!data) throw_msg("brotensor: to_host_vector_fp16: null data pointer");
     if (device.is_cpu()) {
         std::memcpy(out.data(), data, n);
     } else {
@@ -849,12 +873,14 @@ std::vector<uint16_t> Tensor::to_host_vector_fp16() const {
 }
 
 std::vector<uint16_t> Tensor::to_host_vector_bf16() const {
+    check_not_symbolic(*this, "to_host_vector_bf16");
     if (dtype != Dtype::BF16) {
         throw_msg("brotensor: to_host_vector_bf16: dtype not BF16");
     }
     const std::size_t n = bytes();
     std::vector<uint16_t> out(static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols));
     if (n == 0) return out;
+    if (!data) throw_msg("brotensor: to_host_vector_bf16: null data pointer");
     if (device.is_cpu()) {
         std::memcpy(out.data(), data, n);
     } else {
@@ -864,11 +890,13 @@ std::vector<uint16_t> Tensor::to_host_vector_bf16() const {
 }
 
 void Tensor::copy_to_host(float* dst) const {
+    check_not_symbolic(*this, "copy_to_host");
     if (dtype != Dtype::FP32) {
         throw_msg("brotensor: copy_to_host: dtype not FP32");
     }
     const std::size_t n = bytes();
     if (n == 0) return;
+    if (!dst || !data) throw_msg("brotensor: copy_to_host: null pointer");
     if (device.is_cpu()) {
         std::memcpy(dst, data, n);
     } else {
@@ -877,11 +905,13 @@ void Tensor::copy_to_host(float* dst) const {
 }
 
 void Tensor::copy_to_host_fp16(uint16_t* dst) const {
+    check_not_symbolic(*this, "copy_to_host_fp16");
     if (dtype != Dtype::FP16) {
         throw_msg("brotensor: copy_to_host_fp16: dtype not FP16");
     }
     const std::size_t n = bytes();
     if (n == 0) return;
+    if (!dst || !data) throw_msg("brotensor: copy_to_host_fp16: null pointer");
     if (device.is_cpu()) {
         std::memcpy(dst, data, n);
     } else {
@@ -890,11 +920,13 @@ void Tensor::copy_to_host_fp16(uint16_t* dst) const {
 }
 
 void Tensor::copy_to_host_bf16(uint16_t* dst) const {
+    check_not_symbolic(*this, "copy_to_host_bf16");
     if (dtype != Dtype::BF16) {
         throw_msg("brotensor: copy_to_host_bf16: dtype not BF16");
     }
     const std::size_t n = bytes();
     if (n == 0) return;
+    if (!dst || !data) throw_msg("brotensor: copy_to_host_bf16: null pointer");
     if (device.is_cpu()) {
         std::memcpy(dst, data, n);
     } else {
@@ -903,10 +935,12 @@ void Tensor::copy_to_host_bf16(uint16_t* dst) const {
 }
 
 void Tensor::copy_from_host_raw(const void* src, std::size_t nbytes) {
+    check_not_symbolic(*this, "copy_from_host_raw");
     if (nbytes > bytes()) {
         throw_msg("brotensor: copy_from_host_raw: nbytes exceeds the tensor's size");
     }
     if (nbytes == 0) return;
+    if (!src || !data) throw_msg("brotensor: copy_from_host_raw: null pointer");
     if (device.is_cpu()) {
         std::memcpy(data, src, nbytes);
     } else {
@@ -915,10 +949,12 @@ void Tensor::copy_from_host_raw(const void* src, std::size_t nbytes) {
 }
 
 void Tensor::copy_to_host_raw(void* dst, std::size_t nbytes) const {
+    check_not_symbolic(*this, "copy_to_host_raw");
     if (nbytes > bytes()) {
         throw_msg("brotensor: copy_to_host_raw: nbytes exceeds the tensor's size");
     }
     if (nbytes == 0) return;
+    if (!dst || !data) throw_msg("brotensor: copy_to_host_raw: null pointer");
     if (device.is_cpu()) {
         std::memcpy(dst, data, nbytes);
     } else {

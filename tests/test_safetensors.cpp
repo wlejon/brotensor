@@ -84,9 +84,10 @@ int main() {
             CHECK(alpha->shape[0] == 2 && alpha->shape[1] == 3);
             CHECK(alpha->nbytes == 24);
             CHECK(alpha->numel() == 6);
-            const float* fp = reinterpret_cast<const float*>(alpha->data);
             for (int i = 0; i < 6; ++i) {
-                CHECK(fp[i] == static_cast<float>(i + 1));
+                float fv = 0.0f;
+                std::memcpy(&fv, alpha->data + i * sizeof(float), sizeof(float));
+                CHECK(fv == static_cast<float>(i + 1));
             }
             // upload into a CPU Tensor (compute dtype is FP32 on CPU).
             brotensor::Tensor t;
@@ -102,9 +103,11 @@ int main() {
             CHECK(beta->dtype == st::Dtype::F16);
             CHECK(beta->shape.size() == 1 && beta->shape[0] == 4);
             CHECK(beta->nbytes == 8);
-            const uint16_t* hp = reinterpret_cast<const uint16_t*>(beta->data);
-            CHECK(hp[0] == 0x3c00);
-            CHECK(hp[3] == 0x4400);
+            uint16_t h0 = 0, h3 = 0;
+            std::memcpy(&h0, beta->data + 0 * sizeof(uint16_t), sizeof(uint16_t));
+            std::memcpy(&h3, beta->data + 3 * sizeof(uint16_t), sizeof(uint16_t));
+            CHECK(h0 == 0x3c00);
+            CHECK(h3 == 0x4400);
             // upload_compute converts the F16 view to FP32 on the CPU backend.
             brotensor::Tensor t;
             st::upload_compute(*beta, 4, 1, t);
@@ -177,8 +180,10 @@ int main() {
         if (g) {
             CHECK(g->dtype == st::Dtype::F32);
             CHECK(g->shape.size() == 2 && g->shape[0] == 3 && g->shape[1] == 2);
-            const float* fp = reinterpret_cast<const float*>(g->data);
-            CHECK(fp[0] == 10.f && fp[5] == 60.f);
+            float f0 = 0.0f, f5 = 0.0f;
+            std::memcpy(&f0, g->data + 0 * sizeof(float), sizeof(float));
+            std::memcpy(&f5, g->data + 5 * sizeof(float), sizeof(float));
+            CHECK(f0 == 10.f && f5 == 60.f);
         }
         const auto* d = file.find("delta");
         CHECK(d != nullptr);
@@ -187,8 +192,11 @@ int main() {
             CHECK(d->shape.size() == 1 && d->shape[0] == 4);
             CHECK(d->nbytes == 8);
             // Raw BF16 bit patterns survive the write/read unchanged.
-            const uint16_t* hp = reinterpret_cast<const uint16_t*>(d->data);
-            for (int i = 0; i < 4; ++i) CHECK(hp[i] == delta_bf16[i]);
+            for (int i = 0; i < 4; ++i) {
+                uint16_t hv = 0;
+                std::memcpy(&hv, d->data + i * sizeof(uint16_t), sizeof(uint16_t));
+                CHECK(hv == delta_bf16[i]);
+            }
             // upload_compute widens the BF16 view back to FP32.
             brotensor::Tensor t;
             st::upload_compute(*d, 4, 1, t);

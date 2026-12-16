@@ -14,6 +14,8 @@
 
 #include <brotensor/tensor.h>
 
+#include <climits>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 
@@ -35,6 +37,14 @@ inline void check_dims(const char* op, int N, int C, int H, int W) {
     }
 }
 
+inline int checked_mul(const char* op, int a, int b) {
+    const int64_t p = static_cast<int64_t>(a) * static_cast<int64_t>(b);
+    if (p > INT_MAX) {
+        throw std::runtime_error(std::string(op) + ": dimension product overflows int");
+    }
+    return static_cast<int>(p);
+}
+
 } // namespace
 
 void nchw_to_sequence(const ::brotensor::Tensor& X,
@@ -42,8 +52,14 @@ void nchw_to_sequence(const ::brotensor::Tensor& X,
                       ::brotensor::Tensor& Y) {
     check_fp32(X, "nchw_to_sequence", "X");
     check_dims("nchw_to_sequence", N, C, H, W);
-    const int HW = H * W;
-    const int rows = N * HW;
+    const int HW = checked_mul("nchw_to_sequence", H, W);
+    const int in_cols = checked_mul("nchw_to_sequence", C, HW);
+    const int rows = checked_mul("nchw_to_sequence", N, HW);
+    const int64_t expected = static_cast<int64_t>(N) * in_cols;
+    const int64_t actual = static_cast<int64_t>(X.rows) * X.cols;
+    if (actual != expected) {
+        throw std::runtime_error("nchw_to_sequence: X element count != N*C*H*W");
+    }
     if (Y.rows != rows || Y.cols != C || Y.dtype != Dtype::FP32) {
         Y.resize(rows, C, Dtype::FP32);
     }
@@ -55,7 +71,8 @@ void nchw_to_sequence(const ::brotensor::Tensor& X,
     for (int n = 0; n < N; ++n) {
         for (int c = 0; c < C; ++c) {
             for (int p = 0; p < HW; ++p) {
-                Yp[(n * HW + p) * C + c] = Xp[(n * C + c) * HW + p];
+                Yp[(static_cast<std::size_t>(n) * HW + p) * C + c] =
+                    Xp[(static_cast<std::size_t>(n) * C + c) * HW + p];
             }
         }
     }
@@ -66,8 +83,14 @@ void sequence_to_nchw(const ::brotensor::Tensor& X,
                       ::brotensor::Tensor& Y) {
     check_fp32(X, "sequence_to_nchw", "X");
     check_dims("sequence_to_nchw", N, C, H, W);
-    const int HW = H * W;
-    const int cols = C * HW;
+    const int HW = checked_mul("sequence_to_nchw", H, W);
+    const int in_rows = checked_mul("sequence_to_nchw", N, HW);
+    const int cols = checked_mul("sequence_to_nchw", C, HW);
+    const int64_t expected = static_cast<int64_t>(in_rows) * C;
+    const int64_t actual = static_cast<int64_t>(X.rows) * X.cols;
+    if (actual != expected) {
+        throw std::runtime_error("sequence_to_nchw: X element count != N*H*W*C");
+    }
     if (Y.rows != N || Y.cols != cols || Y.dtype != Dtype::FP32) {
         Y.resize(N, cols, Dtype::FP32);
     }
@@ -79,7 +102,8 @@ void sequence_to_nchw(const ::brotensor::Tensor& X,
     for (int n = 0; n < N; ++n) {
         for (int c = 0; c < C; ++c) {
             for (int p = 0; p < HW; ++p) {
-                Yp[(n * C + c) * HW + p] = Xp[(n * HW + p) * C + c];
+                Yp[(static_cast<std::size_t>(n) * C + c) * HW + p] =
+                    Xp[(static_cast<std::size_t>(n) * HW + p) * C + c];
             }
         }
     }

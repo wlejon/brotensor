@@ -190,8 +190,7 @@ void add_row_bias_inplace(::brotensor::Tensor& Y, const ::brotensor::Tensor& bia
     }
     const int R = Y.rows;
     const int D = Y.cols;
-    const int n = R * D;
-    if (n == 0) return;
+    if (R == 0 || D == 0) return;
 
     if (Y.dtype == Dtype::FP32) {
         float* yp = Y.host_f32_mut();

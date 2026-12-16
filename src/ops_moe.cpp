@@ -45,7 +45,7 @@ void hyper_mix(const Tensor& U, const Tensor& Hn, int S, Tensor& Y) {
 
 void hyper_inject(Tensor& H, const Tensor& O, const Tensor& W, int S) {
     constexpr const char* op = "hyper_inject";
-    need(S > 0 && H.cols == S * O.cols && H.rows == O.rows, op, "H must be (R, S * O.cols)");
+    need(S > 0 && static_cast<int64_t>(H.cols) == static_cast<int64_t>(S) * O.cols && H.rows == O.rows, op, "H must be (R, S * O.cols)");
     need(W.rows == H.rows && W.cols >= S, op, "W must be (R, >= S)");
     need(is_float(H.dtype) && is_float(O.dtype) && is_float(W.dtype), op, "H, O, W must be FP32, FP16 or BF16");
     const auto& v = detail::dispatch(H, O, W);
@@ -55,7 +55,7 @@ void hyper_inject(Tensor& H, const Tensor& O, const Tensor& W, int S) {
 
 void ple_gate(const Tensor& K, const Tensor& Q, const Tensor& V, int S, Tensor& Y) {
     constexpr const char* op = "ple_gate";
-    need(S > 0 && K.cols == S * V.cols && K.rows == V.rows, op, "K must be (R, S * V.cols)");
+    need(S > 0 && static_cast<int64_t>(K.cols) == static_cast<int64_t>(S) * V.cols && K.rows == V.rows, op, "K must be (R, S * V.cols)");
     need(Q.rows == K.rows && Q.cols == K.cols && Q.dtype == K.dtype, op, "Q must match K");
     need(is_float(K.dtype) && is_float(V.dtype), op, "K, Q, V must be FP32, FP16 or BF16");
     const auto& v = detail::dispatch(K, Q, V, Y);

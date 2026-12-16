@@ -18,6 +18,8 @@
 
 #include <brotensor/tensor.h>
 
+#include <climits>
+#include <cstdint>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -50,12 +52,20 @@ inline void check_args(const char* op,
     if (h0 < 0 || w0 < 0) {
         fail(op, "h0 and w0 must be >=0");
     }
-    if (h0 + H_out > H) {
+    if (H_out > H || h0 > H - H_out) {
         fail(op, "h0 + H_out must be <= H");
     }
-    if (w0 + W_out > W) {
+    if (W_out > W || w0 > W - W_out) {
         fail(op, "w0 + W_out must be <= W");
     }
+}
+
+inline int checked_mul3(const char* op, int a, int b, int c) {
+    const int64_t ab = static_cast<int64_t>(a) * static_cast<int64_t>(b);
+    if (ab > INT_MAX) fail(op, "dimension product overflows int");
+    const int64_t abc = ab * static_cast<int64_t>(c);
+    if (abc > INT_MAX) fail(op, "dimension product overflows int");
+    return static_cast<int>(abc);
 }
 
 } // namespace
@@ -69,10 +79,11 @@ void slice2d_forward(const ::brotensor::Tensor& X,
     const char* op = "slice2d_forward";
     check_fp32(X, op, "X");
     check_args(op, N, C, H, W, h0, w0, H_out, W_out);
-    if (X.rows != N || X.cols != C * H * W) {
+    const int cols_in = checked_mul3(op, C, H, W);
+    if (X.rows != N || X.cols != cols_in) {
         fail(op, "X shape must be (N, C*H*W)");
     }
-    const int cols_out = C * H_out * W_out;
+    const int cols_out = checked_mul3(op, C, H_out, W_out);
     if (Y.rows != N || Y.cols != cols_out || Y.dtype != Dtype::FP32) {
         Y.resize(N, cols_out, Dtype::FP32);
     }
@@ -107,10 +118,11 @@ void slice2d_backward(const ::brotensor::Tensor& dY,
     const char* op = "slice2d_backward";
     check_fp32(dY, op, "dY");
     check_args(op, N, C, H, W, h0, w0, H_out, W_out);
-    if (dY.rows != N || dY.cols != C * H_out * W_out) {
+    const int cols_out = checked_mul3(op, C, H_out, W_out);
+    if (dY.rows != N || dY.cols != cols_out) {
         fail(op, "dY shape must be (N, C*H_out*W_out)");
     }
-    const int cols_in = C * H * W;
+    const int cols_in = checked_mul3(op, C, H, W);
     if (dX.rows != N || dX.cols != cols_in || dX.dtype != Dtype::FP32) {
         dX.resize(N, cols_in, Dtype::FP32);
     }

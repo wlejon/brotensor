@@ -267,7 +267,7 @@ struct Tensor {
     std::size_t  bytes()     const;
     std::size_t  row_bytes() const;
     bool         is_host()   const { return device == Device::CPU; }
-    bool         empty() const   { return data == nullptr || size() == 0; }
+    bool         empty() const   { return data == nullptr || rows <= 0 || cols <= 0; }
 
     // Host-side typed accessors. Throw std::runtime_error if device != CPU.
     // `host_f32` additionally throws if dtype != FP32; `host_fp16` if

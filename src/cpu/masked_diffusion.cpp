@@ -164,7 +164,12 @@ void masked_diffusion_scores(const ::brotensor::Tensor& logits,
             float* srt = sort_buf.data();
             std::copy(lp, lp + V, srt);
             std::nth_element(srt, srt + (k_keep - 1), srt + V,
-                             [](float a, float b) { return a > b; });
+                             [](float a, float b) {
+                                 const bool na = std::isnan(a), nb = std::isnan(b);
+                                 if (na != nb) return !na;
+                                 if (na) return false;
+                                 return a > b;
+                             });
             const float thr = srt[k_keep - 1];
             int count_gt = 0;
             for (int v = 0; v < V; ++v) count_gt += (lp[v] > thr) ? 1 : 0;

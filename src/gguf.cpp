@@ -3,6 +3,7 @@
 #include "brotensor/runtime.h"
 #include "brotensor/tensor.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -222,6 +223,25 @@ Value parse_scalar(Reader& r, ValueType type) {
     return v;
 }
 
+std::size_t min_value_bytes(ValueType type) {
+    switch (type) {
+        case ValueType::U8:
+        case ValueType::I8:
+        case ValueType::Bool:   return 1;
+        case ValueType::U16:
+        case ValueType::I16:    return 2;
+        case ValueType::U32:
+        case ValueType::I32:
+        case ValueType::F32:    return 4;
+        case ValueType::U64:
+        case ValueType::I64:
+        case ValueType::F64:
+        case ValueType::String: return 8;
+        case ValueType::Array:  return 12;
+    }
+    return 1;
+}
+
 Value parse_value(Reader& r, ValueType type, int depth) {
     if (depth > 32) {
         fail("nested array depth exceeds limit");
@@ -235,8 +255,10 @@ Value parse_value(Reader& r, ValueType type, int depth) {
     if (elem_raw > 12) fail("array element type out of range");
     v.array_elem_type = static_cast<ValueType>(elem_raw);
     uint64_t len = r.read_u64();
-    if (len > r.size - r.pos) fail("unexpected EOF");
-    v.array.reserve(static_cast<std::size_t>(len));
+    const std::size_t elem_min = min_value_bytes(v.array_elem_type);
+    if (len > (r.size - r.pos) / elem_min) fail("unexpected EOF");
+    const std::size_t cap = std::min<std::size_t>(static_cast<std::size_t>(len), 65536u);
+    v.array.reserve(cap);
     for (uint64_t i = 0; i < len; ++i) {
         v.array.push_back(parse_value(r, v.array_elem_type, depth + 1));
     }
@@ -513,6 +535,9 @@ void upload_raw(const TensorInfo& info, int rows, int cols,
     // info.data points into the mmap'd, host-resident GGUF file — a valid
     // H2D source as-is. Upload straight from it (single copy) instead of
     // staging through an intermediate CPU tensor and then migrating.
+    if (info.nbytes > 0 && !info.data) {
+        fail("upload_raw: null data pointer for tensor '" + info.name + "'");
+    }
     const brotensor::Device target = brotensor::default_device();
     dst = brotensor::Tensor::from_raw_bytes_on(
         target, info.data, rows, cols, info.dtype, info.nbytes);

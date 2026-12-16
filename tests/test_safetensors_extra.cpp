@@ -311,8 +311,10 @@ static void test_header_extras() {
             CHECK(t->dtype == st::Dtype::F32);
             CHECK(t->nbytes == 8);
             CHECK(t->numel() == 2);
-            const float* fp = reinterpret_cast<const float*>(t->data);
-            CHECK(fp[0] == 7.5f && fp[1] == -2.25f);
+            float f0 = 0.0f, f1 = 0.0f;
+            std::memcpy(&f0, t->data + 0 * sizeof(float), sizeof(float));
+            std::memcpy(&f1, t->data + 1 * sizeof(float), sizeof(float));
+            CHECK(f0 == 7.5f && f1 == -2.25f);
         }
     }
     remove_quiet(p);
@@ -378,8 +380,10 @@ static void test_lookup_and_move() {
         CHECK(b.size() == 1);
         CHECK(b.find("w") != nullptr);
         if (b.find("w")) {
-            const float* fp = reinterpret_cast<const float*>(b.get("w").data);
-            CHECK(fp[0] == 3.f && fp[1] == 4.f);
+            float f0 = 0.0f, f1 = 0.0f;
+            std::memcpy(&f0, b.get("w").data + 0 * sizeof(float), sizeof(float));
+            std::memcpy(&f1, b.get("w").data + 1 * sizeof(float), sizeof(float));
+            CHECK(f0 == 3.f && f1 == 4.f);
         }
 
         // Move-assign over a live File: c's own mapping is released first.
@@ -389,8 +393,10 @@ static void test_lookup_and_move() {
         CHECK(c.size() == 1);
         CHECK(c.find("w") != nullptr);
         if (c.find("w")) {
-            const float* fp = reinterpret_cast<const float*>(c.get("w").data);
-            CHECK(fp[0] == 3.f && fp[1] == 4.f);
+            float f0 = 0.0f, f1 = 0.0f;
+            std::memcpy(&f0, c.get("w").data + 0 * sizeof(float), sizeof(float));
+            std::memcpy(&f1, c.get("w").data + 1 * sizeof(float), sizeof(float));
+            CHECK(f0 == 3.f && f1 == 4.f);
         }
 
         // Move-assign into a default-constructed (never-mapped) File.

@@ -21,7 +21,28 @@ using Value = bronze::Value;
 int32_t toI32Trunc(Value v) {
     double d = ev::toDouble(v);
     if (!std::isfinite(d)) return 0;
-    return static_cast<int32_t>(static_cast<int64_t>(d));
+    const double t = std::trunc(d);
+    if (t < static_cast<double>(INT32_MIN) || t > static_cast<double>(INT32_MAX)) {
+        // Wrap modularly like JS ToInt32 without triggering float-cast-overflow UB.
+        const double m = std::fmod(t, 4294967296.0);
+        int64_t i = static_cast<int64_t>(m);
+        if (i >= 2147483648LL) i -= 4294967296LL;
+        else if (i < -2147483648LL) i += 4294967296LL;
+        return static_cast<int32_t>(i);
+    }
+    return static_cast<int32_t>(t);
+}
+
+int32_t toNonNegI32Checked(Value v, const char* label) {
+    double d = ev::toDouble(v);
+    if (!std::isfinite(d)) {
+        ev::throwRangeError(std::string(label) + ": dimension must be finite");
+    }
+    const double t = std::trunc(d);
+    if (t < 0.0 || t > static_cast<double>(INT32_MAX)) {
+        ev::throwRangeError(std::string(label) + ": dimension out of range");
+    }
+    return static_cast<int32_t>(t);
 }
 
 GpuTensorHandle* unwrapGpuTensor(Value self, const char* label) {
@@ -109,7 +130,9 @@ Value gpuTensorShapeSet(Value self, std::span<const Value> args) {
     next.reserve(n);
     for (uint32_t i = 0; i < n; ++i) {
         double d = ev::toDouble(ev::getElement(arr.get(), i));
-        next.push_back(std::isfinite(d) ? static_cast<int64_t>(d) : 0);
+        constexpr double kMaxI64D = 9223372036854774784.0;
+        constexpr double kMinI64D = -9223372036854775808.0;
+        next.push_back((std::isfinite(d) && d >= kMinI64D && d <= kMaxI64D) ? static_cast<int64_t>(d) : 0);
     }
     h->shape = std::move(next);
     return ev::undefined();
@@ -130,14 +153,11 @@ Value gpuTensorResize(Value self, std::span<const Value> args) {
     if (args.size() < 2 || ev::isUndefined(arg(args, 0)) || ev::isUndefined(arg(args, 1))) {
         ev::throwTypeError("resize(rows, cols, dtype?)");
     }
-    int32_t rows = toI32Trunc(arg(args, 0));
-    int32_t cols = toI32Trunc(arg(args, 1));
+    int32_t rows = toNonNegI32Checked(arg(args, 0), "resize");
+    int32_t cols = toNonNegI32Checked(arg(args, 1), "resize");
     brotensor::Dtype dt = (args.size() >= 3)
         ? parseDtypeValue(arg(args, 2), brotensor::Dtype::FP32, "resize")
         : brotensor::Dtype::FP32;
-    if (rows < 0 || cols < 0) {
-        ev::throwRangeError("resize: negative dimension");
-    }
     if (static_cast<int64_t>(rows) * cols > INT32_MAX) {
         ev::throwRangeError("resize: rows*cols exceeds 2^31-1 elements");
     }
@@ -260,16 +280,22 @@ Value gpuTensorUploadFp16(Value self, std::span<const Value> args) {
         computeUploadShape("uploadFp16", h->tensor, ta.elementCount, r, c);
         const uint16_t* ptr = reinterpret_cast<const uint16_t*>(ta.data);
         BROTENSOR_API_TRY
+            h->external_owner.reset();
             h->tensor = brotensor::Tensor::from_host_fp16_on(brotensor::default_device(), ptr, r, c);
         BROTENSOR_API_CATCH("uploadFp16")
         return ev::undefined();
     }
     std::vector<uint16_t> buf;
     readHostElements<uint16_t>(arg(args, 0), ev::elements::Uint16, "uploadFp16", buf,
-                               [](double d) { return std::isfinite(d) ? static_cast<uint16_t>(static_cast<int64_t>(d)) : uint16_t{0}; });
+                               [](double d) {
+                                   if (!std::isfinite(d)) return uint16_t{0};
+                                   const double m = std::fmod(std::trunc(d), 65536.0);
+                                   return static_cast<uint16_t>(static_cast<int32_t>(m < 0.0 ? m + 65536.0 : m));
+                               });
     h = unwrapGpuTensor(selfP.get(), "uploadFp16");
     computeUploadShape("uploadFp16", h->tensor, buf.size(), r, c);
     BROTENSOR_API_TRY
+        h->external_owner.reset();
         h->tensor = brotensor::Tensor::from_host_fp16_on(brotensor::default_device(), buf.data(), r, c);
     BROTENSOR_API_CATCH("uploadFp16")
     return ev::undefined();
