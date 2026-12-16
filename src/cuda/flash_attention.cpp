@@ -93,7 +93,8 @@ bool fa_per_head_forward(const void* Q, const void* K, const void* V, const floa
     CUfunction g_fn = mir_function({MirKind::FaAux, 1u, dt, dt, 1u});
     CUfunction gt_fn = mir_function({MirKind::FaAux, 2u, dt, dt, 1u, Dtype::FP32, 0u});
     CUfunction sc_fn = mir_function({MirKind::FaAux, 3u, dt, dt, 1u});
-    CUfunction sm_fn = mir_function({MirKind::FaAux, 4u, dt, dt, 1u, Dtype::FP32, mask ? 1u : 0u});
+    CUfunction sm_fn = mir_function({MirKind::FaAux, 4u, dt, dt, 1u, Dtype::FP32,
+                                     static_cast<std::uint8_t>(mask ? 1u : 0u)});
 
     for (int h = 0; h < num_heads; ++h) {
         const int off = h * hd;
