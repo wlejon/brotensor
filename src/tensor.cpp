@@ -412,9 +412,9 @@ void backend_zero(Device d, void* p, std::size_t bytes) {
 
 namespace detail {
 // Null until brotensor::jit starts a trace. See tensor.h.
-JitSlotRetargetHook jit_slot_retarget = nullptr;
-JitClampInplaceHook jit_clamp_inplace_hook = nullptr;
-JitCastOutHook      jit_cast_out_hook = nullptr;
+std::atomic<JitSlotRetargetHook> jit_slot_retarget{nullptr};
+std::atomic<JitClampInplaceHook> jit_clamp_inplace_hook{nullptr};
+std::atomic<JitCastOutHook>      jit_cast_out_hook{nullptr};
 }  // namespace detail
 
 namespace {
@@ -447,8 +447,10 @@ inline void check_not_symbolic(const Tensor& t, const char* who) {
 // ─── Tensor lifetime ───────────────────────────────────────────────────────
 
 Tensor::~Tensor() {
-    if (jit_slot >= 0 && detail::jit_slot_retarget) {
-        detail::jit_slot_retarget(jit_slot, this, nullptr);
+    if (jit_slot >= 0) {
+        if (auto fn = detail::jit_slot_retarget.load(std::memory_order_acquire)) {
+            fn(jit_slot, this, nullptr);
+        }
     }
     release_();
 }
@@ -479,14 +481,18 @@ Tensor::Tensor(Tensor&& o) noexcept
     o.cap_bytes_ = 0;
     if (jit_slot >= 0) {
         o.jit_slot = -1;
-        if (detail::jit_slot_retarget) detail::jit_slot_retarget(jit_slot, &o, this);
+        if (auto fn = detail::jit_slot_retarget.load(std::memory_order_acquire)) {
+            fn(jit_slot, &o, this);
+        }
     }
 }
 
 Tensor& Tensor::operator=(Tensor&& o) noexcept {
     if (this != &o) {
-        if (jit_slot >= 0 && detail::jit_slot_retarget) {
-            detail::jit_slot_retarget(jit_slot, this, nullptr);
+        if (jit_slot >= 0) {
+            if (auto fn = detail::jit_slot_retarget.load(std::memory_order_acquire)) {
+                fn(jit_slot, this, nullptr);
+            }
         }
         jit_slot = -1;
         release_();
@@ -505,7 +511,9 @@ Tensor& Tensor::operator=(Tensor&& o) noexcept {
         if (o.jit_slot >= 0) {
             jit_slot = o.jit_slot;
             o.jit_slot = -1;
-            if (detail::jit_slot_retarget) detail::jit_slot_retarget(jit_slot, &o, this);
+            if (auto fn = detail::jit_slot_retarget.load(std::memory_order_acquire)) {
+                fn(jit_slot, &o, this);
+            }
         }
     }
     return *this;

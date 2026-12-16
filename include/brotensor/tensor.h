@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -343,9 +344,9 @@ namespace detail {
 using JitSlotRetargetHook = void (*)(int slot, const Tensor* from, Tensor* to);
 using JitClampInplaceHook = bool (*)(Tensor& y, float lo, float hi);
 using JitCastOutHook      = bool (*)(const Tensor& src, Tensor& dst, Dtype out_dtype);
-extern JitSlotRetargetHook jit_slot_retarget;
-extern JitClampInplaceHook jit_clamp_inplace_hook;
-extern JitCastOutHook      jit_cast_out_hook;
+extern std::atomic<JitSlotRetargetHook> jit_slot_retarget;
+extern std::atomic<JitClampInplaceHook> jit_clamp_inplace_hook;
+extern std::atomic<JitCastOutHook>      jit_cast_out_hook;
 }  // namespace detail
 
 // ─── Allocation accounting ─────────────────────────────────────────────────

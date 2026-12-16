@@ -310,9 +310,9 @@ void TraceContext::begin() {
     if (active_) {
         throw std::runtime_error("brotensor::jit: Nested begin_trace() calls are not permitted");
     }
-    detail::jit_slot_retarget = &slot_retarget;
-    detail::jit_clamp_inplace_hook = &clamp_inplace_hook;
-    detail::jit_cast_out_hook = &cast_out_hook;
+    detail::jit_slot_retarget.store(&slot_retarget, std::memory_order_release);
+    detail::jit_clamp_inplace_hook.store(&clamp_inplace_hook, std::memory_order_release);
+    detail::jit_cast_out_hook.store(&cast_out_hook, std::memory_order_release);
     dag_.reset();
     active_ptr_to_slot_.clear();
     release_tracked_();

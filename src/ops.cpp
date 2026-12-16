@@ -150,7 +150,8 @@ void scale_inplace(Tensor& y, float s) {
 }
 
 void clamp(Tensor& y, float lo, float hi) {
-    if (detail::jit_clamp_inplace_hook && detail::jit_clamp_inplace_hook(y, lo, hi)) {
+    if (auto fn = detail::jit_clamp_inplace_hook.load(std::memory_order_acquire);
+        fn && fn(y, lo, hi)) {
         return;
     }
     const auto& v = detail::dispatch(y);
@@ -493,7 +494,8 @@ void copy_d2d_strided(const Tensor& src, int src_off, int src_pitch,
 }
 
 void cast(const Tensor& src, Tensor& dst, Dtype out_dtype) {
-    if (detail::jit_cast_out_hook && detail::jit_cast_out_hook(src, dst, out_dtype)) {
+    if (auto fn = detail::jit_cast_out_hook.load(std::memory_order_acquire);
+        fn && fn(src, dst, out_dtype)) {
         return;
     }
     const auto& v = detail::dispatch(src, dst);
