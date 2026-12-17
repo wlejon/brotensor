@@ -297,7 +297,10 @@ if(BROTENSOR_HAS_GPU)
         brotensor_add_executable(brotensor_bench_cm_vs_mma bench_cm_vs_mma.cpp)
         if(BROTENSOR_HAS_BRASS_JIT)
             brotensor_add_test(brotensor_test_cuda_mir_ptx_emit test_cuda_mir_ptx_emit.cpp)
-            target_link_libraries(brotensor_test_cuda_mir_ptx_emit PRIVATE brotensor_cuda ${BROTENSOR_BRASS_LIB})
+            # brotensor_cuda comes whole-archived through the brotensor umbrella;
+            # naming it again plainly put a second, partial copy ahead of
+            # brotensor_core and left init.cpp's CUDA probe hook unresolved.
+            target_link_libraries(brotensor_test_cuda_mir_ptx_emit PRIVATE ${BROTENSOR_BRASS_LIB})
         endif()
     endif()
 

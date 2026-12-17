@@ -320,8 +320,12 @@ Value gpuTensorUpload(Value self, std::span<const Value> args) {
                 (h->external_owner != nullptr || h->tensor.device == brotensor::default_device())) {
                 h->tensor.copy_from_host_raw(ptr, nbytes);
             } else {
+                // Build the new tensor before letting the old owner go: if this throws
+                // (out of memory) the handle keeps a tensor whose memory is still owned,
+                // and a source that views the owner's memory is read before it is freed.
+                brotensor::Tensor fresh = brotensor::Tensor::from_host_on(brotensor::default_device(), ptr, r, c);
+                h->tensor = std::move(fresh);
                 h->external_owner.reset();
-                h->tensor = brotensor::Tensor::from_host_on(brotensor::default_device(), ptr, r, c);
             }
         BROTENSOR_API_CATCH("upload")
         return ev::undefined();
@@ -338,8 +342,12 @@ Value gpuTensorUpload(Value self, std::span<const Value> args) {
             (h->external_owner != nullptr || h->tensor.device == brotensor::default_device())) {
             h->tensor.copy_from_host_raw(buf.data(), nbytes);
         } else {
+            // Build the new tensor before letting the old owner go: if this throws
+            // (out of memory) the handle keeps a tensor whose memory is still owned,
+            // and a source that views the owner's memory is read before it is freed.
+            brotensor::Tensor fresh = brotensor::Tensor::from_host_on(brotensor::default_device(), buf.data(), r, c);
+            h->tensor = std::move(fresh);
             h->external_owner.reset();
-            h->tensor = brotensor::Tensor::from_host_on(brotensor::default_device(), buf.data(), r, c);
         }
     BROTENSOR_API_CATCH("upload")
     return ev::undefined();
@@ -400,8 +408,12 @@ Value gpuTensorUploadFp16(Value self, std::span<const Value> args) {
         computeUploadShape("uploadFp16", h->tensor, ta.elementCount, r, c);
         const uint16_t* ptr = reinterpret_cast<const uint16_t*>(ta.data);
         BROTENSOR_API_TRY
+            // Build the new tensor before letting the old owner go: if this throws
+            // (out of memory) the handle keeps a tensor whose memory is still owned,
+            // and a source that views the owner's memory is read before it is freed.
+            brotensor::Tensor fresh = brotensor::Tensor::from_host_fp16_on(brotensor::default_device(), ptr, r, c);
+            h->tensor = std::move(fresh);
             h->external_owner.reset();
-            h->tensor = brotensor::Tensor::from_host_fp16_on(brotensor::default_device(), ptr, r, c);
         BROTENSOR_API_CATCH("uploadFp16")
         return ev::undefined();
     }
@@ -415,8 +427,12 @@ Value gpuTensorUploadFp16(Value self, std::span<const Value> args) {
     h = unwrapGpuTensor(selfP.get(), "uploadFp16");
     computeUploadShape("uploadFp16", h->tensor, buf.size(), r, c);
     BROTENSOR_API_TRY
+        // Build the new tensor before letting the old owner go: if this throws
+        // (out of memory) the handle keeps a tensor whose memory is still owned,
+        // and a source that views the owner's memory is read before it is freed.
+        brotensor::Tensor fresh = brotensor::Tensor::from_host_fp16_on(brotensor::default_device(), buf.data(), r, c);
+        h->tensor = std::move(fresh);
         h->external_owner.reset();
-        h->tensor = brotensor::Tensor::from_host_fp16_on(brotensor::default_device(), buf.data(), r, c);
     BROTENSOR_API_CATCH("uploadFp16")
     return ev::undefined();
 }
