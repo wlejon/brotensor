@@ -31,18 +31,45 @@ include_guard(GLOBAL)
 
 set(_BROTENSOR_VULKAN_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." CACHE INTERNAL "brotensor source root")
 
+# The oldest headers the backend compiles against: VK_KHR_cooperative_matrix
+# (instance.cpp, loader.cpp) arrived in 1.3.255. Debian 12's libvulkan-dev is
+# 1.3.239, which compiled into a wall of "does not name a type" errors.
+set(BROTENSOR_VULKAN_MIN_HEADER_VERSION 255)
+
+# VK_HEADER_VERSION from <dir>/vulkan/vulkan_core.h into <out_var> (0 if unread).
+function(_brotensor_vulkan_header_version dir out_var)
+    set(_v 0)
+    if(EXISTS "${dir}/vulkan/vulkan_core.h")
+        file(STRINGS "${dir}/vulkan/vulkan_core.h" _line REGEX "^#define VK_HEADER_VERSION [0-9]+")
+        string(REGEX REPLACE "^#define VK_HEADER_VERSION ([0-9]+).*" "\\1" _v "${_line}")
+    endif()
+    set(${out_var} "${_v}" PARENT_SCOPE)
+endfunction()
+
 macro(brotensor_vulkan_prepare)
     cmake_parse_arguments(_btvp "REQUIRE_HEADERS" "" "" ${ARGN})
     set(BROTENSOR_VULKAN_HEADERS_TARGET "")
     find_package(Vulkan QUIET)
     if(TARGET Vulkan::Headers)
         set(BROTENSOR_VULKAN_HEADERS_TARGET Vulkan::Headers)
+        get_target_property(_btvp_inc Vulkan::Headers INTERFACE_INCLUDE_DIRECTORIES)
     else()
         find_path(BROTENSOR_VULKAN_INCLUDE_DIR vulkan/vulkan.h HINTS "$ENV{VULKAN_SDK}/include")
         if(NOT BROTENSOR_VULKAN_INCLUDE_DIR AND _btvp_REQUIRE_HEADERS)
             message(FATAL_ERROR
                 "BROTENSOR_WITH_VULKAN needs the Vulkan headers (vulkan/vulkan.h): install "
                 "vulkan-headers (or the LunarG SDK and set VULKAN_SDK).")
+        endif()
+        set(_btvp_inc "${BROTENSOR_VULKAN_INCLUDE_DIR}")
+    endif()
+    if(_btvp_REQUIRE_HEADERS AND _btvp_inc)
+        list(GET _btvp_inc 0 _btvp_inc0)
+        _brotensor_vulkan_header_version("${_btvp_inc0}" _btvp_ver)
+        if(_btvp_ver LESS BROTENSOR_VULKAN_MIN_HEADER_VERSION)
+            message(FATAL_ERROR
+                "BROTENSOR_WITH_VULKAN needs Vulkan headers 1.3.${BROTENSOR_VULKAN_MIN_HEADER_VERSION} or newer "
+                "(VK_KHR_cooperative_matrix); ${_btvp_inc0} has VK_HEADER_VERSION ${_btvp_ver}. Install newer "
+                "headers: the LunarG SDK (set VULKAN_SDK), vcpkg's vulkan-headers, or a newer distro package.")
         endif()
     endif()
 endmacro()
@@ -55,7 +82,10 @@ function(brotensor_vulkan_detect out_var)
     find_library(_btvd_loader NAMES vulkan vulkan-1 libvulkan.so.1
                  HINTS "$ENV{VULKAN_SDK}/lib" "$ENV{VULKAN_SDK}/Lib" NO_CACHE)
     if(_btvd_inc AND _btvd_loader)
-        set(_ok TRUE)
+        _brotensor_vulkan_header_version("${_btvd_inc}" _btvd_ver)
+        if(NOT _btvd_ver LESS BROTENSOR_VULKAN_MIN_HEADER_VERSION)
+            set(_ok TRUE)
+        endif()
     endif()
     set(${out_var} ${_ok} PARENT_SCOPE)
 endfunction()
