@@ -88,12 +88,15 @@ void fused_residual_layernorm(Tensor& x, const Tensor& res, const Tensor& gamma,
 
 void fused_layernorm_modulate(const Tensor& x, const Tensor& gamma, const Tensor& beta, const Tensor& scale,
                               const Tensor& shift, float eps, Tensor& out) {
-    if (x.device != gamma.device || x.device != beta.device || x.device != scale.device ||
-        x.device != shift.device) {
+    const bool has_g = gamma.size() > 0 && gamma.data != nullptr;
+    const bool has_b = beta.size() > 0 && beta.data != nullptr;
+    if ((has_g && x.device != gamma.device) || (has_b && x.device != beta.device) ||
+        x.device != scale.device || x.device != shift.device) {
         throw std::runtime_error("fused_layernorm_modulate: device mismatch between operands");
     }
-    const int D = gamma.size();
-    if (D <= 0 || beta.size() != D || scale.size() != D || shift.size() != D || x.size() % D != 0) {
+    const int D = scale.size();
+    if (D <= 0 || (has_g && gamma.size() != D) || (has_b && beta.size() != D) ||
+        shift.size() != D || x.size() % D != 0) {
         throw std::runtime_error("fused_layernorm_modulate: dimension mismatch");
     }
     ensure_like(out, x);
@@ -103,11 +106,12 @@ void fused_layernorm_modulate(const Tensor& x, const Tensor& gamma, const Tensor
         v.layernorm_modulate_forward(x, gamma, beta, scale, shift, eps, out);
         return;
     }
-    if (x.device.type == DeviceType::CPU && all_fp32({&x, &gamma, &beta, &scale, &shift}) &&
-        detail::cpu::jit::is_jit_available()) {
+    if (x.device.type == DeviceType::CPU &&
+        (!has_g || gamma.dtype == Dtype::FP32) && (!has_b || beta.dtype == Dtype::FP32) &&
+        x.dtype == Dtype::FP32 && scale.dtype == Dtype::FP32 && shift.dtype == Dtype::FP32) {
         detail::cpu::jit::fused_layernorm_modulate(
-            static_cast<const float*>(x.data), static_cast<const float*>(gamma.data),
-            static_cast<const float*>(beta.data), static_cast<const float*>(scale.data),
+            static_cast<const float*>(x.data), has_g ? static_cast<const float*>(gamma.data) : nullptr,
+            has_b ? static_cast<const float*>(beta.data) : nullptr, static_cast<const float*>(scale.data),
             static_cast<const float*>(shift.data), eps, static_cast<float*>(out.data), x.size() / D, D);
         return;
     }

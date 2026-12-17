@@ -35,11 +35,11 @@ void layernorm_forward_inference_batched(const ::brotensor::Tensor& X_RD,
     if (R == 0 || D == 0) return;
 
     const float* xp = X_RD.host_f32();
-    const float* gp = gamma.host_f32();
-    const float* bp = beta ? beta->host_f32() : nullptr;
+    const float* gp = (gamma.size() > 0 && gamma.data != nullptr) ? gamma.host_f32() : nullptr;
+    const float* bp = (beta && beta->size() > 0 && beta->data != nullptr) ? beta->host_f32() : nullptr;
     float* yp = Y_RD.host_f32_mut();
 
-    if (bp && jit::is_jit_available() && D >= 8) {
+    if (gp && bp && jit::is_jit_available() && D >= 8) {
         jit::layernorm_forward_inference_batched(xp, gp, bp, eps, yp, R, D);
         return;
     }
@@ -73,7 +73,8 @@ void layernorm_forward_inference_batched(const ::brotensor::Tensor& X_RD,
 
         for (int i = 0; i < D; ++i) {
             const float xh = (xr[i] - mean) * rstd;
-            yr[i] = bp ? (gp[i] * xh + bp[i]) : (gp[i] * xh);
+            const float g = gp ? gp[i] : 1.0f;
+            yr[i] = bp ? (g * xh + bp[i]) : (g * xh);
         }
     });
 }
@@ -92,8 +93,8 @@ void layernorm_forward_inference_batched_fp16(const ::brotensor::Tensor& X_RD,
     if (R == 0 || D == 0) return;
 
     const uint16_t* xp = X_RD.host_fp16();
-    const uint16_t* gp = gamma.host_fp16();
-    const uint16_t* bp = beta ? beta->host_fp16() : nullptr;
+    const uint16_t* gp = (gamma.size() > 0 && gamma.data != nullptr) ? gamma.host_fp16() : nullptr;
+    const uint16_t* bp = (beta && beta->size() > 0 && beta->data != nullptr) ? beta->host_fp16() : nullptr;
     uint16_t* yp = Y_RD.host_fp16_mut();
 
     const float invD = 1.0f / static_cast<float>(D);
@@ -117,7 +118,7 @@ void layernorm_forward_inference_batched_fp16(const ::brotensor::Tensor& X_RD,
 
         for (int i = 0; i < D; ++i) {
             const float xh = (::brotensor::fp16_bits_to_fp32(xr[i]) - mean) * rstd;
-            const float g  = ::brotensor::fp16_bits_to_fp32(gp[i]);
+            const float g  = gp ? ::brotensor::fp16_bits_to_fp32(gp[i]) : 1.0f;
             const float b  = bp ? ::brotensor::fp16_bits_to_fp32(bp[i]) : 0.0f;
             yr[i] = ::brotensor::fp32_to_fp16_bits(g * xh + b);
         }

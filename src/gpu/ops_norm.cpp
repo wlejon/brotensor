@@ -124,20 +124,26 @@ void column_grads(const char* op, Device dev, NormDtypes dts, std::uint32_t mode
 
 void layernorm_rows(const char* op, const Tensor& X, const Tensor& gamma, const Tensor* beta, Tensor& Y,
                     Tensor* Xhat, Tensor* Mean, Tensor* Rstd, float eps) {
-    if (gamma.size() != X.cols || (beta && beta->size() != X.cols)) fail(op, "gamma / beta must have X.cols elements");
-    if (gamma.dtype != X.dtype || (beta && beta->dtype != X.dtype)) fail(op, "gamma / beta dtype must match X");
+    const bool has_g = gamma.size() > 0 && gamma.data != nullptr;
+    const bool has_b = beta != nullptr && beta->size() > 0 && beta->data != nullptr;
+    if ((has_g && gamma.size() != X.cols) || (has_b && beta->size() != X.cols)) {
+        fail(op, "gamma / beta must have X.cols elements");
+    }
+    if ((has_g && gamma.dtype != X.dtype) || (has_b && beta->dtype != X.dtype)) {
+        fail(op, "gamma / beta dtype must match X");
+    }
     NormArgs a{op};
     a.x = X.data;
     a.y = Y.data;
-    a.g = gamma.data;
-    a.b = beta ? beta->data : nullptr;
+    a.g = has_g ? gamma.data : nullptr;
+    a.b = has_b ? beta->data : nullptr;
     a.xh = Xhat ? Xhat->data : nullptr;
     a.s0 = Mean ? Mean->data : nullptr;
     a.s1 = Rstd ? Rstd->data : nullptr;
     a.rows = u32(X.rows, op);
     a.d = u32(X.cols, op);
     a.eps = eps;
-    run(X.device, norm_dts(X.dtype, gamma.dtype, Y.dtype, op), NORM_LN, a);
+    run(X.device, norm_dts(X.dtype, has_g ? gamma.dtype : X.dtype, Y.dtype, op), NORM_LN, a);
 }
 
 // ─── LayerNorm ─────────────────────────────────────────────────────────────
@@ -253,17 +259,20 @@ void layernorm_backward(const Tensor& dY, const Tensor& xhat, const Tensor& gamm
 void rms_norm_forward(const Tensor& X, const Tensor& gamma, float eps, Tensor& Y) {
     constexpr const char* op = "rms_norm_forward";
     require_fp(X.dtype, op);
-    if (gamma.dtype != X.dtype && gamma.dtype != Dtype::FP32) fail(op, "gamma.dtype must match X.dtype or be FP32");
-    if (gamma.size() != X.cols) fail(op, "gamma must have D elements");
+    const bool has_g = gamma.size() > 0 && gamma.data != nullptr;
+    if (has_g && gamma.dtype != X.dtype && gamma.dtype != Dtype::FP32) {
+        fail(op, "gamma.dtype must match X.dtype or be FP32");
+    }
+    if (has_g && gamma.size() != X.cols) fail(op, "gamma must have D elements");
     ensure(Y, X.rows, X.cols, X.dtype);
     NormArgs a{op};
     a.x = X.data;
     a.y = Y.data;
-    a.g = gamma.data;
+    a.g = has_g ? gamma.data : nullptr;
     a.rows = u32(X.rows, op);
     a.d = u32(X.cols, op);
     a.eps = eps;
-    run(X.device, norm_dts(X.dtype, gamma.dtype, X.dtype, op), NORM_RMS, a);
+    run(X.device, norm_dts(X.dtype, has_g ? gamma.dtype : X.dtype, X.dtype, op), NORM_RMS, a);
 }
 
 void rms_norm_backward(const Tensor& X, const Tensor& gamma, const Tensor& dY, float eps, Tensor& dX,
@@ -398,24 +407,28 @@ void residual_layernorm_forward(Tensor& x, const Tensor& r, const Tensor& gamma,
     run(x.device, norm_dts(x.dtype, x.dtype, x.dtype, op), NORM_RES_LN, a);
 }
 
-// Y = (layernorm(x) * gamma + beta) * (1 + scale) + shift, scale and shift per column.
+// Y = (layernorm(x) [* gamma] [+ beta]) * (1 + scale) + shift, scale and shift per column.
 void layernorm_modulate_forward(const Tensor& x, const Tensor& gamma, const Tensor& beta, const Tensor& scale,
                                 const Tensor& shift, float eps, Tensor& Y) {
     constexpr const char* op = "layernorm_modulate_forward";
     require_fp(x.dtype, op);
-    if (gamma.dtype != x.dtype || beta.dtype != x.dtype || scale.dtype != x.dtype || shift.dtype != x.dtype) {
+    const bool has_g = gamma.size() > 0 && gamma.data != nullptr;
+    const bool has_b = beta.size() > 0 && beta.data != nullptr;
+    if ((has_g && gamma.dtype != x.dtype) || (has_b && beta.dtype != x.dtype) ||
+        scale.dtype != x.dtype || shift.dtype != x.dtype) {
         fail(op, "gamma / beta / scale / shift dtype must match x");
     }
-    const long long D = gamma.size();
-    if (D == 0 || beta.size() != D || scale.size() != D || shift.size() != D || x.size() % D != 0) {
-        fail(op, "x must be rows of D elements, gamma / beta / scale / shift D each");
+    const long long D = scale.size();
+    if (D == 0 || (has_g && gamma.size() != D) || (has_b && beta.size() != D) ||
+        shift.size() != D || x.size() % D != 0) {
+        fail(op, "x must be rows of D elements, scale / shift (and optional gamma / beta) D each");
     }
     ensure(Y, x.rows, x.cols, x.dtype);
     NormArgs a{op};
     a.x = x.data;
     a.y = Y.data;
-    a.g = gamma.data;
-    a.b = beta.data;
+    a.g = has_g ? gamma.data : nullptr;
+    a.b = has_b ? beta.data : nullptr;
     a.s0 = scale.data;
     a.s1 = shift.data;
     a.d = u32(D, op);

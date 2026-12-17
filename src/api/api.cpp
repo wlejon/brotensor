@@ -93,6 +93,7 @@ void installTensor() {
     installTensorExtraNn(ns.get());
     installTensorExtraConv(ns.get());
     installTensorGguf(ns.get());
+    installTensorOpsExt(ns.get());
 }
 
 brotensor::Tensor* getTensorFromHandle(bronze::Value val) {
@@ -108,6 +109,40 @@ bronze::Value createGpuTensorValue(brotensor::Tensor tensor) {
 bronze::Value createGpuTensorValueWithOwner(brotensor::Tensor tensor, std::shared_ptr<void> owner) {
     return g_gpuTensorClass.createInstance(
         std::make_unique<GpuTensorHandle>(std::move(tensor), std::vector<int64_t>{}, std::move(owner)));
+}
+
+bool isGpuTensorValue(bronze::Value val) {
+    return static_cast<GpuTensorHandle*>(g_gpuTensorClass.unwrap(val)) != nullptr;
+}
+
+bool takeTensorFromHandle(bronze::Value val, TransferredTensor& out, std::string* err) {
+    auto* h = static_cast<GpuTensorHandle*>(g_gpuTensorClass.unwrap(val));
+    if (!h) {
+        if (err) *err = "value is not a GpuTensor";
+        return false;
+    }
+    if (h->disposed) {
+        if (err) *err = "GpuTensor is disposed";
+        return false;
+    }
+    if (h->tensor.data && h->tensor.device.is_gpu()) {
+        brotensor::sync(h->tensor.device);
+    }
+    out.tensor = std::move(h->tensor);
+    out.shape = std::move(h->shape);
+    out.owner = std::move(h->external_owner);
+    h->tensor = brotensor::Tensor{};
+    h->shape.clear();
+    h->external_owner.reset();
+    h->disposed = true;
+    return true;
+}
+
+bronze::Value createGpuTensorFromTransferred(TransferredTensor&& transferred) {
+    return g_gpuTensorClass.createInstance(
+        std::make_unique<GpuTensorHandle>(std::move(transferred.tensor),
+                                          std::move(transferred.shape),
+                                          std::move(transferred.owner)));
 }
 
 } // namespace brotensor::api

@@ -44,6 +44,16 @@ Value* unary_lane(Ctx& c, std::uint32_t op, Value* v, Value* a, Value* b_val) {
         case UOP_ADD_SCALAR: return c.b.build_add(v, a);
         case UOP_SCALE:      return c.b.build_mul(v, a);
         case UOP_CLAMP:      return c.kb.clamp_f32(v, a, b_val);
+        case UOP_SQRT:       return emit_sqrt(c, v);
+        case UOP_ABS:        return c.kb.fabs(v);
+        case UOP_NEG:        return c.b.build_neg(v);
+        case UOP_POW: {
+            Value* av = c.kb.fabs(v);
+            Value* nz = c.b.build_sgt(av, c.f32(0.0f));
+            Value* p = emit_exp(c, c.b.build_mul(a, emit_log(c, c.kb.fmax(av, c.f32(1e-37f)))));
+            Value* zval = c.b.build_select(c.b.build_eq(a, c.f32(0.0f)), c.f32(1.0f), c.f32(0.0f));
+            return c.b.build_select(nz, p, zval);
+        }
         default: throw std::runtime_error("brotensor: unknown unary op");
     }
 }
@@ -51,8 +61,11 @@ Value* unary_lane(Ctx& c, std::uint32_t op, Value* v, Value* a, Value* b_val) {
 Value* binary_lane(Ctx& c, std::uint32_t op, Value* yv, Value* xv, Value* a, Value* b_val, Value* zero_mask) {
     switch (op) {
         case BOP_ADD:   return c.b.build_add(yv, xv);
+        case BOP_SUB:   return c.b.build_sub(yv, xv);
         case BOP_MUL:   return c.b.build_mul(yv, xv);
         case BOP_DIV:   return c.b.build_sdiv(yv, xv);
+        case BOP_MAX:   return c.kb.fmax(yv, xv);
+        case BOP_MIN:   return c.kb.fmin(yv, xv);
         case BOP_AXPBY: {
             // Pin both products so neither MIR nor driver FMA-contracts (a*y + b*x), matching CPU FP32.
             auto pin = [&](Value* v) {
@@ -332,7 +345,7 @@ Function* build_glu_mir(Module& mod, std::uint32_t op_code, Dtype dt_in, Dtype d
     return finalize_fn(fn);
 }
 
-Function* build_rowvec_mir(Module& mod, std::uint32_t op_code, Dtype dt, int lanes) {
+Function* build_rowvec_mir(Module& mod, std::uint32_t op_code, Dtype dt, int lanes, std::uint8_t flags) {
     Function* fn = mod.create_function(
         "mir_rowvec", Type::void_type(),
         {Type::ptr(), Type::ptr(), Type::ptr(), Type::ptr(), Type::i32(), Type::i32()});
@@ -340,6 +353,55 @@ Function* build_rowvec_mir(Module& mod, std::uint32_t op_code, Dtype dt, int lan
     Ctx c(kb);
     auto p = entry_params(c, fn);
     const int esz = elem_bytes(dt);
+    if (op_code == ROWVEC_WHERE) {
+        emit_vec_grid_stride_ew(c, p[4], lanes, [&](Value* k) {
+            auto cv = load_lanes(c, dt, lanes, vec_ptr_at(c, p[0], k, lanes, esz));
+            auto av = load_lanes(c, dt, lanes, vec_ptr_at(c, p[1], k, lanes, esz));
+            auto bv = load_lanes(c, dt, lanes, vec_ptr_at(c, p[2], k, lanes, esz));
+            std::vector<Value*> out(static_cast<std::size_t>(lanes));
+            for (int j = 0; j < lanes; ++j) {
+                const auto js = static_cast<std::size_t>(j);
+                out[js] = c.b.build_select(c.b.build_ne(cv[js], c.f32(0.0f)), av[js], bv[js]);
+            }
+            store_lanes(c, dt, lanes, vec_ptr_at(c, p[3], k, lanes, esz), out);
+        });
+        c.b.build_ret_void();
+        return finalize_fn(fn);
+    }
+    if (op_code >= ROWVEC_BCAST_ADD && op_code <= ROWVEC_BCAST_DIV) {
+        // flags: 0=(1,C), 1=(R,1), 2=(1,1), 3=(R,C)
+        Pow2DivInfo d_div = prepare_pow2_div(c, p[5]);
+        emit_vec_grid_stride_ew(c, p[4], lanes, [&](Value* k) {
+            Value* elem_i = col_elem_idx(c, k, lanes);
+            auto xv = load_lanes(c, dt, lanes, vec_ptr_at(c, p[0], k, lanes, esz));
+            std::vector<Value*> vv;
+            if (flags == 0u) {
+                Value* col = urem_fast(c, elem_i, p[5], d_div);
+                vv = load_lanes(c, dt, lanes, ptr_at(c, p[1], col, esz));
+            } else if (flags == 1u) {
+                auto [row, _col] = udiv_rem_fast(c, elem_i, p[5], d_div);
+                (void)_col;
+                Value* sv = load_elem_dt(c, dt, p[1], row);
+                vv.assign(static_cast<std::size_t>(lanes), sv);
+            } else if (flags == 2u) {
+                Value* sv = load_elem_dt(c, dt, p[1], c.i32(0));
+                vv.assign(static_cast<std::size_t>(lanes), sv);
+            } else {
+                vv = load_lanes(c, dt, lanes, vec_ptr_at(c, p[1], k, lanes, esz));
+            }
+            std::vector<Value*> out(static_cast<std::size_t>(lanes));
+            for (int j = 0; j < lanes; ++j) {
+                const auto js = static_cast<std::size_t>(j);
+                if (op_code == ROWVEC_BCAST_ADD) out[js] = c.b.build_add(xv[js], vv[js]);
+                else if (op_code == ROWVEC_BCAST_SUB) out[js] = c.b.build_sub(xv[js], vv[js]);
+                else if (op_code == ROWVEC_BCAST_MUL) out[js] = c.b.build_mul(xv[js], vv[js]);
+                else out[js] = c.b.build_sdiv(xv[js], vv[js]);
+            }
+            store_lanes(c, dt, lanes, vec_ptr_at(c, p[3], k, lanes, esz), out);
+        });
+        c.b.build_ret_void();
+        return finalize_fn(fn);
+    }
     Pow2DivInfo d_div = prepare_pow2_div(c, p[5]);
     emit_vec_grid_stride_ew(c, p[4], lanes, [&](Value* k) {
         Value* elem_i = col_elem_idx(c, k, lanes);

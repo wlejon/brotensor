@@ -424,16 +424,18 @@ void installTensorGguf(bronze::Value ns) {
     });
 
     b.def("fusedLayernormModulate", 7, [](Value, std::span<const Value> a) -> Value {
-        constexpr const char* L = "fusedLayernormModulate(x, gamma, beta, scale, shift, eps, out)";
+        constexpr const char* L = "fusedLayernormModulate(x, gamma|null, beta|null, scale, shift, eps, out)";
         Tensor* x = requireTensor(argAt(a, 0), L, "x");
-        Tensor* gamma = requireTensor(argAt(a, 1), L, "gamma");
-        Tensor* beta = requireTensor(argAt(a, 2), L, "beta");
+        Tensor* gamma = optionalTensor(argAt(a, 1), L, "gamma");
+        Tensor* beta = optionalTensor(argAt(a, 2), L, "beta");
         Tensor* scale = requireTensor(argAt(a, 3), L, "scale");
         Tensor* shift = requireTensor(argAt(a, 4), L, "shift");
         const float eps = static_cast<float>(numArg(argAt(a, 5), 1e-5));
         Tensor* out = requireTensor(argAt(a, 6), L, "out");
+        Tensor emptyG, emptyB;
         BROTENSOR_API_TRY
-            brotensor::fused_layernorm_modulate(*x, *gamma, *beta, *scale, *shift, eps, *out);
+            brotensor::fused_layernorm_modulate(*x, gamma ? *gamma : emptyG, beta ? *beta : emptyB,
+                                                *scale, *shift, eps, *out);
         BROTENSOR_API_CATCH(L)
         return ev::undefined();
     });

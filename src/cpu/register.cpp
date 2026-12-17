@@ -20,6 +20,31 @@ const AllocVTable& cpu_alloc_table();
 // ── register_nn.cpp ──
 void register_cpu_nn_ops(::brotensor::detail::OpsVTable& ops);
 
+// ── Extended ops (ops_ext.cpp) ──
+void sub_inplace(::brotensor::Tensor& y, const ::brotensor::Tensor& x);
+void max_inplace(::brotensor::Tensor& y, const ::brotensor::Tensor& x);
+void min_inplace(::brotensor::Tensor& y, const ::brotensor::Tensor& x);
+void sqrt_forward(const ::brotensor::Tensor& x, ::brotensor::Tensor& y);
+void abs_forward(const ::brotensor::Tensor& x, ::brotensor::Tensor& y);
+void neg_forward(const ::brotensor::Tensor& x, ::brotensor::Tensor& y);
+void pow_scalar_forward(const ::brotensor::Tensor& x, float exponent, ::brotensor::Tensor& y);
+void broadcast_binary(const ::brotensor::Tensor& A, const ::brotensor::Tensor& B, int op, ::brotensor::Tensor& Y);
+void where_forward(const ::brotensor::Tensor& Cond, const ::brotensor::Tensor& A, const ::brotensor::Tensor& B, ::brotensor::Tensor& Y);
+void mean_rows(const ::brotensor::Tensor& X, ::brotensor::Tensor& Y);
+void mean_cols(const ::brotensor::Tensor& X, ::brotensor::Tensor& Y);
+void max_rows(const ::brotensor::Tensor& X, ::brotensor::Tensor& Y);
+void min_rows(const ::brotensor::Tensor& X, ::brotensor::Tensor& Y);
+void permute_forward(const ::brotensor::Tensor& X, const int* dims, const int* perm, int ndim, ::brotensor::Tensor& Y);
+void pad3d_forward(const ::brotensor::Tensor& X, int N, int C, int T, int H, int W,
+                   int pt0, int pt1, int ph0, int ph1, int pw0, int pw1, int mode, ::brotensor::Tensor& Y);
+void upsample_nearest_3d(const ::brotensor::Tensor& X, int N, int C, int T, int H, int W,
+                         int st, int sh, int sw, ::brotensor::Tensor& Y);
+void downsample_avg_3d(const ::brotensor::Tensor& X, int N, int C, int T, int H, int W,
+                       int st, int sh, int sw, ::brotensor::Tensor& Y);
+void dequant_gguf_to_fp16(const ::brotensor::Tensor& Wq, ::brotensor::Tensor& W_fp16);
+void linear_forward_batched_gguf_fp16(const ::brotensor::Tensor& Wq, const ::brotensor::Tensor* bias,
+                                      const ::brotensor::Tensor& X_BD, ::brotensor::Tensor& Y_BD);
+
 // ── ops_impl.cpp — forward decls of the 16 implemented ops ──
 void linear_forward(const ::brotensor::Tensor& W, const ::brotensor::Tensor& b,
                     const ::brotensor::Tensor& x, ::brotensor::Tensor& y);
@@ -672,6 +697,27 @@ struct CpuStaticRegistrar {
 
         // ── CHUNKs 5+ (attention, audio, spectral, vision, StyleGAN3, quant) ──
         detail::cpu::register_cpu_nn_ops(ops);
+
+        // ── Extended ops (ops_ext.cpp) ──
+        ops.sub_inplace                      = &detail::cpu::sub_inplace;
+        ops.max_inplace                      = &detail::cpu::max_inplace;
+        ops.min_inplace                      = &detail::cpu::min_inplace;
+        ops.sqrt_forward                     = &detail::cpu::sqrt_forward;
+        ops.abs_forward                      = &detail::cpu::abs_forward;
+        ops.neg_forward                      = &detail::cpu::neg_forward;
+        ops.pow_scalar_forward               = &detail::cpu::pow_scalar_forward;
+        ops.broadcast_binary                 = &detail::cpu::broadcast_binary;
+        ops.where_forward                    = &detail::cpu::where_forward;
+        ops.mean_rows                        = &detail::cpu::mean_rows;
+        ops.mean_cols                        = &detail::cpu::mean_cols;
+        ops.max_rows                         = &detail::cpu::max_rows;
+        ops.min_rows                         = &detail::cpu::min_rows;
+        ops.permute_forward                  = &detail::cpu::permute_forward;
+        ops.pad3d_forward                    = &detail::cpu::pad3d_forward;
+        ops.upsample_nearest_3d              = &detail::cpu::upsample_nearest_3d;
+        ops.downsample_avg_3d                = &detail::cpu::downsample_avg_3d;
+        ops.dequant_gguf_to_fp16             = &detail::cpu::dequant_gguf_to_fp16;
+        ops.linear_forward_batched_gguf_fp16 = &detail::cpu::linear_forward_batched_gguf_fp16;
 
         detail::register_backend(Device::CPU, ops,
                                  detail::cpu::cpu_alloc_table());

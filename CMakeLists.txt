@@ -152,6 +152,8 @@ add_library(brotensor_core STATIC
     src/ops_moe.cpp
     src/ops_attention.cpp
     src/ops_quant_audio.cpp
+    src/ops_ext.cpp
+    src/memory_stats.cpp
     src/ops/fused.cpp
     src/multi_gpu.cpp
     src/filtered_lrelu.cpp
@@ -216,6 +218,7 @@ add_library(brotensor_cpu STATIC
     src/cpu/gather_rows.cpp
     src/cpu/packed_encoder.cpp
     src/cpu/linear_wq.cpp
+    src/cpu/ops_ext.cpp
     src/cpu/conv_transpose2d.cpp
     src/cpu/window_partition.cpp
     src/cpu/transpose.cpp

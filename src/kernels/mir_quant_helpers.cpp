@@ -281,26 +281,52 @@ brass::Function* build_wq_rows_mir(brass::Module& mod, std::uint32_t mode, Dtype
     return finalize_fn(fn);
 }
 
-brass::Function* build_dequant_mir(brass::Module& mod, std::uint32_t fmt, bool vec) {
-    const std::string name = std::string("mir_dequant_f") + std::to_string(fmt) + (vec ? "_v" : "");
+brass::Function* build_dequant_mir(brass::Module& mod, std::uint32_t fmt, Dtype out_dt, std::uint8_t flags) {
+    const bool vec = (flags & 1u) != 0;
+    const std::uint8_t scale_mode = (flags >> 1) & 3u;  // 0=per-row, 1=scalar, 2=2D block
+    const std::string name = std::string("mir_dequant_f") + std::to_string(fmt) +
+                             "_d" + std::to_string(static_cast<int>(out_dt)) +
+                             "_s" + std::to_string(scale_mode) + (vec ? "_v" : "");
     std::vector<Type> params = {Type::ptr(), Type::ptr(), Type::ptr(), Type::i32(), Type::i32(), Type::i32()};
     Function* fn = mod.create_function(name, Type::void_type(), brass::Span<const Type>(params));
     brass::codegen::KernelBuilder kb(mod, fn);
     Ctx c(kb);
     auto p = entry_params(c, fn);
-    // p[0]=w, p[1]=y, p[2]=scale, p[3]=rows, p[4]=k, p[5]=rowbytes
+    // p[0]=w, p[1]=y, p[2]=scale, p[3]=rows, p[4]=k, p[5]=rowbytes (or (block_r<<16)|block_k when scale_mode==2)
+    const int out_esz = elem_bytes(out_dt);
+
+    auto decode_byte_fmt = [&](Value* b) -> Value* {
+        if (fmt == QF_FP8) return fp8_decode_u32(c, b);
+        if (fmt == QF_FP8_E5M2) return kb.f16_to_f32(c.b.build_shl(c.b.build_and(b, c.i32(0xff)), c.i32(8)));
+        return s8_byte_to_f32(c, b);
+    };
+    auto load_scale = [&](Value* r, Value* col) -> Value* {
+        if (scale_mode == 1u) {
+            return kb.load_f32(p[2]);
+        }
+        if (scale_mode == 2u) {
+            Value* br = c.b.build_lshr(p[5], c.i32(16));
+            Value* bk = c.b.build_and(p[5], c.i32(0xffff));
+            Value* sc_cols = c.b.build_udiv(c.b.build_sub(c.b.build_add(p[4], bk), c.i32(1)), bk);
+            Value* sr = c.b.build_udiv(r, br);
+            Value* sc = c.b.build_udiv(col, bk);
+            Value* sidx = c.b.build_add(c.b.build_mul(sr, sc_cols), sc);
+            return kb.load_f32(ptr_at(c, p[2], sidx, 4));
+        }
+        return kb.load_f32(ptr_at(c, p[2], r, 4));
+    };
+    Value* eff_rowbytes = (scale_mode == 2u) ? p[4] : p[5];
 
     if (!vec) {
         Value* total = c.b.build_mul(p[3], p[4]);
         kb.for_range(kb.global_tid_x(), total, grid_stride_ew(c), [&](Value* i) {
             Value* r = c.b.build_udiv(i, p[4]);
             Value* col = c.b.build_umod(i, p[4]);
-            Value* s = kb.load_f32(ptr_at(c, p[2], r, 4));
+            Value* s = load_scale(r, col);
             Value* b = kb.load_u8(c.b.build_add(p[0], c.b.build_add(c.b.build_mul(c.b.build_zext_i64(r),
-                                                                                   c.b.build_zext_i64(p[5])),
+                                                                                   c.b.build_zext_i64(eff_rowbytes)),
                                                                     c.b.build_zext_i64(col))));
-            Value* dv = (fmt == QF_FP8) ? fp8_decode_u32(c, b) : s8_byte_to_f32(c, b);
-            store_elem_dt(c, Dtype::FP16, p[1], i, c.b.build_mul(dv, s));
+            store_elem_dt(c, out_dt, p[1], i, c.b.build_mul(decode_byte_fmt(b), s));
         });
         c.b.build_ret_void();
         return finalize_fn(fn);
@@ -311,18 +337,54 @@ brass::Function* build_dequant_mir(brass::Module& mod, std::uint32_t fmt, bool v
     kb.for_range(kb.global_tid_x(), total, grid_stride_ew(c), [&](Value* i) {
         Value* r = c.b.build_udiv(i, per);
         Value* k = c.b.build_shl(c.b.build_umod(i, per), c.i32(3));
-        Value* row_ptr = c.b.build_add(p[0], c.b.build_mul(c.b.build_zext_i64(r), c.b.build_zext_i64(p[5])));
+        Value* row_ptr = c.b.build_add(p[0], c.b.build_mul(c.b.build_zext_i64(r), c.b.build_zext_i64(eff_rowbytes)));
         std::vector<Value*> w(8, c.f32(0.0f));
 
-        if (fmt == QF_INT8 || fmt == QF_FP8) {
+        if (fmt == QF_INT8 || fmt == QF_FP8 || fmt == QF_FP8_E5M2) {
             Value* q64 = kb.load_i64(c.b.build_add(row_ptr, c.b.build_zext_i64(k)));
             Value* qlo = c.b.build_trunc_i32(q64);
             Value* qhi = c.b.build_trunc_i32(c.b.build_lshr(q64, kb.const_i64(32)));
-            Value* s = kb.load_f32(ptr_at(c, p[2], r, 4));
+            Value* s = load_scale(r, k);
             for (int e = 0; e < 8; ++e) {
                 Value* b = c.b.build_and(c.b.build_lshr(e < 4 ? qlo : qhi, c.i32((e & 3) * 8)), c.i32(0xff));
-                Value* dv = (fmt == QF_FP8) ? fp8_decode_u32(c, b) : s8_byte_to_f32(c, b);
-                w[static_cast<std::size_t>(e)] = c.b.build_mul(dv, s);
+                w[static_cast<std::size_t>(e)] = c.b.build_mul(decode_byte_fmt(b), s);
+            }
+        } else if (fmt == QF_Q4_0) {
+            Value* blk = c.b.build_add(row_ptr, c.b.build_mul(c.b.build_zext_i64(c.b.build_lshr(k, c.i32(5))),
+                                                              kb.const_i64(18)));
+            Value* d = kb.f16_to_f32(kb.load_u16(blk));
+            Value* e0 = c.b.build_and(k, c.i32(31));
+            Value* sh = c.b.build_select(c.b.build_uge(e0, c.i32(16)), c.i32(4), c.i32(0));
+            Value* qp = c.b.build_add(blk, c.b.build_zext_i64(c.b.build_add(c.i32(2), c.b.build_and(e0, c.i32(15)))));
+            Value* qlo = c.b.build_or(kb.load_u16(qp),
+                                      c.b.build_shl(kb.load_u16(c.b.build_add(qp, kb.const_i64(2))), c.i32(16)));
+            Value* qhi = c.b.build_or(kb.load_u16(c.b.build_add(qp, kb.const_i64(4))),
+                                      c.b.build_shl(kb.load_u16(c.b.build_add(qp, kb.const_i64(6))), c.i32(16)));
+            for (int e = 0; e < 8; ++e) {
+                Value* bw = e < 4 ? qlo : qhi;
+                Value* q4 = c.b.build_and(c.b.build_lshr(bw, c.b.build_add(sh, c.i32((e & 3) * 8))), c.i32(0x0f));
+                w[static_cast<std::size_t>(e)] = c.b.build_mul(c.b.build_sub(kb.u32_to_f32(q4), c.f32(8.0f)), d);
+            }
+        } else if (fmt == QF_Q5_0) {
+            Value* blk = c.b.build_add(row_ptr, c.b.build_mul(c.b.build_zext_i64(c.b.build_lshr(k, c.i32(5))),
+                                                              kb.const_i64(22)));
+            Value* d = kb.f16_to_f32(kb.load_u16(blk));
+            Value* qh = c.b.build_or(kb.load_u16(c.b.build_add(blk, kb.const_i64(2))),
+                                     c.b.build_shl(kb.load_u16(c.b.build_add(blk, kb.const_i64(4))), c.i32(16)));
+            Value* e0 = c.b.build_and(k, c.i32(31));
+            Value* sh = c.b.build_select(c.b.build_uge(e0, c.i32(16)), c.i32(4), c.i32(0));
+            Value* qp = c.b.build_add(blk, c.b.build_zext_i64(c.b.build_add(c.i32(6), c.b.build_and(e0, c.i32(15)))));
+            Value* qlo = c.b.build_or(kb.load_u16(qp),
+                                      c.b.build_shl(kb.load_u16(c.b.build_add(qp, kb.const_i64(2))), c.i32(16)));
+            Value* qhi = c.b.build_or(kb.load_u16(c.b.build_add(qp, kb.const_i64(4))),
+                                      c.b.build_shl(kb.load_u16(c.b.build_add(qp, kb.const_i64(6))), c.i32(16)));
+            for (int e = 0; e < 8; ++e) {
+                Value* bw = e < 4 ? qlo : qhi;
+                Value* q4 = c.b.build_and(c.b.build_lshr(bw, c.b.build_add(sh, c.i32((e & 3) * 8))), c.i32(0x0f));
+                Value* hb = c.b.build_shl(c.b.build_and(c.b.build_lshr(qh, c.b.build_add(e0, c.i32(e))), c.i32(1)),
+                                          c.i32(4));
+                w[static_cast<std::size_t>(e)] =
+                    c.b.build_mul(c.b.build_sub(kb.u32_to_f32(c.b.build_or(q4, hb)), c.f32(16.0f)), d);
             }
         } else if (fmt == QF_Q8_0) {
             Value* blk = c.b.build_add(row_ptr, c.b.build_mul(c.b.build_zext_i64(c.b.build_lshr(k, c.i32(5))),
@@ -338,20 +400,29 @@ brass::Function* build_dequant_mir(brass::Module& mod, std::uint32_t fmt, bool v
                 Value* b = c.b.build_and(c.b.build_lshr(e < 4 ? qlo : qhi, c.i32((e & 3) * 8)), c.i32(0xff));
                 w[static_cast<std::size_t>(e)] = c.b.build_mul(s8_byte_to_f32(c, b), d);
             }
-        } else if (fmt == QF_Q4K) {
+        } else if (fmt == QF_Q4K || fmt == QF_Q5K) {
+            const bool is_q5k = (fmt == QF_Q5K);
             Value* blk = c.b.build_add(row_ptr, c.b.build_mul(c.b.build_zext_i64(c.b.build_lshr(k, c.i32(8))),
-                                                              kb.const_i64(144)));
+                                                              kb.const_i64(is_q5k ? 176 : 144)));
             Value* hdr = kb.vload(Type::i32x4(), blk);
             Value* a0 = c.b.build_vextract_lane(hdr, 0);
             Value* s0 = c.b.build_vextract_lane(hdr, 1);
             Value* s1 = c.b.build_vextract_lane(hdr, 2);
             Value* s2 = c.b.build_vextract_lane(hdr, 3);
             Value* j = c.b.build_lshr(c.b.build_and(k, c.i32(255)), c.i32(5));
-            Value* b_off = c.b.build_add(c.i32(16), c.b.build_add(c.b.build_shl(c.b.build_lshr(j, c.i32(1)), c.i32(5)),
-                                                                  c.b.build_and(k, c.i32(31))));
+            Value* l0 = c.b.build_and(k, c.i32(31));
+            Value* qs_base = c.i32(is_q5k ? 48 : 16);
+            Value* b_off = c.b.build_add(qs_base, c.b.build_add(c.b.build_shl(c.b.build_lshr(j, c.i32(1)), c.i32(5)), l0));
             Value* nib64 = kb.load_i64(c.b.build_add(blk, c.b.build_zext_i64(b_off)));
             Value* blo = c.b.build_trunc_i32(nib64);
             Value* bhi = c.b.build_trunc_i32(c.b.build_lshr(nib64, kb.const_i64(32)));
+            Value* hlo = nullptr;
+            Value* hhi = nullptr;
+            if (is_q5k) {
+                Value* qh64 = kb.load_i64(c.b.build_add(blk, c.b.build_zext_i64(c.b.build_add(c.i32(16), l0))));
+                hlo = c.b.build_trunc_i32(qh64);
+                hhi = c.b.build_trunc_i32(c.b.build_lshr(qh64, kb.const_i64(32)));
+            }
 
             Value* low_j = c.b.build_ult(j, c.i32(4));
             Value* j4 = c.b.build_add(j, c.i32(4));
@@ -373,8 +444,14 @@ brass::Function* build_dequant_mir(brass::Module& mod, std::uint32_t fmt, bool v
             Value* sh = c.b.build_shl(c.b.build_and(j, c.i32(1)), c.i32(2));
             for (int e = 0; e < 8; ++e) {
                 Value* bw = e < 4 ? blo : bhi;
-                Value* q4 = c.b.build_and(c.b.build_lshr(bw, c.b.build_add(sh, c.i32((e & 3) * 8))), c.i32(0x0f));
-                w[static_cast<std::size_t>(e)] = c.b.build_fma_f32(ws, kb.u32_to_f32(q4), c.b.build_neg(wm));
+                Value* qv = c.b.build_and(c.b.build_lshr(bw, c.b.build_add(sh, c.i32((e & 3) * 8))), c.i32(0x0f));
+                if (is_q5k) {
+                    Value* hw = e < 4 ? hlo : hhi;
+                    Value* hbyte = c.b.build_and(c.b.build_lshr(hw, c.i32((e & 3) * 8)), c.i32(0xff));
+                    Value* hb = c.b.build_shl(c.b.build_and(c.b.build_lshr(hbyte, j), c.i32(1)), c.i32(4));
+                    qv = c.b.build_or(qv, hb);
+                }
+                w[static_cast<std::size_t>(e)] = c.b.build_fma_f32(ws, kb.u32_to_f32(qv), c.b.build_neg(wm));
             }
         } else if (fmt == QF_Q6K) {
             Value* blk = c.b.build_add(row_ptr, c.b.build_mul(c.b.build_zext_i64(c.b.build_lshr(k, c.i32(8))),
@@ -420,7 +497,14 @@ brass::Function* build_dequant_mir(brass::Module& mod, std::uint32_t fmt, bool v
         } else {
             throw std::runtime_error("brotensor: mir_dequant: unknown fmt");
         }
-        store_lanes(c, Dtype::FP16, 8, ptr_at(c, p[1], i, 16), w);
+        if (out_dt == Dtype::FP32) {
+            store_lanes(c, Dtype::FP32, 4, ptr_at(c, p[1], c.b.build_shl(i, c.i32(3)), out_esz),
+                        {w[0], w[1], w[2], w[3]});
+            store_lanes(c, Dtype::FP32, 4, ptr_at(c, p[1], c.b.build_add(c.b.build_shl(i, c.i32(3)), c.i32(4)), out_esz),
+                        {w[4], w[5], w[6], w[7]});
+        } else {
+            store_lanes(c, out_dt, 8, ptr_at(c, p[1], i, 16), w);
+        }
     });
 
     c.b.build_ret_void();

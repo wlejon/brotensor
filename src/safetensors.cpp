@@ -607,6 +607,7 @@ void upload_on(const TensorView& view, int rows, int cols,
         case Dtype::BF16:    dt = brotensor::Dtype::BF16; break;
         case Dtype::I8:      dt = brotensor::Dtype::INT8; break;
         case Dtype::F8_E4M3: dt = brotensor::Dtype::FP8_E4M3; break;
+        case Dtype::F8_E5M2: dt = brotensor::Dtype::FP8_E5M2; break;
         default:
             throw std::runtime_error(
                 std::string("safetensors::upload: unsupported dtype ") +
@@ -633,14 +634,16 @@ void upload_as_on(const TensorView& view, int rows, int cols,
                   brotensor::Tensor& dst) {
     const std::size_t n = checked_upload_bytes(view, rows, cols, "safetensors::upload_as");
     if (view.dtype != Dtype::F16 && view.dtype != Dtype::F32 &&
-        view.dtype != Dtype::BF16 && view.dtype != Dtype::F8_E4M3) {
+        view.dtype != Dtype::BF16 && view.dtype != Dtype::F8_E4M3 &&
+        view.dtype != Dtype::F8_E5M2) {
         throw std::runtime_error(
             std::string("safetensors::upload_as: unsupported source dtype ") +
             dtype_name(view.dtype) + " for tensor '" + view.name + "'");
     }
 
     // GPU fast path for F32/F16/BF16: upload raw bytes and cast on-device.
-    if (target != brotensor::Device::CPU && view.dtype != Dtype::F8_E4M3) {
+    if (target != brotensor::Device::CPU && view.dtype != Dtype::F8_E4M3 &&
+        view.dtype != Dtype::F8_E5M2) {
         brotensor::Dtype src_dt = brotensor::Dtype::BF16;
         if (view.dtype == Dtype::F32) src_dt = brotensor::Dtype::FP32;
         else if (view.dtype == Dtype::F16) src_dt = brotensor::Dtype::FP16;
@@ -658,6 +661,7 @@ void upload_as_on(const TensorView& view, int rows, int cols,
             case Dtype::F32:     return read_unaligned<float>(view.data, i);
             case Dtype::F16:     return brotensor::fp16_bits_to_fp32(read_unaligned<uint16_t>(view.data, i));
             case Dtype::F8_E4M3: return brotensor::fp8_e4m3_bits_to_fp32(view.data[i]);
+            case Dtype::F8_E5M2: return brotensor::fp8_e5m2_bits_to_fp32(view.data[i]);
             default:             return brotensor::bf16_bits_to_fp32(read_unaligned<uint16_t>(view.data, i));
         }
     };

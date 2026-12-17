@@ -77,6 +77,12 @@ void linear_forward_batched_wq_ex(const Tensor& Wq, const Tensor& scales, const 
 // dequant before reusing the FP16 weight across many matmuls.
 void dequant_q4k_to_fp16(const Tensor& W_q4k, Tensor& W_fp16);
 
+// Unified GGUF dequantization & batched linear supporting Q4_0, Q5_0, Q8_0,
+// Q4_K, Q5_K, and Q6_K weights.
+void dequant_gguf_to_fp16(const Tensor& Wq, Tensor& W_fp16);
+void linear_forward_batched_gguf_fp16(const Tensor& Wq, const Tensor* bias,
+                                      const Tensor& X_BD, Tensor& Y_BD);
+
 // Host quantizer: `rows` FP32 rows of `cols` (a multiple of 256) to Q4_K
 // blocks at dst (rows * cols / 256 * 144 bytes), llama.cpp's
 // importance-weighted scale / min search. Thread-safe; callers split rows

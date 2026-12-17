@@ -164,6 +164,47 @@ brass::Function* build_remap_mir(brass::Module& mod, std::uint32_t mode, int ele
                 Value* v = load_raw(c, x, c.b.build_add(c.b.build_mul(img, wo), pos), elem_bytes);
                 store_raw(c, y, c.b.build_add(c.b.build_mul(r, wo), pos), v, elem_bytes);
             });
+        } else if (mode == RM_PERMUTE) {
+            // Up to 5D axis permutation: wo=total, hi=d1, wi=d2, a0=d3, a1=d4, a2..a6=s0..s4
+            Value* i4 = c.b.build_umod(pos, a1);
+            Value* t = c.b.build_udiv(pos, a1);
+            Value* i3 = c.b.build_umod(t, a0);
+            t = c.b.build_udiv(t, a0);
+            Value* i2 = c.b.build_umod(t, wi);
+            t = c.b.build_udiv(t, wi);
+            Value* i1 = c.b.build_umod(t, hi);
+            Value* i0 = c.b.build_udiv(t, hi);
+            Value* src_i = c.b.build_add(
+                c.b.build_add(c.b.build_mul(i0, a2), c.b.build_mul(i1, a3)),
+                c.b.build_add(c.b.build_mul(i2, a4), c.b.build_add(c.b.build_mul(i3, a5), c.b.build_mul(i4, a6))));
+            store_raw(c, y, pos, load_raw(c, x, src_i, elem_bytes), elem_bytes);
+        } else if (mode == RM_PAD3D) {
+            // 3D pad on NCTHW: img=n*C+c, ch=ot in [0,T_out), cin=T_in, oh/ow in [0,H_out/W_out),
+            // a0=pad_t0, a1=pad_h0, a2=pad_w0, a3=mode.
+            Value* sh = emit_pad_src(c, c.b.build_sub(oh, a1), hi, a3);
+            Value* sw = emit_pad_src(c, c.b.build_sub(ow, a2), wi, a3);
+            Value* hw_ok = c.b.build_and(c.b.build_sge(sh, c.i32(0)), c.b.build_sge(sw, c.i32(0)));
+            Value* ip = c.b.build_add(c.b.build_mul(sh, wi), sw);
+            Value* ibase = c.b.build_mul(c.b.build_mul(img, cin), plane_i);
+            c.kb.for_range(c0, c1, c.i32(1), [&](Value* ot) {
+                Value* st = emit_pad_src(c, c.b.build_sub(ot, a0), cin, a3);
+                Value* ok = c.b.build_and(hw_ok, c.b.build_sge(st, c.i32(0)));
+                Value* v = cond_load_raw(c, ok, x, [&] {
+                    return c.b.build_add(c.b.build_add(ibase, c.b.build_mul(st, plane_i)), ip);
+                }, elem_bytes);
+                store_raw(c, y, c.b.build_add(obase, c.b.build_mul(ot, plane_o)), v, elem_bytes);
+            });
+        } else if (mode == RM_UP3D) {
+            // 3D nearest upsample on NCTHW: img=n*C+c, ch=ot, cin=T_in, a0=st, a1=sh, a2=sw.
+            Value* sh = c.b.build_udiv(oh, a1);
+            Value* sw = c.b.build_udiv(ow, a2);
+            Value* ip = c.b.build_add(c.b.build_mul(sh, wi), sw);
+            Value* ibase = c.b.build_mul(c.b.build_mul(img, cin), plane_i);
+            c.kb.for_range(c0, c1, c.i32(1), [&](Value* ot) {
+                Value* st = c.b.build_udiv(ot, a0);
+                Value* v = load_raw(c, x, c.b.build_add(c.b.build_add(ibase, c.b.build_mul(st, plane_i)), ip), elem_bytes);
+                store_raw(c, y, c.b.build_add(obase, c.b.build_mul(ot, plane_o)), v, elem_bytes);
+            });
         } else {
             Value* P = a0;
             Value* PP = c.b.build_mul(P, P);

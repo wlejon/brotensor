@@ -39,7 +39,7 @@ brass::Function* build_cast_mir(brass::Module& mod, Dtype src_dt, Dtype dst_dt, 
 brass::Function* build_glu_mir(brass::Module& mod, std::uint32_t op_code, Dtype dt_in, Dtype dt_out, int lanes);
 
 // Builds `rowvec`: params (ptr x, ptr v, ptr w, ptr y, i32 n, i32 d).
-// `op_code` matches ROWVEC_MODULATE / ROWVEC_MUL from op_codes.h.
-brass::Function* build_rowvec_mir(brass::Module& mod, std::uint32_t op_code, Dtype dt, int lanes);
+// `op_code` matches ROWVEC_* from op_codes.h. `flags` carries broadcast mode (0=(1,C), 1=(R,1), 2=(1,1), 3=(R,C)).
+brass::Function* build_rowvec_mir(brass::Module& mod, std::uint32_t op_code, Dtype dt, int lanes, std::uint8_t flags = 0);
 
 }  // namespace brotensor::kernels

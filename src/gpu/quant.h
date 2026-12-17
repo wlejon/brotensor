@@ -20,7 +20,10 @@ struct QuantLinear {
     Device dev = Device::CPU;
     int fmt = 0;                  // QF_* (op_codes.h)
     const void* w = nullptr;      // rows of rowbytes bytes
-    const void* scale = nullptr;  // rows FP32 scales (INT8 / FP8), else null
+    const void* scale = nullptr;  // FP32 scales (INT8 / FP8), else null
+    std::uint8_t scale_mode = 0;  // 0 = per-row (out,1), 1 = scalar (1,1), 2 = 2D block
+    std::uint16_t block_r = 0;    // block height when scale_mode == 2
+    std::uint16_t block_k = 0;    // block width when scale_mode == 2
     int rows = 0, k = 0;
     std::uint32_t rowbytes = 0;
     const void* x = nullptr;      // (b, k) FP16 or BF16, row pitch ldx
@@ -60,7 +63,7 @@ QuantLinear quant_weight(const Tensor& W, const Tensor* scales, const char* op);
 
 void quant_linear(const QuantLinear& q);
 
-// W dequantised to FP16, (rows, k) contiguous at y.
-void dequant(const QuantLinear& q, void* y);
+// W dequantised to `out_dt` (FP16 / BF16 / FP32), (rows, k) contiguous at y.
+void dequant(const QuantLinear& q, void* y, Dtype out_dt = Dtype::FP16);
 
 }  // namespace brotensor::gpu

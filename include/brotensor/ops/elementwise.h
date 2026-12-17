@@ -62,10 +62,26 @@ void mul_inplace(Tensor& y, const Tensor& x);
 
 
 // y[i] /= x[i], FP32 math, one rounding on the store. Identical shape and
-// dtype; FP32 on CPU, FP32/FP16/BF16 on Vulkan. CUDA and Metal register no slot
-// yet (the dispatcher throws "not implemented") — the trace JIT's eager
-// divide is its one caller.
+// dtype; FP32 on CPU, FP32/FP16/BF16 on GPU.
 void div_inplace(Tensor& y, const Tensor& x);
+
+// y[i] -= x[i], max(y[i], x[i]), min(y[i], x[i]) — identical shape and dtype.
+void sub_inplace(Tensor& y, const Tensor& x);
+void max_inplace(Tensor& y, const Tensor& x);
+void min_inplace(Tensor& y, const Tensor& x);
+
+// Elementwise unary math: sqrt, abs, neg, pow(x, exponent). FP32/FP16/BF16 on GPU, FP32 on CPU.
+void sqrt_forward(const Tensor& x, Tensor& y);
+void abs_forward(const Tensor& x, Tensor& y);
+void neg_forward(const Tensor& x, Tensor& y);
+void pow_scalar_forward(const Tensor& x, float exponent, Tensor& y);
+
+// 2D broadcast binary op: Y = op(A, B) where A is (R, C) and B is (R, C),
+// (1, C), (R, 1), or (1, 1). op: 0=add, 1=sub, 2=mul, 3=div.
+void broadcast_binary(const Tensor& A, const Tensor& B, int op, Tensor& Y);
+
+// Elementwise ternary select: Y[i] = (Cond[i] != 0) ? A[i] : B[i]. Same shape & dtype.
+void where_forward(const Tensor& Cond, const Tensor& A, const Tensor& B, Tensor& Y);
 
 
 // Binary threshold to a byte mask: Y[i] = X[i] > t ? 1 : 0 (strict > —

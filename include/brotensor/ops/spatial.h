@@ -121,6 +121,26 @@ void sequence_to_nchw(const Tensor& X,
                       int N, int C, int H, int W,
                       Tensor& Y);
 
+// Arbitrary up-to-5D axis permutation: `dims[0..ndim-1]` is the logical shape
+// of `X` and `perm[0..ndim-1]` is a permutation of `0..ndim-1`. Output `Y` is
+// reshaped to `(out_d0, total/out_d0)` (or `(1, total)` for 1D) with the same
+// dtype/device. Bit-exact for 2-byte and 4-byte dtypes.
+void permute_forward(const Tensor& X, const int* dims, const int* perm, int ndim, Tensor& Y);
+
+// 3D causal / spatial padding on NCTHW (X: (N, C*T*H*W)).
+// mode: 0 = zero, 1 = reflect, 2 = replicate.
+void pad3d_forward(const Tensor& X, int N, int C, int T, int H, int W,
+                   int pad_t0, int pad_t1, int pad_h0, int pad_h1, int pad_w0, int pad_w1,
+                   int mode, Tensor& Y);
+
+// 3D nearest-neighbor upsample on NCTHW by integer scales (st, sh, sw).
+void upsample_nearest_3d(const Tensor& X, int N, int C, int T, int H, int W,
+                         int scale_t, int scale_h, int scale_w, Tensor& Y);
+
+// 3D average downsample on NCTHW by integer strides (st, sh, sw) dividing (T, H, W).
+void downsample_avg_3d(const Tensor& X, int N, int C, int T, int H, int W,
+                       int stride_t, int stride_h, int stride_w, Tensor& Y);
+
 
 // ─── Spatial 2x2 pixel-unshuffle (Qwen-VL patch merger / Flux.2 VAE) ───────
 //

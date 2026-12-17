@@ -1,4 +1,5 @@
 #include "api/api.h"
+#include "brotensor/ops.h"
 #include "api_test_helpers.h"
 #include "embed/embed.h"
 #include "eval/eval.h"
@@ -669,6 +670,252 @@ static void test_js_attention() {
     )JS");
 }
 
+static void test_js_extended_runtime_ops() {
+    run_js("test_js_extended_runtime_ops", R"JS(
+    (function() {
+        const T = globalThis.bro.tensor;
+        const near = (a, b, tol, label) => {
+            if (Math.abs(a - b) > tol) throw new Error(label + ": got " + a + " expected " + b);
+        };
+
+        // 1. DeviceScope (withDevice) + memoryStats
+        const origDev = T.defaultDevice();
+        const msBefore = T.memoryStats("cpu");
+        const cpuDev = T.withDevice("cpu", () => {
+            const x = T.createTensor(16, 16, "fp32");
+            const d = x.device;
+            const msMid = T.memoryStats("cpu");
+            if (msMid.liveBytes < msBefore.liveBytes + 1024) throw new Error("memoryStats liveBytes did not grow");
+            x.dispose();
+            return d;
+        });
+        if (cpuDev !== "cpu") throw new Error("withDevice('cpu') created tensor on " + cpuDev);
+        if (T.defaultDevice() !== origDev) throw new Error("withDevice did not restore defaultDevice");
+        T.resetPeakMemoryStats();
+
+        // 2. PyTorch-compatible MT19937 randnTorch (deterministic & reproducible)
+        const r1 = T.randnTorch(4, 8, 42, "fp32");
+        const r2 = T.randnTorch(4, 8, 42, "fp32", "cpu");
+        const d1 = r1.download(), d2 = r2.download();
+        for (let i = 0; i < d1.length; i++) near(d1[i], d2[i], 1e-6, "randnTorch parity[" + i + "]");
+        r1.dispose(); r2.dispose();
+
+        // 3. Extended elementwise + broadcast + where
+        const a = T.createTensor(2, 4, "fp32"); a.upload([4, 9, 16, 25, -4, -9, 1, 0]);
+        const b = T.createTensor(2, 4, "fp32"); b.upload([1, 3, 4, 5, 2, 3, 1, 2]);
+        const y = T.createTensor(2, 4, "fp32");
+        T.absForward(a, y);
+        near(y.download()[4], 4, 1e-5, "absForward");
+        T.sqrtForward(y, y);
+        near(y.download()[0], 2, 1e-5, "sqrtForward");
+        near(y.download()[4], 2, 1e-5, "sqrtForward[4]");
+        T.negForward(b, y);
+        near(y.download()[0], -1, 1e-5, "negForward");
+        T.powScalarForward(b, 2.0, y);
+        near(y.download()[1], 9, 1e-4, "powScalarForward");
+
+        const s = T.createTensor(2, 4, "fp32"); s.upload([10, 20, 30, 40, 50, 60, 70, 80]);
+        T.subInplace(s, b);
+        near(s.download()[0], 9, 1e-5, "subInplace");
+        T.divInplace(s, b);
+        near(s.download()[0], 9, 1e-5, "divInplace");
+        T.maxInplace(s, b);
+        T.minInplace(s, b);
+        near(s.download()[0], 1, 1e-5, "minInplace");
+
+        const rowB = T.createTensor(1, 4, "fp32"); rowB.upload([1, 2, 3, 4]);
+        const colB = T.createTensor(2, 1, "fp32"); colB.upload([10, 20]);
+        const sclB = T.createTensor(1, 1, "fp32"); sclB.upload([2]);
+        T.broadcastBinary(b, rowB, "add", y);
+        near(y.download()[1], 5, 1e-5, "broadcastBinary(1,C)");
+        T.broadcastBinary(b, colB, "mul", y);
+        near(y.download()[4], 40, 1e-5, "broadcastBinary(R,1)");
+        T.broadcastBinary(b, sclB, "div", y);
+        near(y.download()[2], 2, 1e-5, "broadcastBinary(1,1)");
+
+        const cond = T.createTensor(2, 4, "fp32"); cond.upload([1, 0, 1, 0, 0, 1, 0, 1]);
+        T.whereForward(cond, a, b, y);
+        const wd = y.download();
+        near(wd[0], 4, 1e-5, "where[0]"); near(wd[1], 3, 1e-5, "where[1]");
+
+        // 4. Reductions: meanRows, meanCols, maxRows, minRows
+        const mr = T.createTensor(2, 1, "fp32"), mc = T.createTensor(1, 4, "fp32");
+        T.meanRows(b, mr); near(mr.download()[0], 3.25, 1e-5, "meanRows");
+        T.meanCols(b, mc); near(mc.download()[0], 1.5, 1e-5, "meanCols");
+        T.maxRows(b, mr); near(mr.download()[0], 5, 1e-5, "maxRows");
+        T.minRows(b, mr); near(mr.download()[0], 1, 1e-5, "minRows");
+
+        // 5. Non-affine LayerNorm, RMSNorm, and fusedLayernormModulate (gamma=null, beta=null)
+        const nx = T.createTensor(2, 4, "fp32"); nx.upload([1, 2, 3, 4, 10, 20, 30, 40]);
+        const ny = T.createTensor(2, 4, "fp32");
+        T.layernormForwardInferenceBatched(nx, null, null, ny, 1e-5);
+        near(ny.download()[0], -1.341635, 1e-3, "non-affine LayerNorm");
+        T.rmsNormForward(nx, null, 1e-5, ny);
+        near(ny.download()[0], 1 / Math.sqrt(7.5 + 1e-5), 1e-3, "non-affine RMSNorm");
+        const sc = T.createTensor(1, 4, "fp32"); sc.upload([1, 1, 1, 1]);
+        const sh = T.createTensor(1, 4, "fp32"); sh.upload([0.5, 0.5, 0.5, 0.5]);
+        T.fusedLayernormModulate(nx, null, null, sc, sh, 1e-5, ny);
+        near(ny.download()[0], -1.341635 * 2 + 0.5, 1e-3, "non-affine fusedLayernormModulate");
+
+        // 6. 5D permute & 3D causal video VAE ops (pad3d, upsampleNearest3d, downsampleAvg3d)
+        const pIn = T.createTensor(2, 12, "fp32");
+        const pData = new Float32Array(24);
+        for (let i = 0; i < 24; i++) pData[i] = i;
+        pIn.upload(pData);
+        const pOut = T.createTensor(1, 24, "fp32");
+        // [1, 2, 2, 2, 3] -> [0, 2, 3, 4, 1] (NCTHW -> NTHWC)
+        T.permute(pIn, [1, 2, 2, 2, 3], [0, 2, 3, 4, 1], pOut);
+        const pd = pOut.download();
+        // (0, t=0, h=0, w=0, c=1) is at index 1; in NCTHW it was c=1 -> offset 12
+        near(pd[0], 0, 1e-5, "permute[0]");
+        near(pd[1], 12, 1e-5, "permute[1]");
+
+        const vIn = T.createTensor(1, 8, "fp32"); vIn.upload([1, 2, 3, 4, 5, 6, 7, 8]); // N=1,C=1,T=2,H=2,W=2
+        const vPad = T.createTensor(1, 1, "fp32");
+        T.pad3dForward(vIn, 1, 1, 2, 2, 2, 1, 0, 0, 0, 0, 0, "replicate", vPad); // causal pad T+1
+        const vpd = vPad.download();
+        if (vpd.length !== 12) throw new Error("pad3d length " + vpd.length);
+        near(vpd[0], 1, 1e-5, "pad3d causal replicate t=0");
+        near(vpd[4], 1, 1e-5, "pad3d causal replicate t=1");
+        near(vpd[8], 5, 1e-5, "pad3d causal replicate t=2");
+
+        const vUp = T.createTensor(1, 1, "fp32");
+        T.upsampleNearest3d(vIn, 1, 1, 2, 2, 2, 2, 2, 2, vUp);
+        if (vUp.size !== 64) throw new Error("upsampleNearest3d size " + vUp.size);
+        const vDown = T.createTensor(1, 1, "fp32");
+        T.downsampleAvg3d(vUp, 1, 1, 4, 4, 4, 2, 2, 2, vDown);
+        const vdd = vDown.download();
+        for (let i = 0; i < 8; i++) near(vdd[i], i + 1, 1e-4, "upsample3d->downsampleAvg3d[" + i + "]");
+
+        // 7. Scalar-scaled & 2D-block-scaled FP8 E4M3 + FP8 E5M2
+        const wF32 = T.createTensor(8, 16, "fp32");
+        const wVals = new Float32Array(128);
+        for (let i = 0; i < 128; i++) wVals[i] = ((i % 7) - 3) * 0.25;
+        wF32.upload(wVals);
+        const wq = T.createTensor(8, 16, "fp8_e4m3");
+        const rowSc = T.createTensor(8, 1, "fp32");
+        T.quantizeRows(wF32, "fp8_e4m3", wq, rowSc);
+        const sc1 = T.createTensor(1, 1, "fp32"); sc1.upload([0.5]);
+        const deq1 = T.createTensor(8, 16, "fp16");
+        T.dequantizeRows(wq, sc1, "fp16", deq1);
+        const blkSc = T.createTensor(2, 2, "fp32"); blkSc.upload([0.25, 0.5, 0.75, 1.0]);
+        const deqBlk = T.createTensor(8, 16, "fp16");
+        T.dequantizeRows(wq, blkSc, "fp16", deqBlk);
+        const xF32 = T.createTensor(4, 16, "fp32");
+        xF32.upload(new Float32Array(64).fill(1.0));
+        const xIn = T.createTensor(4, 16, "fp16");
+        T.cast(xF32, xIn, "fp16");
+        const yWq = T.createTensor(4, 8, "fp16");
+        if (T.defaultDevice() !== "cpu") {
+            T.linearForwardBatchedWqEx(wq, blkSc, null, xIn, 0, 0, yWq);
+            const yRef = T.createTensor(4, 8, "fp16");
+            T.linearForwardBatchedFp16(deqBlk, null, xIn, yRef);
+            const y1 = yWq.download(), y2 = yRef.download();
+            for (let i = 0; i < y1.length; i++) near(y1[i], y2[i], 2e-2, "block FP8 linear[" + i + "]");
+        }
+        return "OK";
+    })();
+    )JS");
+
+    // 8. C++ takeTensorFromHandle + createGpuTensorFromTransferred zero-copy transfer
+    {
+        const float vals[4] = {1.5f, 2.5f, 3.5f, 4.5f};
+        auto t = brotensor::Tensor::from_host(vals, 2, 2);
+        bronze::embed::Persistent v(brotensor::api::createGpuTensorValue(std::move(t)));
+        CHECK(brotensor::api::isGpuTensorValue(v.get()));
+        brotensor::api::TransferredTensor moved;
+        std::string err;
+        CHECK(brotensor::api::takeTensorFromHandle(v.get(), moved, &err));
+        CHECK(moved.tensor.size() == 4);
+        bronze::embed::Persistent v2(brotensor::api::createGpuTensorFromTransferred(std::move(moved)));
+        auto* t2 = brotensor::api::getTensorFromHandle(v2.get());
+        CHECK(t2 != nullptr && t2->size() == 4);
+        auto vec = t2->to_host_vector();
+        CHECK(std::fabs(vec[0] - 1.5f) < 1e-5f && std::fabs(vec[3] - 4.5f) < 1e-5f);
+        std::printf("  [PASS] takeTensorFromHandle / createGpuTensorFromTransferred\n");
+    }
+
+    // 9. Q4_0, Q5_0, Q5_K, and FP8_E5M2 CPU vs GPU dequant + linear parity
+    {
+        auto to_f32_vec = [](const brotensor::Tensor& t) -> std::vector<float> {
+            brotensor::Tensor host = t.to(brotensor::Device::CPU);
+            std::vector<float> out(static_cast<std::size_t>(host.size()));
+            if (host.dtype == brotensor::Dtype::FP32) {
+                std::memcpy(out.data(), host.host_f32(), out.size() * sizeof(float));
+            } else if (host.dtype == brotensor::Dtype::FP16) {
+                const uint16_t* p = host.host_fp16();
+                for (std::size_t i = 0; i < out.size(); ++i) out[i] = brotensor::fp16_bits_to_fp32(p[i]);
+            }
+            return out;
+        };
+        auto check_gguf = [&](brotensor::Dtype dt, int rows, int cols, const char* name) {
+            const std::size_t nbytes = brotensor::dtype_storage_bytes(dt, static_cast<int64_t>(rows) * cols);
+            std::vector<uint8_t> raw(nbytes);
+            for (std::size_t i = 0; i < nbytes; ++i) raw[i] = static_cast<uint8_t>((i * 37u + 13u) & 0xffu);
+            const int bb = brotensor::dtype_block_bytes(dt);
+            const uint16_t h_scale = brotensor::fp32_to_fp16_bits(0.125f);
+            const uint16_t h_min   = brotensor::fp32_to_fp16_bits(0.0625f);
+            for (std::size_t off = 0; off < nbytes; off += static_cast<std::size_t>(bb)) {
+                std::memcpy(raw.data() + off, &h_scale, 2);
+                if (dt == brotensor::Dtype::Q5_K) std::memcpy(raw.data() + off + 2, &h_min, 2);
+            }
+            auto w_cpu = brotensor::Tensor::from_raw_bytes_on(brotensor::Device::CPU, raw.data(), rows, cols, dt, nbytes);
+            brotensor::Tensor ref16;
+            brotensor::dequant_gguf_to_fp16(w_cpu, ref16);
+            auto ref_vec = to_f32_vec(ref16);
+
+            if (brotensor::default_device().is_gpu()) {
+                auto dev = brotensor::default_device();
+                auto w_gpu = brotensor::Tensor::from_raw_bytes_on(dev, raw.data(), rows, cols, dt, nbytes);
+                brotensor::Tensor gpu16;
+                brotensor::dequant_gguf_to_fp16(w_gpu, gpu16);
+                auto gpu_vec = to_f32_vec(gpu16);
+                CHECK(gpu_vec.size() == ref_vec.size());
+                float max_diff = 0.0f;
+                for (std::size_t i = 0; i < ref_vec.size(); ++i) {
+                    max_diff = std::max(max_diff, std::fabs(gpu_vec[i] - ref_vec[i]));
+                }
+                CHECK(max_diff < 1e-3f);
+
+                std::vector<float> xv(static_cast<std::size_t>(4) * cols, 0.25f);
+                auto x_f32 = brotensor::Tensor::from_host_on(dev, xv.data(), 4, cols);
+                brotensor::Tensor x16, y_gguf, y_ref;
+                brotensor::cast(x_f32, x16, brotensor::Dtype::FP16);
+                brotensor::linear_forward_batched_gguf_fp16(w_gpu, nullptr, x16, y_gguf);
+                brotensor::linear_forward_batched_fp16(gpu16, nullptr, x16, y_ref);
+                auto yg = to_f32_vec(y_gguf), yr = to_f32_vec(y_ref);
+                float lin_diff = 0.0f;
+                for (std::size_t i = 0; i < yg.size(); ++i) lin_diff = std::max(lin_diff, std::fabs(yg[i] - yr[i]));
+                CHECK(lin_diff < 5e-2f);
+            }
+            std::printf("  [PASS] GGUF %s dequant + linear parity\n", name);
+        };
+        check_gguf(brotensor::Dtype::Q4_0, 4, 64, "Q4_0");
+        check_gguf(brotensor::Dtype::Q5_0, 4, 64, "Q5_0");
+        check_gguf(brotensor::Dtype::Q5_K, 4, 256, "Q5_K");
+
+        const int R = 4, C = 16;
+        std::vector<uint8_t> e5m2_raw(R * C);
+        for (int i = 0; i < R * C; ++i) e5m2_raw[i] = brotensor::fp32_to_fp8_e5m2_bits((i - 32) * 0.25f);
+        const float sc_val = 0.5f;
+        auto w_cpu = brotensor::Tensor::from_raw_bytes_on(brotensor::Device::CPU, e5m2_raw.data(), R, C, brotensor::Dtype::FP8_E5M2, R * C);
+        auto s_cpu = brotensor::Tensor::from_host_on(brotensor::Device::CPU, &sc_val, 1, 1);
+        brotensor::Tensor ref_e5;
+        brotensor::dequantize_rows(w_cpu, s_cpu, brotensor::Dtype::FP16, ref_e5);
+        auto ref_v = to_f32_vec(ref_e5);
+        if (brotensor::default_device().is_gpu()) {
+            auto dev = brotensor::default_device();
+            auto w_gpu = brotensor::Tensor::from_raw_bytes_on(dev, e5m2_raw.data(), R, C, brotensor::Dtype::FP8_E5M2, R * C);
+            auto s_gpu = brotensor::Tensor::from_host_on(dev, &sc_val, 1, 1);
+            brotensor::Tensor gpu_e5;
+            brotensor::dequantize_rows(w_gpu, s_gpu, brotensor::Dtype::FP16, gpu_e5);
+            auto gpu_v = to_f32_vec(gpu_e5);
+            for (std::size_t i = 0; i < ref_v.size(); ++i) CHECK(std::fabs(gpu_v[i] - ref_v[i]) < 1e-4f);
+        }
+        std::printf("  [PASS] FP8_E5M2 scalar-scale dequant parity\n");
+    }
+}
+
 int main() {
     // Unbuffered, so a crash inside a native still shows how far the run got
     // when stdout is a pipe (ctest, a shell capture).
@@ -683,6 +930,7 @@ int main() {
     test_js_download_and_dtypes();
     test_js_restored_ops();
     test_js_attention();
+    test_js_extended_runtime_ops();
 
     // The free-function groups keep their checks beside themselves.
     g_failures += run_api_batched_tests();

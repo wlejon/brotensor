@@ -63,6 +63,7 @@ int dtype_size_bytes(Dtype dt) {
         case Dtype::BF16:  return 2;
         case Dtype::INT8:  return 1;
         case Dtype::FP8_E4M3: return 1;
+        case Dtype::FP8_E5M2: return 1;
         case Dtype::INT32: return 4;
         case Dtype::F64:   return 8;
         // Quant dtypes are block-addressed; no per-element size.
@@ -100,6 +101,7 @@ const char* dtype_name(Dtype dt) {
         case Dtype::INT32:    return "INT32";
         case Dtype::F64:      return "F64";
         case Dtype::FP8_E4M3: return "FP8_E4M3";
+        case Dtype::FP8_E5M2: return "FP8_E5M2";
         case Dtype::Q4_0:     return "Q4_0";
         case Dtype::Q4_1:     return "Q4_1";
         case Dtype::Q5_0:     return "Q5_0";
@@ -383,6 +385,14 @@ void check_dtype(const Tensor& t, Dtype expected, const char* who) {
     }
 }
 
+} // namespace
+
+namespace detail {
+void note_tensor_alloc(Device d, std::size_t bytes);
+void note_tensor_free(Device d, std::size_t bytes);
+}
+
+namespace {
 // Allocation accounting. Two relaxed atomics on a path that is already an
 // allocator call, so the cost is nil; see AllocStats in tensor.h for why the
 // counters exist at all.
@@ -393,7 +403,9 @@ void* backend_alloc(Device d, std::size_t bytes) {
     if (bytes == 0) return nullptr;
     g_alloc_count.fetch_add(1, std::memory_order_relaxed);
     g_alloc_bytes.fetch_add(bytes, std::memory_order_relaxed);
-    return detail::alloc_for(d).alloc(bytes, d.index);
+    void* p = detail::alloc_for(d).alloc(bytes, d.index);
+    if (p) detail::note_tensor_alloc(d, bytes);
+    return p;
 }
 
 void backend_free(Device d, void* p) {
@@ -460,6 +472,7 @@ void Tensor::release_() {
         // alloc_for can throw if the backend was somehow un-registered between
         // alloc and free; let it propagate — better than leaking a different
         // backend's pointer.
+        detail::note_tensor_free(device, cap_bytes_);
         backend_free(device, data);
     }
     data = nullptr;

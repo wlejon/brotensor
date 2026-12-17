@@ -788,4 +788,28 @@
                                                        ::brotensor::Tensor& dX, ::brotensor::Tensor* dB))                                      \
     X(add_channel_bias_inplace,                void,  (::brotensor::Tensor& y, const ::brotensor::Tensor& bias, int C, int L))                                            \
     X(add_row_bias_inplace,                    void,  (::brotensor::Tensor& Y, const ::brotensor::Tensor& bias))                                                          \
-    X(softmax_rows_forward,                    void,  (const ::brotensor::Tensor& X, ::brotensor::Tensor& Y, int rows, int cols))
+    X(softmax_rows_forward,                    void,  (const ::brotensor::Tensor& X, ::brotensor::Tensor& Y, int rows, int cols))                                         \
+    /* ─── Extended math, reductions, N-D permute, 3D video VAE, and GGUF Q4_0/Q5_0/Q5_K ─── */                                                                           \
+    X(sub_inplace,                             void,  (::brotensor::Tensor& y, const ::brotensor::Tensor& x))                                                             \
+    X(max_inplace,                             void,  (::brotensor::Tensor& y, const ::brotensor::Tensor& x))                                                             \
+    X(min_inplace,                             void,  (::brotensor::Tensor& y, const ::brotensor::Tensor& x))                                                             \
+    X(sqrt_forward,                            void,  (const ::brotensor::Tensor& x, ::brotensor::Tensor& y))                                                             \
+    X(abs_forward,                             void,  (const ::brotensor::Tensor& x, ::brotensor::Tensor& y))                                                             \
+    X(neg_forward,                             void,  (const ::brotensor::Tensor& x, ::brotensor::Tensor& y))                                                             \
+    X(pow_scalar_forward,                      void,  (const ::brotensor::Tensor& x, float exponent, ::brotensor::Tensor& y))                                             \
+    X(broadcast_binary,                        void,  (const ::brotensor::Tensor& A, const ::brotensor::Tensor& B, int op, ::brotensor::Tensor& Y))                       \
+    X(where_forward,                           void,  (const ::brotensor::Tensor& Cond, const ::brotensor::Tensor& A, const ::brotensor::Tensor& B, ::brotensor::Tensor& Y)) \
+    X(mean_rows,                               void,  (const ::brotensor::Tensor& X, ::brotensor::Tensor& Y))                                                             \
+    X(mean_cols,                               void,  (const ::brotensor::Tensor& X, ::brotensor::Tensor& Y))                                                             \
+    X(max_rows,                                void,  (const ::brotensor::Tensor& X, ::brotensor::Tensor& Y))                                                             \
+    X(min_rows,                                void,  (const ::brotensor::Tensor& X, ::brotensor::Tensor& Y))                                                             \
+    X(permute_forward,                         void,  (const ::brotensor::Tensor& X, const int* dims, const int* perm, int ndim, ::brotensor::Tensor& Y))                 \
+    X(pad3d_forward,                           void,  (const ::brotensor::Tensor& X, int N, int C, int T, int H, int W,                                                   \
+                                                       int pt0, int pt1, int ph0, int ph1, int pw0, int pw1, int mode, ::brotensor::Tensor& Y))                           \
+    X(upsample_nearest_3d,                     void,  (const ::brotensor::Tensor& X, int N, int C, int T, int H, int W,                                                   \
+                                                       int st, int sh, int sw, ::brotensor::Tensor& Y))                                                                   \
+    X(downsample_avg_3d,                       void,  (const ::brotensor::Tensor& X, int N, int C, int T, int H, int W,                                                   \
+                                                       int st, int sh, int sw, ::brotensor::Tensor& Y))                                                                   \
+    X(dequant_gguf_to_fp16,                    void,  (const ::brotensor::Tensor& Wq, ::brotensor::Tensor& W_fp16))                                                       \
+    X(linear_forward_batched_gguf_fp16,        void,  (const ::brotensor::Tensor& Wq, const ::brotensor::Tensor* bias,                                                    \
+                                                       const ::brotensor::Tensor& X_BD, ::brotensor::Tensor& Y_BD))

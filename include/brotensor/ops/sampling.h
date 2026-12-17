@@ -79,6 +79,11 @@ void sample_logits_into(const Tensor& logits, float temperature, int top_k,
                         float top_p, uint64_t key, Tensor& counter,
                         Tensor& scratch, Tensor& indices);
 
+// PyTorch-compatible CPU MT19937 Box-Muller normal noise (matches
+// `torch.randn(..., generator=torch.Generator().manual_seed(seed))`),
+// uploaded directly to `out.device` and converted to `out.dtype` (FP32/FP16/BF16).
+void randn_torch(uint64_t seed, Tensor& out);
+
 
 // ─── Counter-based noise generation (Philox 4x32-10) ───────────────────────
 //

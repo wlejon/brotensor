@@ -6,9 +6,13 @@
 
 namespace brotensor::kernels {
 
-Function* build_sum_rows_mir(Module& mod, Dtype dt, int lanes, bool mean) {
+Function* build_sum_rows_mir(Module& mod, Dtype dt, int lanes, std::uint32_t op_mode) {
+    const char* name = op_mode == 1u ? "mir_mean_rows"
+                     : op_mode == 2u ? "mir_max_rows"
+                     : op_mode == 3u ? "mir_min_rows"
+                                     : "mir_sum_rows";
     Function* fn = mod.create_function(
-        mean ? "mir_mean_rows" : "mir_sum_rows", Type::void_type(),
+        name, Type::void_type(),
         {Type::ptr(), Type::ptr(), Type::i32(), Type::i32()});
     brass::codegen::KernelBuilder kb(mod, fn);
     Ctx c(kb);
@@ -21,16 +25,23 @@ Function* build_sum_rows_mir(Module& mod, Dtype dt, int lanes, bool mean) {
 
     kb.for_range(kb.ctaid_x(), p[2], kb.nctaid_x(), [&](Value* row) {
         Value* base = c.b.build_mul(row, p[3]);
-        Value* acc = kb.for_range_reduce(tid, n_vecs, block, c.f32(0.0f), [&](Value* k, Value* cur) {
+        Value* init = (op_mode == 2u || op_mode == 3u) ? c.f32(-3.4028234663852886e38f) : c.f32(0.0f);
+        Value* acc = kb.for_range_reduce(tid, n_vecs, block, init, [&](Value* k, Value* cur) {
             Value* col = col_elem_idx(c, k, lanes);
             auto xs = load_lanes(c, dt, lanes, ptr_at(c, p[0], c.b.build_add(base, col), esz));
             for (int j = 0; j < lanes; ++j) {
-                cur = c.b.build_add(cur, xs[static_cast<std::size_t>(j)]);
+                Value* v = xs[static_cast<std::size_t>(j)];
+                if (op_mode == 2u) cur = kb.fmax(cur, v);
+                else if (op_mode == 3u) cur = kb.fmax(cur, c.b.build_neg(v));
+                else cur = c.b.build_add(cur, v);
             }
             return cur;
         });
-        Value* total = emit_block_sum_f32(c, s_val, acc);
-        if (mean) total = c.b.build_mul(total, c.b.build_sdiv(c.f32(1.0f), kb.i32_to_f32(p[3])));
+        Value* total = (op_mode == 2u || op_mode == 3u)
+                           ? emit_block_max_f32(c, s_val, acc)
+                           : emit_block_sum_f32(c, s_val, acc);
+        if (op_mode == 1u) total = c.b.build_mul(total, c.b.build_sdiv(c.f32(1.0f), kb.i32_to_f32(p[3])));
+        if (op_mode == 3u) total = c.b.build_neg(total);
         kb.if_then(c.b.build_eq(tid, c.i32(0)), [&] {
             store_lanes(c, dt, 1, ptr_at(c, p[1], row, esz), {total});
         });
@@ -83,13 +94,14 @@ Function* build_argmax_rows_mir(Module& mod, Dtype dt, bool out_i32, int lanes) 
     return finalize_fn(fn);
 }
 
-Function* build_sum_cols_mir(Module& mod, Dtype dt, int lanes) {
+Function* build_sum_cols_mir(Module& mod, Dtype dt, int lanes, bool mean) {
     Function* fn = mod.create_function(
-        "mir_sum_cols", Type::void_type(), {Type::ptr(), Type::ptr(), Type::i32(), Type::i32()});
+        mean ? "mir_mean_cols" : "mir_sum_cols", Type::void_type(), {Type::ptr(), Type::ptr(), Type::i32(), Type::i32()});
     brass::codegen::KernelBuilder kb(mod, fn);
     Ctx c(kb);
     auto p = entry_params(c, fn);
     const int esz = elem_bytes(dt);
+    Value* inv_m = mean ? c.b.build_sdiv(c.f32(1.0f), kb.i32_to_f32(p[2])) : nullptr;
 
     emit_vec_grid_stride(c, p[3], lanes, kReduceBlock, [&](Value* k) {
         Value* col = col_elem_idx(c, k, lanes);
@@ -104,6 +116,11 @@ Function* build_sum_cols_mir(Module& mod, Dtype dt, int lanes) {
             }
             return next;
         });
+        if (mean) {
+            for (int j = 0; j < lanes; ++j) {
+                sums[static_cast<std::size_t>(j)] = c.b.build_mul(sums[static_cast<std::size_t>(j)], inv_m);
+            }
+        }
         store_lanes(c, dt, lanes, ptr_at(c, p[1], col, esz), sums);
     });
     c.b.build_ret_void();

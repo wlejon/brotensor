@@ -31,22 +31,23 @@ namespace brotensor::detail::cpu {
 void rms_norm_forward(const ::brotensor::Tensor& X,
                       const ::brotensor::Tensor& gamma,
                       float eps, ::brotensor::Tensor& Y) {
-    if (gamma.dtype != X.dtype) {
+    const bool has_g = gamma.size() > 0 && gamma.data != nullptr;
+    if (has_g && gamma.dtype != X.dtype) {
         throw std::runtime_error("rms_norm_forward: gamma.dtype must match X.dtype");
     }
     const int B = X.rows;
     const int D = X.cols;
-    if (gamma.size() != D) {
+    if (has_g && gamma.size() != D) {
         throw std::runtime_error("rms_norm_forward: gamma must have D elements");
     }
     if (Y.rows != B || Y.cols != D) Y.resize(B, D);
     if (B == 0 || D == 0) return;
     const float* Xp = X.host_f32();
-    const float* gp = gamma.host_f32();
+    const float* gp = has_g ? gamma.host_f32() : nullptr;
     float* Yp = Y.host_f32_mut();
     const float eps_safe = std::max(eps, 1e-12f);
 
-    if (jit::is_jit_available()) {
+    if (gp && jit::is_jit_available()) {
         jit::rms_norm_forward(Xp, gp, eps_safe, Yp, B, D);
         return;
     }
@@ -64,7 +65,8 @@ void rms_norm_forward(const ::brotensor::Tensor& X,
         const float denom = std::max(sum / static_cast<float>(D) + eps_safe, 1e-12f);
         const float rrms = std::isfinite(denom) ? (1.0f / std::sqrt(denom)) : 0.0f;
         for (int j = 0; j < D; ++j) {
-            yrow[j] = (rrms > 0.0f) ? (xrow[j] * gp[j] * rrms) : 0.0f;
+            const float g = gp ? gp[j] : 1.0f;
+            yrow[j] = (rrms > 0.0f) ? (xrow[j] * g * rrms) : 0.0f;
         }
     });
 }

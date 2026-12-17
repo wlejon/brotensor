@@ -289,6 +289,7 @@ Value stSaveSafetensors(Value, std::span<const Value> args) {
                 case brotensor::Dtype::INT8:     e.dtype = stns::Dtype::I8; break;
                 case brotensor::Dtype::INT32:    e.dtype = stns::Dtype::I32; break;
                 case brotensor::Dtype::FP8_E4M3: e.dtype = stns::Dtype::F8_E4M3; break;
+                case brotensor::Dtype::FP8_E5M2: e.dtype = stns::Dtype::F8_E5M2; break;
                 default:
                     typeErr = "saveSafetensors: '" + item.key + "' has an unsupported dtype";
                     break;

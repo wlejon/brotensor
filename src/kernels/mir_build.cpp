@@ -251,7 +251,7 @@ Function* build_matmul_family(Module& mod, const MirKey& k) {
         case MirKind::WqRows:
             return build_wq_rows_mir(mod, k.op, k.dt0, k.flags != 0);
         case MirKind::Dequant:
-            return build_dequant_mir(mod, k.op, k.flags != 0);
+            return build_dequant_mir(mod, k.op, k.dt0, k.flags);
         case MirKind::Gemv:
             if (bit(k, 4u)) {
                 return build_gemv_nn_mir(mod, k.dt0, k.dt1, k.dt2, k.op & 0x0fu, (k.op >> 8) & 0x0fu, bit(k, 1u),
@@ -311,10 +311,10 @@ Function* build_mir(Module& mod, const MirKey& k) {
         case MirKind::Bias:       return build_bias_mir(mod, k.op, k.dt0, k.lanes);
         case MirKind::Cast:       return build_cast_mir(mod, k.dt0, k.dt1, k.lanes);
         case MirKind::Glu:        return build_glu_mir(mod, k.op, k.dt0, k.dt1, k.lanes);
-        case MirKind::Rowvec:     return build_rowvec_mir(mod, k.op, k.dt0, k.lanes);
-        case MirKind::SumRows:    return build_sum_rows_mir(mod, k.dt0, k.lanes, k.op == 1u);
+        case MirKind::Rowvec:     return build_rowvec_mir(mod, k.op, k.dt0, k.lanes, k.flags);
+        case MirKind::SumRows:    return build_sum_rows_mir(mod, k.dt0, k.lanes, k.op);
         case MirKind::ArgmaxRows: return build_argmax_rows_mir(mod, k.dt0, k.flags != 0, k.lanes);
-        case MirKind::SumCols:    return build_sum_cols_mir(mod, k.dt0, k.lanes);
+        case MirKind::SumCols:    return build_sum_cols_mir(mod, k.dt0, k.lanes, k.op == 1u);
         case MirKind::Norm:
             return build_norm_mir(mod, k.op, k.dt0, k.dt1, k.dt2, NormMirFlags::unpack(k.flags), k.lanes);
         case MirKind::Rope:       return build_rope_mir(mod, k.op, k.flags != 0, k.dt0);

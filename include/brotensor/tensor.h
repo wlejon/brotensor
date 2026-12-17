@@ -35,6 +35,9 @@ enum class Dtype : int {
     // bits, max 448, no infinities), 1 byte. Like INT8 a storage carrier for
     // weight-only quantised ops (linear_forward_batched_wq_ex).
     FP8_E4M3 = 6,
+    // FP8 E5M2 (IEEE-aligned: 1 sign, 5 exponent bits bias 15, 2 mantissa
+    // bits, max 57344, inf/nan), 1 byte. High byte of IEEE FP16.
+    FP8_E5M2 = 7,
     // GGUF legacy quants — 32-element blocks, opaque storage carriers only.
     Q4_0  = 10,
     Q4_1  = 11,
@@ -379,6 +382,11 @@ float    bf16_bits_to_fp32(uint16_t bits);
 // (NaN stays NaN, 0x7f); decode is exact.
 uint8_t  fp32_to_fp8_e4m3_bits(float v);
 float    fp8_e4m3_bits_to_fp32(uint8_t bits);
+// FP8 E5M2 (Dtype::FP8_E5M2): IEEE-aligned (high byte of FP16); decode is exact.
+uint8_t  fp32_to_fp8_e5m2_bits(float v);
+inline float fp8_e5m2_bits_to_fp32(uint8_t bits) {
+    return fp16_bits_to_fp32(static_cast<uint16_t>(bits) << 8);
+}
 
 } // namespace brotensor
 

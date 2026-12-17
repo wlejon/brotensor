@@ -190,54 +190,66 @@ void nnLayernormBackward(GpuTensorHandle* dY, GpuTensorHandle* xhat, GpuTensorHa
     BROTENSOR_API_CATCH(L)
 }
 
-void nnLayernormForwardInferenceBatched(GpuTensorHandle* X_RD, GpuTensorHandle* gamma, Value betaV,
+void nnLayernormForwardInferenceBatched(GpuTensorHandle* X_RD, Value gammaV, Value betaV,
                                         GpuTensorHandle* Y_RD, std::optional<Value> epsV) {
     const char* L = "layernormForwardInferenceBatched";
     Tensor* xt = &X_RD->tensor;
-    Tensor* gt = &gamma->tensor;
+    Tensor* gt = optionalTensor(gammaV, L, "gamma");
     Tensor* bt = optionalTensor(betaV, L, "beta");
     Tensor* yt = &Y_RD->tensor;
-    needElems(L, "gamma", gt, xt->cols);
-    needSameDtype(L, "gamma", gt, xt);
+    if (gt) {
+        needElems(L, "gamma", gt, xt->cols);
+        needSameDtype(L, "gamma", gt, xt);
+    }
     if (bt) {
         needElems(L, "beta", bt, xt->cols);
         needSameDtype(L, "beta", bt, xt);
     }
     const double eps = epsV ? optNum(*epsV, 0.00001) : 0.00001;
+    Tensor emptyGamma;
+    const Tensor& gRef = gt ? *gt : emptyGamma;
     BROTENSOR_API_TRY
-        if (bt) brotensor::layernorm_forward_inference_batched(*xt, *gt, *bt, *yt, static_cast<float>(eps));
-        else brotensor::layernorm_forward_inference_batched(*xt, *gt, *yt, static_cast<float>(eps));
+        if (bt) brotensor::layernorm_forward_inference_batched(*xt, gRef, *bt, *yt, static_cast<float>(eps));
+        else brotensor::layernorm_forward_inference_batched(*xt, gRef, *yt, static_cast<float>(eps));
     BROTENSOR_API_CATCH(L)
 }
 
-void nnLayernormForwardInferenceBatchedFp16(GpuTensorHandle* X_RD, GpuTensorHandle* gamma, Value betaV,
+void nnLayernormForwardInferenceBatchedFp16(GpuTensorHandle* X_RD, Value gammaV, Value betaV,
                                             GpuTensorHandle* Y_RD, std::optional<Value> epsV) {
     const char* L = "layernormForwardInferenceBatchedFp16";
     Tensor* xt = &X_RD->tensor;
-    Tensor* gt = &gamma->tensor;
+    Tensor* gt = optionalTensor(gammaV, L, "gamma");
     Tensor* bt = optionalTensor(betaV, L, "beta");
     Tensor* yt = &Y_RD->tensor;
-    needElems(L, "gamma", gt, xt->cols);
-    needSameDtype(L, "gamma", gt, xt);
+    if (gt) {
+        needElems(L, "gamma", gt, xt->cols);
+        needSameDtype(L, "gamma", gt, xt);
+    }
     if (bt) {
         needElems(L, "beta", bt, xt->cols);
         needSameDtype(L, "beta", bt, xt);
     }
     const double eps = epsV ? optNum(*epsV, 0.00001) : 0.00001;
+    Tensor emptyGamma;
+    const Tensor& gRef = gt ? *gt : emptyGamma;
     BROTENSOR_API_TRY
-        if (bt) brotensor::layernorm_forward_inference_batched_fp16(*xt, *gt, *bt, *yt, static_cast<float>(eps));
-        else brotensor::layernorm_forward_inference_batched_fp16(*xt, *gt, *yt, static_cast<float>(eps));
+        if (bt) brotensor::layernorm_forward_inference_batched_fp16(*xt, gRef, *bt, *yt, static_cast<float>(eps));
+        else brotensor::layernorm_forward_inference_batched_fp16(*xt, gRef, *yt, static_cast<float>(eps));
     BROTENSOR_API_CATCH(L)
 }
 
-void nnRmsNormForward(GpuTensorHandle* X, GpuTensorHandle* gamma, double eps, GpuTensorHandle* Y) {
+void nnRmsNormForward(GpuTensorHandle* X, Value gammaV, double eps, GpuTensorHandle* Y) {
     const char* L = "rmsNormForward";
     Tensor* xt = &X->tensor;
-    Tensor* gt = &gamma->tensor;
-    needElems(L, "gamma", gt, xt->cols);
-    if (gt->dtype != Dtype::FP32) needSameDtype(L, "gamma", gt, xt);
+    Tensor* gt = optionalTensor(gammaV, L, "gamma");
+    if (gt) {
+        needElems(L, "gamma", gt, xt->cols);
+        if (gt->dtype != Dtype::FP32) needSameDtype(L, "gamma", gt, xt);
+    }
+    Tensor emptyGamma;
+    const Tensor& gRef = gt ? *gt : emptyGamma;
     BROTENSOR_API_TRY
-        brotensor::rms_norm_forward(*xt, *gt, static_cast<float>(eps), Y->tensor);
+        brotensor::rms_norm_forward(*xt, gRef, static_cast<float>(eps), Y->tensor);
     BROTENSOR_API_CATCH(L)
 }
 

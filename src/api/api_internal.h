@@ -164,6 +164,7 @@ inline brotensor::Dtype parseDtype(const char* dt) {
     if (std::strcmp(dt, "int32") == 0 || std::strcmp(dt, "i32") == 0) return brotensor::Dtype::INT32;
     if (std::strcmp(dt, "f64") == 0 || std::strcmp(dt, "fp64") == 0) return brotensor::Dtype::F64;
     if (std::strcmp(dt, "fp8_e4m3") == 0 || std::strcmp(dt, "fp8") == 0) return brotensor::Dtype::FP8_E4M3;
+    if (std::strcmp(dt, "fp8_e5m2") == 0 || std::strcmp(dt, "f8_e5m2") == 0) return brotensor::Dtype::FP8_E5M2;
     if (std::strcmp(dt, "q4_0") == 0) return brotensor::Dtype::Q4_0;
     if (std::strcmp(dt, "q5_0") == 0) return brotensor::Dtype::Q5_0;
     if (std::strcmp(dt, "q8_0") == 0) return brotensor::Dtype::Q8_0;
@@ -194,6 +195,7 @@ inline brotensor::Dtype parseDtypeValue(bronze::Value v,
             case brotensor::Dtype::BF16:
             case brotensor::Dtype::F64:
             case brotensor::Dtype::FP8_E4M3:
+            case brotensor::Dtype::FP8_E5M2:
             case brotensor::Dtype::Q4_0:
             case brotensor::Dtype::Q4_1:
             case brotensor::Dtype::Q5_0:
@@ -224,6 +226,7 @@ inline brotensor::Dtype parseDtypeValue(bronze::Value v,
         if (s == "int32" || s == "i32") return brotensor::Dtype::INT32;
         if (s == "f64" || s == "fp64") return brotensor::Dtype::F64;
         if (s == "fp8_e4m3" || s == "f8_e4m3" || s == "fp8") return brotensor::Dtype::FP8_E4M3;
+        if (s == "fp8_e5m2" || s == "f8_e5m2") return brotensor::Dtype::FP8_E5M2;
         if (s == "q4_0") return brotensor::Dtype::Q4_0;
         if (s == "q4_1") return brotensor::Dtype::Q4_1;
         if (s == "q5_0") return brotensor::Dtype::Q5_0;
@@ -250,6 +253,7 @@ inline const char* dtypeToString(brotensor::Dtype dt) {
         case brotensor::Dtype::INT32: return "int32";
         case brotensor::Dtype::F64: return "f64";
         case brotensor::Dtype::FP8_E4M3: return "fp8_e4m3";
+        case brotensor::Dtype::FP8_E5M2: return "fp8_e5m2";
         case brotensor::Dtype::Q4_0: return "q4_0";
         case brotensor::Dtype::Q4_1: return "q4_1";
         case brotensor::Dtype::Q5_0: return "q5_0";
@@ -541,5 +545,6 @@ void installTensorExtra(bronze::Value ns);
 void installTensorExtraNn(bronze::Value ns);
 void installTensorExtraConv(bronze::Value ns);
 void installTensorGguf(bronze::Value ns);
+void installTensorOpsExt(bronze::Value ns);
 
 } // namespace brotensor::api

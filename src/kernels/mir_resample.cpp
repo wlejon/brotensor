@@ -235,6 +235,31 @@ brass::Function* build_resample_mir(brass::Module& mod, std::uint32_t mode, Dtyp
                 store_elem_dt(c, dt, y, o, res[0]);
                 c.kb.store_i32(ptr_at(c, aux, o, 4), res[1]);
             });
+        } else if (mode == RS_DOWN_AVG3D) {
+            // 3D average pool: img=n*C+c, c_dim=T_out, ho=H_out, wo=W_out,
+            // kh=T_in, kw=st, sh=sh, sw=sw (in win[0..3]).
+            Value* t_in = kh;
+            Value* st = kw;
+            Value* s_h = sh;
+            Value* s_w = sw;
+            Value* inv_n = c.b.build_sdiv(c.f32(1.0f), c.kb.i32_to_f32(c.b.build_mul(c.b.build_mul(st, s_h), s_w)));
+            Value* hb = c.b.build_mul(oh, s_h);
+            Value* wb = c.b.build_mul(ow, s_w);
+            Value* ibase = c.b.build_mul(c.b.build_mul(img, t_in), plane_i);
+            c.kb.for_range(c0, c1, c.i32(1), [&](Value* ot) {
+                Value* tb = c.b.build_mul(ot, st);
+                Value* sum = c.kb.for_range_reduce(c.i32(0), st, c.i32(1), c.f32(0.0f), [&](Value* dt_i, Value* acc_t) {
+                    Value* tbase = c.b.build_add(ibase, c.b.build_mul(c.b.build_add(tb, dt_i), plane_i));
+                    return c.kb.for_range_reduce(c.i32(0), s_h, c.i32(1), acc_t, [&](Value* dh_i, Value* acc_h) {
+                        Value* rowb = c.b.build_add(tbase, c.b.build_mul(c.b.build_add(hb, dh_i), wi));
+                        return c.kb.for_range_reduce(c.i32(0), s_w, c.i32(1), acc_h, [&](Value* dw_i, Value* acc_w) {
+                            return c.b.build_add(acc_w, load_elem_dt(c, dt, x, c.b.build_add(rowb, c.b.build_add(wb, dw_i))));
+                        });
+                    });
+                });
+                Value* o = c.b.build_add(c.b.build_mul(c.b.build_add(c.b.build_mul(img, c_dim), ot), plane_o), pos);
+                store_elem_dt(c, dt, y, o, c.b.build_mul(sum, inv_n));
+            });
         } else {
             Value* s = kh;
             Value* kk = c.b.build_mul(s, s);

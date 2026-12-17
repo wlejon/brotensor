@@ -54,4 +54,24 @@ bronze::Value createGpuTensorValue(brotensor::Tensor tensor);
 /// while pinning `owner` alive until the GpuTensor handle is finalized.
 bronze::Value createGpuTensorValueWithOwner(brotensor::Tensor tensor, std::shared_ptr<void> owner);
 
+/// Ownership bundle moved across JS realms (Worker <-> Main) with zero GPU copy.
+struct TransferredTensor {
+    brotensor::Tensor tensor;
+    std::vector<int64_t> shape;
+    std::shared_ptr<void> owner;
+};
+
+/// True when `val` is a GpuTensor instance (even if already disposed).
+bool isGpuTensorValue(bronze::Value val);
+
+/// Detach a GpuTensor handle in the current realm (marking it disposed) and
+/// move its underlying brotensor::Tensor + shape + owner out into `out`.
+/// Syncs the tensor's source device so queued writes are visible on the
+/// receiving thread. Returns false with `err` if `val` is not a GpuTensor or
+/// is already disposed.
+bool takeTensorFromHandle(bronze::Value val, TransferredTensor& out, std::string* err = nullptr);
+
+/// Re-wrap a TransferredTensor into a fresh GpuTensor handle in the current realm.
+bronze::Value createGpuTensorFromTransferred(TransferredTensor&& transferred);
+
 } // namespace brotensor::api

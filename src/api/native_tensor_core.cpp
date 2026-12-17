@@ -597,6 +597,7 @@ void installTensorCore(bronze::Value ns) {
     dtypes.set("bf16", static_cast<int32_t>(brotensor::Dtype::BF16));
     dtypes.set("f64", static_cast<int32_t>(brotensor::Dtype::F64));
     dtypes.set("fp8_e4m3", static_cast<int32_t>(brotensor::Dtype::FP8_E4M3));
+    dtypes.set("fp8_e5m2", static_cast<int32_t>(brotensor::Dtype::FP8_E5M2));
     dtypes.set("q4_0", static_cast<int32_t>(brotensor::Dtype::Q4_0));
     dtypes.set("q5_0", static_cast<int32_t>(brotensor::Dtype::Q5_0));
     dtypes.set("q8_0", static_cast<int32_t>(brotensor::Dtype::Q8_0));

@@ -135,6 +135,17 @@ public:
 bool device_mem_info(Device d, std::size_t& free_bytes,
                      std::size_t& total_bytes);
 
+// Per-device brotensor live allocation telemetry (exact bytes owned by live
+// Tensor instances, high-water peak, live tensor count, cumulative allocs).
+struct MemoryStats {
+    std::uint64_t live_bytes   = 0;
+    std::uint64_t peak_bytes   = 0;
+    std::uint64_t live_count   = 0;
+    std::uint64_t total_allocs = 0;
+};
+MemoryStats memory_stats(Device d);
+void reset_peak_memory_stats(Device d);
+
 // Return the backend allocator's cached-but-unused memory to the driver,
 // keeping at most `keep_bytes` cached. Synchronizes the device first so
 // stream-ordered frees are actually reclaimable. Use between pipeline phases

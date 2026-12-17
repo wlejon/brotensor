@@ -738,7 +738,7 @@ void audit_jit_spirv_and_ptx_kernels(BackwardShaderAuditReport& report) {
             });
         }
         audit_mir("dequant", [](brass::Module& m) {
-            return kernels::build_dequant_mir(m, QF_Q4K, true);
+            return kernels::build_dequant_mir(m, QF_Q4K, Dtype::FP16, 1u);
         });
         for (const auto& [sfx, dt] : std::vector<std::pair<const char*, Dtype>>{
                  {"_f32", Dtype::FP32}, {"_f16", Dtype::FP16}, {"_bf16", Dtype::BF16}}) {

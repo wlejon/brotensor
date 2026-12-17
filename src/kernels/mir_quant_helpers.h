@@ -18,9 +18,11 @@ brass::Function* build_gemm_rowscale_mir(brass::Module& mod, Dtype dt, bool ta, 
 // Params: (ptr w, ptr q, ptr scale, i32 rows, i32 k)
 brass::Function* build_wq_rows_mir(brass::Module& mod, std::uint32_t mode, Dtype dt, bool fp8);
 
-// fmt: QF_INT8(1), QF_FP8(2), QF_Q8_0(3), QF_Q4K(4), QF_Q6K(5); vec: K % 8 == 0 & aligned.
+// fmt: QF_INT8, QF_FP8, QF_FP8_E5M2, QF_Q8_0, QF_Q4K, QF_Q6K, QF_Q4_0, QF_Q5_0, QF_Q5K.
+// out_dt: FP16 / BF16 / FP32; flags: bit 0 = vec (K%8==0 & aligned), bits 1..2 = scale_mode
+// (0 = per-row, 1 = scalar per-tensor, 2 = 2D block scale with block_r=rowbytes>>16, block_k=rowbytes&0xffff).
 // Params: (ptr w, ptr y, ptr scale, i32 rows, i32 k, i32 rowbytes)
-brass::Function* build_dequant_mir(brass::Module& mod, std::uint32_t fmt, bool vec);
+brass::Function* build_dequant_mir(brass::Module& mod, std::uint32_t fmt, Dtype out_dt, std::uint8_t flags);
 
 // Shared byte/quant decoding helpers reused by mir_quant_helpers and mir_gemv_q.
 brass::Value* emit_s8_byte_to_f32(jit::gpu_mir::Ctx& c, brass::Value* byte_u32);

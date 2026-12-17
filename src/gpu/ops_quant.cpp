@@ -25,7 +25,7 @@ void need(const char* op, bool ok, const char* what) {
     if (!ok) fail(op, what);
 }
 
-bool byte_fmt(int fmt) { return fmt == QF_INT8 || fmt == QF_FP8; }
+bool byte_fmt(int fmt) { return fmt == QF_INT8 || fmt == QF_FP8 || fmt == QF_FP8_E5M2; }
 
 std::uint64_t cdiv(std::uint64_t a, std::uint64_t b) { return (a + b - 1) / b; }
 
@@ -124,10 +124,14 @@ QuantLinear quant_weight(const Tensor& W, const Tensor* scales, const char* op) 
     switch (W.dtype) {
         case Dtype::INT8: q.fmt = QF_INT8; break;
         case Dtype::FP8_E4M3: q.fmt = QF_FP8; break;
+        case Dtype::FP8_E5M2: q.fmt = QF_FP8_E5M2; break;
+        case Dtype::Q4_0: q.fmt = QF_Q4_0; break;
+        case Dtype::Q5_0: q.fmt = QF_Q5_0; break;
         case Dtype::Q8_0: q.fmt = QF_Q8_0; break;
         case Dtype::Q4_K: q.fmt = QF_Q4K; break;
+        case Dtype::Q5_K: q.fmt = QF_Q5K; break;
         case Dtype::Q6_K: q.fmt = QF_Q6K; break;
-        default: fail(op, "W must be INT8, FP8_E4M3, Q8_0, Q4_K or Q6_K");
+        default: fail(op, "W must be INT8, FP8_E4M3, FP8_E5M2, Q4_0, Q5_0, Q8_0, Q4_K, Q5_K or Q6_K");
     }
     need(op, W.rows > 0 && W.cols > 0, "W has a non-positive shape");
     q.rows = W.rows;
@@ -135,55 +139,83 @@ QuantLinear quant_weight(const Tensor& W, const Tensor* scales, const char* op) 
     q.w = W.data;
     if (byte_fmt(q.fmt)) {
         need(op, scales != nullptr && scales->dtype == Dtype::FP32, "scales must be FP32");
-        need(op, static_cast<long long>(scales->rows) * scales->cols == W.rows, "scales shape must be (out, 1)");
+        const long long s_numel = static_cast<long long>(scales->rows) * scales->cols;
+        if (s_numel == 1) {
+            q.scale_mode = 1;
+        } else if (s_numel == W.rows && (scales->rows == W.rows || scales->cols == W.rows)) {
+            q.scale_mode = 0;
+        } else if (scales->rows >= 1 && scales->cols >= 1 && scales->rows <= W.rows && scales->cols <= W.cols) {
+            // 2D block-scaled (e.g. 128x128 FP8): infer block_r, block_k from ceiling division.
+            const int br = (W.rows + scales->rows - 1) / scales->rows;
+            const int bk = (W.cols + scales->cols - 1) / scales->cols;
+            if ((W.rows + br - 1) / br != scales->rows || (W.cols + bk - 1) / bk != scales->cols ||
+                br <= 0 || bk <= 0 || br > 65535 || bk > 65535) {
+                fail(op, "scales shape does not match per-row, scalar, or valid 2D block scaling");
+            }
+            q.scale_mode = 2;
+            q.block_r = static_cast<std::uint16_t>(br);
+            q.block_k = static_cast<std::uint16_t>(bk);
+        } else {
+            fail(op, "scales shape must be (out,1), (1,1), or 2D block grid");
+        }
         q.scale = scales->data;
         q.rowbytes = static_cast<std::uint32_t>(W.cols);
     } else {
         const int blk = dtype_block_size(W.dtype);
         if (W.cols % blk != 0) fail(op, "W.cols must be a multiple of " + std::to_string(blk));
         q.rowbytes = static_cast<std::uint32_t>(W.cols / blk * dtype_block_bytes(W.dtype));
-        // Q4_K is read in 16-byte words (144-byte blocks keep rows aligned);
-        // Q8_0 and Q6_K in 2-byte ones.
-        need(op, q.fmt == QF_Q4K ? addr(q.w) % 16 == 0 : addr(q.w) % 2 == 0, "W is not aligned for its block format");
+        // Q4_K / Q5_K are read in 16-byte words; Q4_0 / Q5_0 / Q8_0 / Q6_K in 2-byte ones.
+        const bool need16 = (q.fmt == QF_Q4K || q.fmt == QF_Q5K);
+        need(op, need16 ? addr(q.w) % 16 == 0 : addr(q.w) % 2 == 0, "W is not aligned for its block format");
     }
     if (static_cast<std::uint64_t>(q.rowbytes) * q.rows > 0xffffffffULL) fail(op, "W larger than 4 GiB");
     return q;
 }
 
-void dequant(const QuantLinear& q, void* y) {
+void dequant(const QuantLinear& q, void* y, Dtype out_dt) {
     // 8-element chunks when rows are whole chunks (always for GGUF); single
-    // elements for byte-format rows of any other length (a depthwise kernel's 9).
-    const bool vec = q.k % 8 == 0 && (!byte_fmt(q.fmt) || addr(q.w) % 8 == 0);
+    // elements for byte-format rows of any other length or non-8-aligned block_k.
+    const bool block_ok = (q.scale_mode != 2) || (q.block_k % 8 == 0);
+    const bool vec = block_ok && q.k % 8 == 0 && (!byte_fmt(q.fmt) || addr(q.w) % 8 == 0);
     const std::uint64_t total = std::uint64_t(q.rows) * (vec ? q.k / 8 : q.k);
+    const std::uint8_t flags = static_cast<std::uint8_t>((vec ? 1u : 0u) | ((q.scale_mode & 3u) << 1));
+    const std::int32_t rb_or_blk = (q.scale_mode == 2)
+        ? static_cast<std::int32_t>((static_cast<std::uint32_t>(q.block_r) << 16) | q.block_k)
+        : static_cast<std::int32_t>(q.rowbytes);
     Launch l = launch_1d(q.op, q.dev,
-                         {MirKind::Dequant, static_cast<std::uint32_t>(q.fmt), Dtype::FP16, Dtype::FP32, 1,
-                          Dtype::FP32, static_cast<std::uint8_t>(vec ? 1u : 0u)},
+                         {MirKind::Dequant, static_cast<std::uint32_t>(q.fmt), out_dt, Dtype::FP32, 1,
+                          Dtype::FP32, flags},
                          static_cast<std::uint32_t>(std::clamp<std::uint64_t>((total + 255u) / 256u, 1u, 65535u)),
-                         double(q.rows) * (q.rowbytes + 2.0 * q.k));
-    launch(l, {q.w, static_cast<const void*>(y), q.scale, q.rows, q.k, static_cast<std::int32_t>(q.rowbytes)});
+                         double(q.rows) * (q.rowbytes + double(dtype_size_bytes(out_dt)) * q.k));
+    launch(l, {q.w, static_cast<const void*>(y), q.scale, q.rows, q.k, rb_or_blk});
 }
 
 void quant_linear(const QuantLinear& q) {
     if (q.dt != Dtype::FP16 && q.dt != Dtype::BF16) fail(q.op, "activations must be FP16 or BF16");
     if (q.b <= 0 || q.rows == 0) return;
     if (glu(q.epi) && q.rows % 2 != 0) fail(q.op, "a GLU epilogue needs an even number of weight rows");
-    if (const QuantFn fn = quant_entry(q.dev); fn && fn(q)) return;
-    // BF16 activations stay on the GEMV: the dense fallback would round the
-    // FP16 weight copy to BF16 (2^-8 per weight).
-    if (q.b <= 8 || q.dt == Dtype::BF16) {
-        gemv_rows(q);
-        return;
+    const bool gemvq_ok = (q.scale_mode == 0) &&
+                          (q.fmt == QF_INT8 || q.fmt == QF_FP8 || q.fmt == QF_Q8_0 || q.fmt == QF_Q4K || q.fmt == QF_Q6K);
+    if (gemvq_ok) {
+        if (const QuantFn fn = quant_entry(q.dev); fn && fn(q)) return;
+        // BF16 activations stay on the GEMV: the dense fallback would round the
+        // FP16 weight copy to BF16 (2^-8 per weight).
+        if (q.b <= 8 || q.dt == Dtype::BF16) {
+            gemv_rows(q);
+            return;
+        }
     }
-    Tensor w16 = Tensor::empty_on(q.dev, q.rows, q.k, Dtype::FP16);
-    dequant(q, w16.data);
+    const Dtype wd = q.dt;
+    Tensor w_dense = Tensor::empty_on(q.dev, q.rows, q.k, wd);
+    dequant(q, w_dense.data, wd);
     Gemm g;
     g.op = q.op;
     g.dev = q.dev;
     g.a = q.x;
-    g.b = w16.data;
+    g.b = w_dense.data;
     g.c = q.y;
     g.bias = q.bias;
-    g.da = g.db = g.dc = Dtype::FP16;
+    g.da = g.db = g.dc = wd;
     g.m = q.b;
     g.n = q.rows;
     g.k = q.k;
@@ -244,6 +276,39 @@ void gguf_linear(const Tensor& Wq, const Tensor* bias, const Tensor& X, Tensor& 
 void dequant_q4k_to_fp16(const Tensor& W, Tensor& Y) { dequant_op(W, Y, Dtype::Q4_K, "dequant_q4k_to_fp16"); }
 void dequant_q8_0_to_fp16(const Tensor& W, Tensor& Y) { dequant_op(W, Y, Dtype::Q8_0, "dequant_q8_0_to_fp16"); }
 void dequant_q6k_to_fp16(const Tensor& W, Tensor& Y) { dequant_op(W, Y, Dtype::Q6_K, "dequant_q6k_to_fp16"); }
+void dequant_gguf_to_fp16(const Tensor& W, Tensor& Y) {
+    if (W.dtype != Dtype::Q4_0 && W.dtype != Dtype::Q5_0 && W.dtype != Dtype::Q8_0 &&
+        W.dtype != Dtype::Q4_K && W.dtype != Dtype::Q5_K && W.dtype != Dtype::Q6_K) {
+        fail("dequant_gguf_to_fp16", "W must be Q4_0, Q5_0, Q8_0, Q4_K, Q5_K or Q6_K");
+    }
+    const QuantLinear q = quant_weight(W, nullptr, "dequant_gguf_to_fp16");
+    Y.device = W.device;
+    ensure(Y, q.rows, q.k, Dtype::FP16);
+    dequant(q, Y.data, Dtype::FP16);
+}
+void linear_forward_batched_gguf_fp16(const Tensor& W, const Tensor* b, const Tensor& X, Tensor& Y) {
+    constexpr const char* op = "linear_forward_batched_gguf_fp16";
+    if (W.dtype != Dtype::Q4_0 && W.dtype != Dtype::Q5_0 && W.dtype != Dtype::Q8_0 &&
+        W.dtype != Dtype::Q4_K && W.dtype != Dtype::Q5_K && W.dtype != Dtype::Q6_K) {
+        fail(op, "W must be Q4_0, Q5_0, Q8_0, Q4_K, Q5_K or Q6_K");
+    }
+    QuantLinear q = quant_weight(W, nullptr, op);
+    need(op, X.dtype == Dtype::FP16 || X.dtype == Dtype::BF16, "X must be FP16 or BF16");
+    need(op, X.cols == q.k, "shape mismatch (W.cols != X.cols)");
+    if (b && b->size() > 0) {
+        need(op, b->dtype == X.dtype && b->size() == q.rows, "bias dtype/size mismatch");
+        q.bias = b->data;
+    }
+    Y.device = X.device;
+    ensure(Y, X.rows, q.rows, X.dtype);
+    q.x = X.data;
+    q.dt = X.dtype;
+    q.b = X.rows;
+    q.ldx = q.k;
+    q.y = Y.data;
+    q.ldy = q.rows;
+    quant_linear(q);
+}
 void linear_forward_q4k_fp16(const Tensor& W, const Tensor* b, const Tensor& x, Tensor& y) {
     gguf_linear(W, b, x, y, Dtype::Q4_K, false, "linear_forward_q4k_fp16");
 }
@@ -410,26 +475,32 @@ void quantize_rows(const Tensor& W, Dtype fmt, Tensor& Wq, Tensor& scales) {
 void dequantize_rows(const Tensor& Wq, const Tensor& scales, Dtype out, Tensor& W) {
     constexpr const char* op = "dequantize_rows";
     if (!is_float(out)) fail(op, "out must be FP16, BF16 or FP32");
-    if (Wq.dtype != Dtype::INT8 && Wq.dtype != Dtype::FP8_E4M3) fail(op, "Wq must be INT8 or FP8_E4M3");
-    need(op, scales.dtype == Dtype::FP32 && static_cast<long long>(scales.rows) * scales.cols == Wq.rows,
-         "scales must be (out,1) FP32");
-    const int N = Wq.rows, K = Wq.cols;
+    if (Wq.dtype != Dtype::INT8 && Wq.dtype != Dtype::FP8_E4M3 && Wq.dtype != Dtype::FP8_E5M2) {
+        fail(op, "Wq must be INT8, FP8_E4M3 or FP8_E5M2");
+    }
+    QuantLinear q = quant_weight(Wq, &scales, op);
     const std::uint32_t n = count32(Wq, op);
     W.device = Wq.device;
-    ensure(W, N, K, out);
+    ensure(W, q.rows, q.k, out);
     if (n == 0) return;
-    Launch l = launch_1d(op, Wq.device,
-                         {MirKind::WqRows, 1u, out, Dtype::FP32, 1, Dtype::FP32,
-                          static_cast<std::uint8_t>(Wq.dtype == Dtype::FP8_E4M3 ? 1u : 0u)},
-                         static_cast<std::uint32_t>(std::clamp<std::uint64_t>((n + 255u) / 256u, 1u, 65535u)));
-    launch(l, {static_cast<const void*>(W.data), Wq.data, scales.data, N, K});
+    if (q.scale_mode == 0 && (Wq.dtype == Dtype::INT8 || Wq.dtype == Dtype::FP8_E4M3)) {
+        Launch l = launch_1d(op, Wq.device,
+                             {MirKind::WqRows, 1u, out, Dtype::FP32, 1, Dtype::FP32,
+                              static_cast<std::uint8_t>(Wq.dtype == Dtype::FP8_E4M3 ? 1u : 0u)},
+                             static_cast<std::uint32_t>(std::clamp<std::uint64_t>((n + 255u) / 256u, 1u, 65535u)));
+        launch(l, {static_cast<const void*>(W.data), Wq.data, scales.data, q.rows, q.k});
+        return;
+    }
+    dequant(q, W.data, out);
 }
 
 void linear_forward_batched_wq_ex(const Tensor& Wq, const Tensor& scales, const Tensor* bias, const Tensor& X,
                                   int act, int epilogue, Tensor& Y) {
     constexpr const char* op = "linear_forward_batched_wq_ex";
     const int epi = epilogue & ~kLinearEpiFastAccum;  // accumulation is FP32 regardless
-    if (Wq.dtype != Dtype::INT8 && Wq.dtype != Dtype::FP8_E4M3) fail(op, "Wq must be INT8 or FP8_E4M3");
+    if (Wq.dtype != Dtype::INT8 && Wq.dtype != Dtype::FP8_E4M3 && Wq.dtype != Dtype::FP8_E5M2) {
+        fail(op, "Wq must be INT8, FP8_E4M3 or FP8_E5M2");
+    }
     QuantLinear q = quant_weight(Wq, &scales, op);
     need(op, is_float(X.dtype), "X must be FP16, BF16 or FP32");
     need(op, X.cols == q.k, "X.cols must equal Wq.cols");
@@ -516,6 +587,8 @@ void fill_vtable_quant(detail::OpsVTable& v) {
     fill(v.dequant_q4k_to_fp16, &dequant_q4k_to_fp16);
     fill(v.dequant_q8_0_to_fp16, &dequant_q8_0_to_fp16);
     fill(v.dequant_q6k_to_fp16, &dequant_q6k_to_fp16);
+    fill(v.dequant_gguf_to_fp16, &dequant_gguf_to_fp16);
+    fill(v.linear_forward_batched_gguf_fp16, &linear_forward_batched_gguf_fp16);
     fill(v.linear_forward_q4k_fp16, &linear_forward_q4k_fp16);
     fill(v.linear_forward_q8_0_fp16, &linear_forward_q8_0_fp16);
     fill(v.linear_forward_q6k_fp16, &linear_forward_q6k_fp16);

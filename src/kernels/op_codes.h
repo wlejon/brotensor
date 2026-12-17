@@ -25,12 +25,19 @@
 #define UOP_ADD_SCALAR  16   // a = s
 #define UOP_SCALE       17   // a = s
 #define UOP_CLAMP       18   // a = lo, b = hi
+#define UOP_SQRT        19
+#define UOP_ABS         20
+#define UOP_NEG         21
+#define UOP_POW         22   // a = exponent
 
 // Binary (mir_elementwise): y = f(y, x [, a, b])
 #define BOP_ADD         0
 #define BOP_MUL         1
 #define BOP_DIV         2
 #define BOP_AXPBY       3    // a * y + b * x
+#define BOP_SUB         4
+#define BOP_MAX         5
+#define BOP_MIN         6
 
 // ActBwd (mir_elementwise): dX = g(p, dY), p is x or y as the op's contract says
 #define GOP_RELU        0    // p = x
@@ -97,6 +104,11 @@
 // Rowvec (mir_elementwise): y = f(x, v[col] [, w[col]])
 #define ROWVEC_MODULATE 0    // x * (1 + v) + w
 #define ROWVEC_MUL      1    // x * v
+#define ROWVEC_WHERE    2    // x != 0 ? v : w (elementwise)
+#define ROWVEC_BCAST_ADD 3   // x + b (broadcast mode in flags: 0=(1,C), 1=(R,1), 2=(1,1), 3=(R,C))
+#define ROWVEC_BCAST_SUB 4   // x - b
+#define ROWVEC_BCAST_MUL 5   // x * b
+#define ROWVEC_BCAST_DIV 6   // x / b
 
 // Rope (mir_rope)
 #define ROPE_THETA      0    // angles from theta_base, position = row + offset
@@ -123,6 +135,7 @@
 #define RS_ADAPTIVE_AVG     4    // adaptive average pool
 #define RS_MAXPOOL          5    // max pool + INT32 flat-spatial argmax
 #define RS_CONVEX           6    // RAFT convex upsample (softmax over 9 neighbours)
+#define RS_DOWN_AVG3D       7    // 3D average pool (T,H,W) by (st,sh,sw)
 
 // Remap (mir_remap): pure gathers, bit-exact for any element size
 #define RM_PAD              0    // zero / reflect / replicate padding (and slice2d_backward)
@@ -136,6 +149,9 @@
 #define RM_WIN_REV          8    // SAM window reverse
 #define RM_GATHER_ROWS      9    // Y[m, :] = X[clamp(Idx[m]), :]
 #define RM_SCATTER_ROWS     10   // X[Idx[m], :] = Y[m, :] (out-of-range rows skipped)
+#define RM_PERMUTE          11   // arbitrary up to 5D axis permutation
+#define RM_PAD3D            12   // 3D padding on (T, H, W) for causal video VAEs
+#define RM_UP3D             13   // 3D nearest upsample on (T, H, W)
 
 // Gnorm (mir_gnorm)
 #define GN_STATS            0    // partial (count, mean, M2) per (sample, group, split)
@@ -185,11 +201,15 @@
 // Quantised weight formats (mir_quant_helpers, GemvQ, GemmCm's QB, ConvCm's
 // QA, Dequant); 0 means not quantised. INT8 and FP8 are the byte formats: one
 // byte per weight, the row scale applied to the code.
-#define QF_INT8             1    // int8, per-row FP32 scale
+#define QF_INT8             1    // int8, per-row/tensor/block FP32 scale
 #define QF_Q8_0             2    // GGUF Q8_0
 #define QF_Q4K              3    // GGUF Q4_K
 #define QF_Q6K              4    // GGUF Q6_K
-#define QF_FP8              5    // FP8 E4M3 (OCP e4m3fn), per-row FP32 scale
+#define QF_FP8              5    // FP8 E4M3 (OCP e4m3fn), per-row/tensor/block FP32 scale
+#define QF_FP8_E5M2         6    // FP8 E5M2 (IEEE high byte of FP16)
+#define QF_Q4_0             7    // GGUF Q4_0 (32-elem, 18-byte blocks)
+#define QF_Q5_0             8    // GGUF Q5_0 (32-elem, 22-byte blocks)
+#define QF_Q5K              9    // GGUF Q5_K (256-elem, 176-byte superblocks)
 
 // Hyper-connections + mixture of experts (mir_moe)
 #define MOE_HNORM           0    // grouped RMS norm, one workgroup per (row, group)

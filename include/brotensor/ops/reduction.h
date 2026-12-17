@@ -30,6 +30,12 @@ void sum_rows(const Tensor& X, Tensor& Y);
 // (FP32/FP16), resized as needed.
 void sum_cols(const Tensor& X, Tensor& Y);
 
+// Row/column mean and row max/min: same shape conventions as sum_rows / sum_cols.
+void mean_rows(const Tensor& X, Tensor& Y);
+void mean_cols(const Tensor& X, Tensor& Y);
+void max_rows(const Tensor& X, Tensor& Y);
+void min_rows(const Tensor& X, Tensor& Y);
+
 
 // Row-wise argmax: Idx[m,0] = argmax_n X[m,n]. X:(M,N) FP32/FP16/BF16. Ties
 // keep the lowest index. The output dtype is opt-in: pass an INT32-typed `Idx`

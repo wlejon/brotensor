@@ -136,9 +136,16 @@ BT_GPU_UNARY(sin_forward, UOP_SIN)
 BT_GPU_UNARY(cos_forward, UOP_COS)
 BT_GPU_UNARY(rsqrt_forward, UOP_RSQRT)
 BT_GPU_UNARY(round_forward, UOP_ROUND)
+BT_GPU_UNARY(sqrt_forward, UOP_SQRT)
+BT_GPU_UNARY(abs_forward, UOP_ABS)
+BT_GPU_UNARY(neg_forward, UOP_NEG)
 BT_GPU_UNARY(relu_forward_batched, UOP_RELU)
 BT_GPU_UNARY(tanh_forward_batched, UOP_TANH)
 #undef BT_GPU_UNARY
+
+void pow_scalar_forward(const Tensor& x, float exponent, Tensor& y) {
+    unary("pow_scalar_forward", x, y, UOP_POW, exponent);
+}
 
 void elu_forward(const Tensor& x, float alpha, Tensor& y) { unary("elu_forward", x, y, UOP_ELU, alpha); }
 void leaky_relu_forward(const Tensor& x, float slope, Tensor& y) {
@@ -184,6 +191,9 @@ void add_inplace_batched(Tensor& Y, const Tensor& X) {
 }
 void mul_inplace(Tensor& y, const Tensor& x) { binary("mul_inplace", y, x, BOP_MUL); }
 void div_inplace(Tensor& y, const Tensor& x) { binary("div_inplace", y, x, BOP_DIV); }
+void sub_inplace(Tensor& y, const Tensor& x) { binary("sub_inplace", y, x, BOP_SUB); }
+void max_inplace(Tensor& y, const Tensor& x) { binary("max_inplace", y, x, BOP_MAX); }
+void min_inplace(Tensor& y, const Tensor& x) { binary("min_inplace", y, x, BOP_MIN); }
 void axpby_inplace(Tensor& y, const Tensor& x, float a, float b) { binary("axpby_inplace", y, x, BOP_AXPBY, a, b); }
 
 // ─── bias ──────────────────────────────────────────────────────────────────
@@ -213,6 +223,49 @@ void modulate(const Tensor& X, const Tensor& scale, const Tensor& shift, Tensor&
     rowvec("modulate", ROWVEC_MODULATE, X, scale, &shift, Y);
 }
 void broadcast_mul(const Tensor& X, const Tensor& v, Tensor& Y) { rowvec("broadcast_mul", ROWVEC_MUL, X, v, nullptr, Y); }
+
+void broadcast_binary(const Tensor& A, const Tensor& B, int op_kind, Tensor& Y) {
+    constexpr const char* op = "broadcast_binary";
+    require_fp(A.dtype, op);
+    if (B.dtype != A.dtype) fail(op, "A and B must have the same dtype");
+    if (op_kind < 0 || op_kind > 3) fail(op, "op must be 0 (add), 1 (sub), 2 (mul), or 3 (div)");
+    std::uint8_t bmode = 0;
+    if (B.rows == A.rows && B.cols == A.cols) bmode = 3u;
+    else if (B.rows == 1 && B.cols == A.cols) bmode = 0u;
+    else if (B.rows == A.rows && B.cols == 1) bmode = 1u;
+    else if (B.rows == 1 && B.cols == 1) bmode = 2u;
+    else fail(op, "B shape must match (R,C), (1,C), (R,1), or (1,1)");
+    ensure(Y, A.rows, A.cols, A.dtype);
+    const std::uint32_t n = count32(A, op);
+    if (n == 0) return;
+    const auto D = static_cast<std::uint32_t>(A.cols);
+    int lanes = 1;
+    if (bmode == 3u) {
+        lanes = kernels::vec_lanes(A.dtype, n, addr(A), addr(B), addr(Y));
+    } else if (bmode == 0u && D % 4u == 0u) {
+        lanes = kernels::vec_lanes(A.dtype, D, addr(A), addr(B), addr(Y));
+    } else if (bmode == 2u) {
+        lanes = kernels::vec_lanes(A.dtype, n, addr(A), addr(Y));
+    }
+    const std::uint32_t code = ROWVEC_BCAST_ADD + static_cast<std::uint32_t>(op_kind);
+    launch(launch_1d(op, A.device, {MirKind::Rowvec, code, A.dtype, A.dtype, lanes8(lanes), Dtype::FP32, bmode},
+                     kernels::groups_1d(n, lanes), 3.0 * n * dtype_size_bytes(A.dtype)),
+           {A.data, B.data, nullptr, Y.data, n, D});
+}
+
+void where_forward(const Tensor& Cond, const Tensor& A, const Tensor& B, Tensor& Y) {
+    constexpr const char* op = "where_forward";
+    require_fp(A.dtype, op);
+    if (Cond.dtype != A.dtype || B.dtype != A.dtype) fail(op, "Cond, A, and B must share dtype");
+    if (Cond.size() != A.size() || B.size() != A.size()) fail(op, "Cond, A, and B must have equal size");
+    ensure(Y, A.rows, A.cols, A.dtype);
+    const std::uint32_t n = count32(A, op);
+    if (n == 0) return;
+    const int lanes = kernels::vec_lanes(A.dtype, n, addr(Cond), addr(A), addr(B), addr(Y));
+    launch(launch_1d(op, A.device, {MirKind::Rowvec, ROWVEC_WHERE, A.dtype, A.dtype, lanes8(lanes)},
+                     kernels::groups_1d(n, lanes), 4.0 * n * dtype_size_bytes(A.dtype)),
+           {Cond.data, A.data, B.data, Y.data, n, static_cast<std::uint32_t>(A.cols)});
+}
 
 }  // namespace
 
@@ -288,6 +341,15 @@ void fill_vtable_elementwise(detail::OpsVTable& v) {
     fill(v.add_inplace_batched, &add_inplace_batched);
     fill(v.mul_inplace, &mul_inplace);
     fill(v.div_inplace, &div_inplace);
+    fill(v.sub_inplace, &sub_inplace);
+    fill(v.max_inplace, &max_inplace);
+    fill(v.min_inplace, &min_inplace);
+    fill(v.sqrt_forward, &sqrt_forward);
+    fill(v.abs_forward, &abs_forward);
+    fill(v.neg_forward, &neg_forward);
+    fill(v.pow_scalar_forward, &pow_scalar_forward);
+    fill(v.broadcast_binary, &broadcast_binary);
+    fill(v.where_forward, &where_forward);
     fill(v.axpby_inplace, &axpby_inplace);
 
     fill(v.add_row_bias_inplace, &add_row_bias_inplace);

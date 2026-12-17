@@ -465,6 +465,87 @@ void max_pool2d_backward(const Tensor& dY, const Tensor& Idx, int N, int C, int 
     if (!f32) cast(acc, dX, dY.dtype);
 }
 
+void permute_forward(const Tensor& X, const int* dims, const int* perm, int ndim, Tensor& Y) {
+    constexpr const char* op = "permute_forward";
+    need(op, ndim >= 1 && ndim <= 5, "ndim must be in [1, 5]");
+    need(op, dims != nullptr && perm != nullptr, "dims and perm must be non-null");
+    int d5[5] = {1, 1, 1, 1, 1};
+    int p5[5] = {0, 1, 2, 3, 4};
+    bool seen[5] = {};
+    const int lead = 5 - ndim;
+    long long total = 1;
+    for (int i = 0; i < ndim; ++i) {
+        need(op, dims[i] >= 0, "dims must be non-negative");
+        need(op, perm[i] >= 0 && perm[i] < ndim && !seen[perm[i]], "perm must be a valid permutation");
+        seen[perm[i]] = true;
+        d5[lead + i] = dims[i];
+        p5[lead + i] = lead + perm[i];
+        total *= dims[i];
+    }
+    need(op, total == X.size(), "product of dims must equal X.size()");
+    int in_stride[5] = {};
+    in_stride[4] = 1;
+    for (int i = 3; i >= 0; --i) in_stride[i] = in_stride[i + 1] * d5[i + 1];
+    int out_d[5] = {};
+    int s_perm[5] = {};
+    for (int i = 0; i < 5; ++i) {
+        out_d[i] = d5[p5[i]];
+        s_perm[i] = in_stride[p5[i]];
+    }
+    const long long out_rows = (ndim == 1) ? 1 : out_d[lead];
+    const long long out_cols = (out_rows > 0) ? (total / out_rows) : 0;
+    ensure_out(Y, out_rows, out_cols, X.dtype, op);
+    if (total == 0) return;
+    need(op, total <= 0x7fffffffLL, "tensor too large for permute");
+    remap(op, X, RM_PERMUTE, 1, 1, 1, out_d[1], out_d[2], 1, static_cast<int>(total),
+          {out_d[3], out_d[4], s_perm[0], s_perm[1], s_perm[2], s_perm[3], s_perm[4]}, Y);
+}
+
+void pad3d_forward(const Tensor& X, int N, int C, int T, int H, int W,
+                   int pt0, int pt1, int ph0, int ph1, int pw0, int pw1, int mode, Tensor& Y) {
+    constexpr const char* op = "pad3d_forward";
+    need(op, N >= 0 && C >= 0 && T >= 0 && H >= 0 && W >= 0, "negative dimension");
+    need(op, pt0 >= 0 && pt1 >= 0 && ph0 >= 0 && ph1 >= 0 && pw0 >= 0 && pw1 >= 0, "pad counts must be >= 0");
+    need(op, mode >= 0 && mode <= 2, "mode must be 0 (zero), 1 (reflect), or 2 (replicate)");
+    if (mode == 1) {
+        need(op, pt0 < T && pt1 < T && ph0 < H && ph1 < H && pw0 < W && pw1 < W,
+             "reflect padding requires pad < dim");
+    }
+    need(op, X.size() >= static_cast<long long>(N) * C * T * H * W, "X is smaller than N*C*T*H*W");
+    const int To = T + pt0 + pt1;
+    const int Ho = H + ph0 + ph1;
+    const int Wo = W + pw0 + pw1;
+    ensure_out(Y, N, static_cast<long long>(C) * To * Ho * Wo, X.dtype, op);
+    if (N == 0 || C == 0 || To == 0 || Ho == 0 || Wo == 0) return;
+    remap(op, X, RM_PAD3D, N * C, To, T, H, W, Ho, Wo, {pt0, ph0, pw0, mode}, Y);
+}
+
+void upsample_nearest_3d(const Tensor& X, int N, int C, int T, int H, int W,
+                         int st, int sh, int sw, Tensor& Y) {
+    constexpr const char* op = "upsample_nearest_3d";
+    need(op, N >= 0 && C >= 0 && T >= 0 && H >= 0 && W >= 0, "negative dimension");
+    need(op, st >= 1 && sh >= 1 && sw >= 1, "scales must be >= 1");
+    need(op, X.size() >= static_cast<long long>(N) * C * T * H * W, "X is smaller than N*C*T*H*W");
+    const int To = T * st, Ho = H * sh, Wo = W * sw;
+    ensure_out(Y, N, static_cast<long long>(C) * To * Ho * Wo, X.dtype, op);
+    if (N == 0 || C == 0 || To == 0 || Ho == 0 || Wo == 0) return;
+    remap(op, X, RM_UP3D, N * C, To, T, H, W, Ho, Wo, {st, sh, sw}, Y);
+}
+
+void downsample_avg_3d(const Tensor& X, int N, int C, int T, int H, int W,
+                       int st, int sh, int sw, Tensor& Y) {
+    constexpr const char* op = "downsample_avg_3d";
+    require_fp(X.dtype, op);
+    need(op, N >= 0 && C >= 0 && T >= 0 && H >= 0 && W >= 0, "negative dimension");
+    need(op, st >= 1 && sh >= 1 && sw >= 1, "strides must be >= 1");
+    need(op, (T % st) == 0 && (H % sh) == 0 && (W % sw) == 0, "strides must divide T, H, W");
+    need(op, X.size() >= static_cast<long long>(N) * C * T * H * W, "X is smaller than N*C*T*H*W");
+    const int To = T / st, Ho = H / sh, Wo = W / sw;
+    ensure_out(Y, N, static_cast<long long>(C) * To * Ho * Wo, X.dtype, op);
+    if (N == 0 || C == 0 || To == 0 || Ho == 0 || Wo == 0) return;
+    resample_launch(op, X, RS_DOWN_AVG3D, 0, 0, N * C, To, H, W, Ho, Wo, nullptr, Y, {T, st, sh, sw, 0, 0});
+}
+
 void fill_vtable_spatial(detail::OpsVTable& v) {
     fill(v.upsample_nearest_2x, &upsample_nearest_2x);
     fill(v.upsample_bilinear_2x, &upsample_bilinear_2x);
@@ -492,6 +573,10 @@ void fill_vtable_spatial(detail::OpsVTable& v) {
     fill(v.pad2d_backward, &pad2d_backward);
     fill(v.adaptive_avg_pool2d_backward, &adaptive_avg_pool2d_backward);
     fill(v.max_pool2d_backward, &max_pool2d_backward);
+    fill(v.permute_forward, &permute_forward);
+    fill(v.pad3d_forward, &pad3d_forward);
+    fill(v.upsample_nearest_3d, &upsample_nearest_3d);
+    fill(v.downsample_avg_3d, &downsample_avg_3d);
 }
 
 }  // namespace brotensor::gpu
