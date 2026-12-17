@@ -32,6 +32,7 @@
 #include <brotensor/detail/string_hash.h>
 
 namespace brotensor {
+struct Device;
 struct Tensor;
 enum class Dtype;  // brotensor/tensor.h — target dtype for upload_as
 }
@@ -46,7 +47,10 @@ enum class Dtype {
     I32,
     I64,
     U8,
+    I8,
     BOOL,
+    F8_E4M3,
+    F8_E5M2,
 };
 
 const char* dtype_name(Dtype d);
@@ -83,6 +87,9 @@ public:
     const std::vector<TensorView>& tensors() const { return tensors_; }
     std::size_t size() const { return tensors_.size(); }
 
+    const std::vector<std::pair<std::string, std::string>>& metadata() const { return metadata_; }
+    const std::string* find_meta(std::string_view key) const;
+
 private:
     void release_() noexcept;
 
@@ -95,6 +102,7 @@ private:
 
     std::vector<TensorView> tensors_;
     std::unordered_map<std::string, std::size_t, detail::StringHash, std::equal_to<>> index_;
+    std::vector<std::pair<std::string, std::string>> metadata_;
 };
 
 // Upload a tensor view as a 2D (rows, cols) Tensor.
@@ -111,6 +119,8 @@ private:
 //
 // Throws std::runtime_error if the byte count or dtype is wrong.
 void upload(const TensorView& view, int rows, int cols, brotensor::Tensor& dst);
+void upload_on(const TensorView& view, int rows, int cols,
+               brotensor::Device target, brotensor::Tensor& dst);
 
 // Like upload(), but always produces an FP16 Tensor. If the source view is
 // F32, it is converted host-side via brotensor::fp32_to_fp16_bits before
@@ -119,17 +129,17 @@ void upload_fp16(const TensorView& view, int rows, int cols, brotensor::Tensor& 
 
 // Upload a weight at brotensor's compute dtype — FP32 on the CPU backend,
 // FP16 on a GPU backend (see brotensor::compute_dtype()). The source view
-// (F16, F32, or BF16) is converted host-side as needed, so a single
+// (F16, F32, BF16, or F8_E4M3) is converted as needed, so a single
 // checkpoint serves either backend. BF16 is the on-disk dtype of Flux-family
 // weights; it is widened to FP32 on the CPU backend (which has no BF16
 // arithmetic) and narrowed to FP16 on a GPU backend.
-// Upload `view` (F16 / F32 / BF16 source) as a (rows, cols) tensor at an
-// EXPLICIT arithmetic dtype (FP32 / FP16 / BF16), converting host-side as
-// needed, on the current default device. Lets a module pick a compute dtype
-// different from the global one — e.g. Flux runs BF16 on a GPU backend
-// whose pipeline dtype is FP16, because its activations overflow FP16.
+// Upload `view` (F16 / F32 / BF16 / F8_E4M3 source) as a (rows, cols) tensor at
+// an EXPLICIT arithmetic dtype (FP32 / FP16 / BF16), converting as needed.
 void upload_as(const TensorView& view, int rows, int cols,
                brotensor::Dtype want, brotensor::Tensor& dst);
+void upload_as_on(const TensorView& view, int rows, int cols,
+                  brotensor::Dtype want, brotensor::Device target,
+                  brotensor::Tensor& dst);
 
 void upload_compute(const TensorView& view, int rows, int cols,
                     brotensor::Tensor& dst);
@@ -158,5 +168,7 @@ struct WriteEntry {
 };
 
 void write_file(const std::string& path, const std::vector<WriteEntry>& entries);
+void write_file(const std::string& path, const std::vector<WriteEntry>& entries,
+                const std::vector<std::pair<std::string, std::string>>& metadata);
 
 }  // namespace brotensor::safetensors

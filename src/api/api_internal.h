@@ -4,6 +4,8 @@
 #include "brotensor/ops.h"
 #include "brotensor/runtime.h"
 #include "brotensor/safetensors.h"
+#include "brotensor/gguf.h"
+#include "brotensor/cuda_graph.h"
 #include "embed/embed.h"
 #include "embed/embed_access.h"
 #include "embed/embed_bind.h"
@@ -26,11 +28,14 @@ namespace brotensor::api {
 
 inline bronze::embed::HostClass g_gpuTensorClass;
 inline bronze::embed::HostClass g_safetensorsClass;
+inline bronze::embed::HostClass g_ggufClass;
+inline bronze::embed::HostClass g_graphClass;
 
 struct GpuTensorHandle {
     brotensor::Tensor tensor;
     std::vector<int64_t> shape;
     std::shared_ptr<void> external_owner;
+    bool disposed = false;
 
     GpuTensorHandle() = default;
     GpuTensorHandle(brotensor::Tensor&& t, std::vector<int64_t> s = {}, std::shared_ptr<void> owner = {})
@@ -46,10 +51,20 @@ struct GpuTensorHandle {
     double colsGet() const noexcept { return static_cast<double>(tensor.cols); }
     double sizeGet() const noexcept { return static_cast<double>(tensor.size()); }
     double bytesGet() const noexcept { return static_cast<double>(tensor.bytes()); }
+    bool disposedGet() const noexcept { return disposed; }
 };
 
 struct SafetensorsHandle {
     std::unique_ptr<brotensor::safetensors::File> file;
+};
+
+struct GgufHandle {
+    std::unique_ptr<brotensor::gguf::File> file;
+};
+
+struct GraphHandle {
+    std::unique_ptr<brotensor::CudaGraph> graph;
+    bool disposed = false;
 };
 
 } // namespace brotensor::api
@@ -60,6 +75,12 @@ BRONZE_DECLARE_CLASS_TRAITS(brotensor::api::GpuTensorHandle,
 BRONZE_DECLARE_CLASS_TRAITS(brotensor::api::SafetensorsHandle,
                             brotensor::api::g_safetensorsClass,
                             "SafetensorsFile");
+BRONZE_DECLARE_CLASS_TRAITS(brotensor::api::GgufHandle,
+                            brotensor::api::g_ggufClass,
+                            "GgufFile");
+BRONZE_DECLARE_CLASS_TRAITS(brotensor::api::GraphHandle,
+                            brotensor::api::g_graphClass,
+                            "GpuGraph");
 
 namespace brotensor::api {
 
@@ -143,6 +164,12 @@ inline brotensor::Dtype parseDtype(const char* dt) {
     if (std::strcmp(dt, "int32") == 0 || std::strcmp(dt, "i32") == 0) return brotensor::Dtype::INT32;
     if (std::strcmp(dt, "f64") == 0 || std::strcmp(dt, "fp64") == 0) return brotensor::Dtype::F64;
     if (std::strcmp(dt, "fp8_e4m3") == 0 || std::strcmp(dt, "fp8") == 0) return brotensor::Dtype::FP8_E4M3;
+    if (std::strcmp(dt, "q4_0") == 0) return brotensor::Dtype::Q4_0;
+    if (std::strcmp(dt, "q5_0") == 0) return brotensor::Dtype::Q5_0;
+    if (std::strcmp(dt, "q8_0") == 0) return brotensor::Dtype::Q8_0;
+    if (std::strcmp(dt, "q4_k") == 0) return brotensor::Dtype::Q4_K;
+    if (std::strcmp(dt, "q5_k") == 0) return brotensor::Dtype::Q5_K;
+    if (std::strcmp(dt, "q6_k") == 0) return brotensor::Dtype::Q6_K;
     return brotensor::Dtype::FP32;
 }
 
@@ -167,6 +194,18 @@ inline brotensor::Dtype parseDtypeValue(bronze::Value v,
             case brotensor::Dtype::BF16:
             case brotensor::Dtype::F64:
             case brotensor::Dtype::FP8_E4M3:
+            case brotensor::Dtype::Q4_0:
+            case brotensor::Dtype::Q4_1:
+            case brotensor::Dtype::Q5_0:
+            case brotensor::Dtype::Q5_1:
+            case brotensor::Dtype::Q8_0:
+            case brotensor::Dtype::Q8_1:
+            case brotensor::Dtype::Q2_K:
+            case brotensor::Dtype::Q3_K:
+            case brotensor::Dtype::Q4_K:
+            case brotensor::Dtype::Q5_K:
+            case brotensor::Dtype::Q6_K:
+            case brotensor::Dtype::Q8_K:
                 return static_cast<brotensor::Dtype>(code);
             default:
                 bronze::embed::throwRangeError(std::string(label) + ": unsupported dtype code " +
@@ -175,13 +214,28 @@ inline brotensor::Dtype parseDtypeValue(bronze::Value v,
     }
     if (bronze::embed::isString(v)) {
         std::string s = bronze::embed::toUtf8(v);
+        for (char& c : s) {
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+        }
         if (s == "fp32" || s == "f32") return brotensor::Dtype::FP32;
         if (s == "fp16" || s == "f16") return brotensor::Dtype::FP16;
         if (s == "bf16") return brotensor::Dtype::BF16;
         if (s == "int8" || s == "i8") return brotensor::Dtype::INT8;
         if (s == "int32" || s == "i32") return brotensor::Dtype::INT32;
         if (s == "f64" || s == "fp64") return brotensor::Dtype::F64;
-        if (s == "fp8_e4m3" || s == "fp8") return brotensor::Dtype::FP8_E4M3;
+        if (s == "fp8_e4m3" || s == "f8_e4m3" || s == "fp8") return brotensor::Dtype::FP8_E4M3;
+        if (s == "q4_0") return brotensor::Dtype::Q4_0;
+        if (s == "q4_1") return brotensor::Dtype::Q4_1;
+        if (s == "q5_0") return brotensor::Dtype::Q5_0;
+        if (s == "q5_1") return brotensor::Dtype::Q5_1;
+        if (s == "q8_0") return brotensor::Dtype::Q8_0;
+        if (s == "q8_1") return brotensor::Dtype::Q8_1;
+        if (s == "q2_k") return brotensor::Dtype::Q2_K;
+        if (s == "q3_k") return brotensor::Dtype::Q3_K;
+        if (s == "q4_k") return brotensor::Dtype::Q4_K;
+        if (s == "q5_k") return brotensor::Dtype::Q5_K;
+        if (s == "q6_k") return brotensor::Dtype::Q6_K;
+        if (s == "q8_k") return brotensor::Dtype::Q8_K;
         bronze::embed::throwTypeError(std::string(label) + ": unknown dtype '" + s + "'");
     }
     bronze::embed::throwTypeError(std::string(label) + ": dtype must be a string or dtype enum");
@@ -196,8 +250,69 @@ inline const char* dtypeToString(brotensor::Dtype dt) {
         case brotensor::Dtype::INT32: return "int32";
         case brotensor::Dtype::F64: return "f64";
         case brotensor::Dtype::FP8_E4M3: return "fp8_e4m3";
+        case brotensor::Dtype::Q4_0: return "q4_0";
+        case brotensor::Dtype::Q4_1: return "q4_1";
+        case brotensor::Dtype::Q5_0: return "q5_0";
+        case brotensor::Dtype::Q5_1: return "q5_1";
+        case brotensor::Dtype::Q8_0: return "q8_0";
+        case brotensor::Dtype::Q8_1: return "q8_1";
+        case brotensor::Dtype::Q2_K: return "q2_k";
+        case brotensor::Dtype::Q3_K: return "q3_k";
+        case brotensor::Dtype::Q4_K: return "q4_k";
+        case brotensor::Dtype::Q5_K: return "q5_k";
+        case brotensor::Dtype::Q6_K: return "q6_k";
+        case brotensor::Dtype::Q8_K: return "q8_k";
         default: return "unknown";
     }
+}
+
+inline std::string deviceToString(brotensor::Device d) {
+    if (d.is_cpu()) return "cpu";
+    const char* base = "cpu";
+    if (d.is_cuda()) base = "cuda";
+    else if (d.is_metal()) base = "metal";
+    else if (d.is_vulkan()) base = "vulkan";
+    if (d.index == 0) return base;
+    return std::string(base) + ":" + std::to_string(d.index);
+}
+
+inline brotensor::Device parseDeviceValue(bronze::Value v,
+                                          brotensor::Device def,
+                                          const char* label = "tensor") {
+    if (bronze::embed::isUndefined(v) || bronze::embed::isNull(v)) return def;
+    if (!bronze::embed::isString(v)) {
+        bronze::embed::throwTypeError(std::string(label) + ": device must be a string");
+    }
+    std::string s = bronze::embed::toUtf8(v);
+    for (char& c : s) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+    }
+    if (s.empty() || s == "default") return brotensor::default_device();
+    int idx = 0;
+    std::string head = s;
+    const std::size_t colon = s.find(':');
+    if (colon != std::string::npos) {
+        head = s.substr(0, colon);
+        const std::string tail = s.substr(colon + 1);
+        if (tail.empty()) {
+            bronze::embed::throwRangeError(std::string(label) + ": invalid device '" + s + "'");
+        }
+        for (char c : tail) {
+            if (c < '0' || c > '9') {
+                bronze::embed::throwRangeError(std::string(label) + ": invalid device index in '" + s + "'");
+            }
+        }
+        try {
+            idx = std::stoi(tail);
+        } catch (...) {
+            bronze::embed::throwRangeError(std::string(label) + ": device index out of range in '" + s + "'");
+        }
+    }
+    if (head == "cpu") return brotensor::Device::cpu();
+    if (head == "cuda") return brotensor::Device::cuda(idx);
+    if (head == "vulkan" || head == "vk") return brotensor::Device::vulkan(idx);
+    if (head == "metal") return brotensor::Device::metal(idx);
+    bronze::embed::throwTypeError(std::string(label) + ": unknown device '" + s + "'");
 }
 
 inline uint64_t readSeedValue(bronze::Value v, uint64_t def, const char* label = "rand") {
@@ -425,5 +540,6 @@ void installTensorMisc(bronze::Value ns);
 void installTensorExtra(bronze::Value ns);
 void installTensorExtraNn(bronze::Value ns);
 void installTensorExtraConv(bronze::Value ns);
+void installTensorGguf(bronze::Value ns);
 
 } // namespace brotensor::api

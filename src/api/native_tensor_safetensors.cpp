@@ -86,25 +86,62 @@ Value stHeader(Value self, std::span<const Value>) {
     return out.build();
 }
 
+Value stMetadata(Value self, std::span<const Value>) {
+    auto* h = unwrapSafetensors(self, "metadata");
+    if (!h->file) {
+        ev::throwError("metadata() on a closed safetensors file");
+    }
+    ev::ObjectBuilder out;
+    for (const auto& kv : h->file->metadata()) {
+        out.set(kv.first, kv.second);
+    }
+    return out.build();
+}
+
 Value stGet(Value self, std::span<const Value> args) {
     auto* h = unwrapSafetensors(self, "get");
     if (!h->file) {
         ev::throwError("get() on a closed safetensors file");
     }
     if (args.empty() || !ev::isString(arg(args, 0))) {
-        ev::throwTypeError("get(name, rows?, cols?, dtype?)");
+        ev::throwTypeError("get(name, rows?, cols?, dtype?, device?) or get(name, opts)");
     }
     const std::string key = ev::toUtf8(arg(args, 0));
     std::string mode = "native";
-    for (size_t i = 1; i < args.size() && i <= 3; ++i) {
-        if (ev::isString(arg(args, i))) mode = ev::toUtf8(arg(args, i));
-    }
     int32_t rows = 0, cols = 0;
-    if (args.size() >= 3 && ev::isNumber(arg(args, 1)) && ev::isNumber(arg(args, 2))) {
-        double rd = ev::toDouble(arg(args, 1));
-        double cd = ev::toDouble(arg(args, 2));
-        rows = std::isfinite(rd) ? static_cast<int32_t>(static_cast<int64_t>(rd)) : 0;
-        cols = std::isfinite(cd) ? static_cast<int32_t>(static_cast<int64_t>(cd)) : 0;
+    brotensor::Device target = brotensor::default_device();
+
+    if (args.size() >= 2 && ev::isObject(arg(args, 1)) && !ev::isFunction(arg(args, 1))) {
+        ev::Persistent optsP(arg(args, 1));
+        Value rV = ev::getProperty(optsP.get(), "rows");
+        Value cV = ev::getProperty(optsP.get(), "cols");
+        Value dtV = ev::getProperty(optsP.get(), "dtype");
+        Value devV = ev::getProperty(optsP.get(), "device");
+        if (ev::isNumber(rV) && ev::isNumber(cV)) {
+            double rd = ev::toDouble(rV), cd = ev::toDouble(cV);
+            rows = std::isfinite(rd) ? static_cast<int32_t>(static_cast<int64_t>(rd)) : 0;
+            cols = std::isfinite(cd) ? static_cast<int32_t>(static_cast<int64_t>(cd)) : 0;
+        }
+        if (ev::isString(dtV)) mode = ev::toUtf8(dtV);
+        if (!ev::isUndefined(devV) && !ev::isNull(devV)) {
+            target = parseDeviceValue(devV, target, "get");
+        }
+    } else {
+        if (args.size() >= 3 && ev::isNumber(arg(args, 1)) && ev::isNumber(arg(args, 2))) {
+            double rd = ev::toDouble(arg(args, 1));
+            double cd = ev::toDouble(arg(args, 2));
+            rows = std::isfinite(rd) ? static_cast<int32_t>(static_cast<int64_t>(rd)) : 0;
+            cols = std::isfinite(cd) ? static_cast<int32_t>(static_cast<int64_t>(cd)) : 0;
+            if (args.size() >= 4 && ev::isString(arg(args, 3))) mode = ev::toUtf8(arg(args, 3));
+            if (args.size() >= 5 && !ev::isUndefined(arg(args, 4)) && !ev::isNull(arg(args, 4))) {
+                target = parseDeviceValue(arg(args, 4), target, "get");
+            }
+        } else {
+            if (args.size() >= 2 && ev::isString(arg(args, 1))) mode = ev::toUtf8(arg(args, 1));
+            if (args.size() >= 3 && !ev::isUndefined(arg(args, 2)) && !ev::isNull(arg(args, 2))) {
+                target = parseDeviceValue(arg(args, 2), target, "get");
+            }
+        }
     }
 
     const stns::TensorView* tv = h->file->find(key);
@@ -125,11 +162,16 @@ Value stGet(Value self, std::span<const Value> args) {
             c = r > 0 ? static_cast<int>(numel / r) : 0;
         }
         if (mode == "compute") {
-            stns::upload_compute(*tv, r, c, gt->tensor);
-        } else if (mode == "fp16") {
-            stns::upload_fp16(*tv, r, c, gt->tensor);
+            const brotensor::Dtype want = target.is_cpu() ? brotensor::Dtype::FP32 : brotensor::Dtype::FP16;
+            stns::upload_as_on(*tv, r, c, want, target, gt->tensor);
+        } else if (mode == "fp16" || mode == "f16") {
+            stns::upload_as_on(*tv, r, c, brotensor::Dtype::FP16, target, gt->tensor);
+        } else if (mode == "fp32" || mode == "f32") {
+            stns::upload_as_on(*tv, r, c, brotensor::Dtype::FP32, target, gt->tensor);
+        } else if (mode == "bf16") {
+            stns::upload_as_on(*tv, r, c, brotensor::Dtype::BF16, target, gt->tensor);
         } else {
-            stns::upload(*tv, r, c, gt->tensor);
+            stns::upload_on(*tv, r, c, target, gt->tensor);
         }
     } catch (const std::exception& e) {
         errMsg = std::string("get: ") + e.what();
@@ -193,14 +235,23 @@ Value stSaveSafetensors(Value, std::span<const Value> args) {
         items.push_back({key, std::move(tPin), gh});
     }
 
+    std::vector<std::pair<std::string, std::string>> meta;
+    if (args.size() >= 3 && ev::isObject(arg(args, 2)) && !ev::isFunction(arg(args, 2))) {
+        ev::Persistent metaP(arg(args, 2));
+        std::vector<std::string> mkeys = objectKeys(metaP.get());
+        meta.reserve(mkeys.size());
+        for (const std::string& mk : mkeys) {
+            Value mv = ev::getProperty(metaP.get(), mk);
+            meta.emplace_back(mk, ev::toUtf8(mv));
+        }
+    }
+
     std::string resolved = gatedPath(pathStr.c_str(), true);
 
     std::vector<stns::WriteEntry> entries;
-    std::vector<std::vector<float>> f32store;
-    std::vector<std::vector<uint16_t>> f16store;
+    std::vector<std::vector<uint8_t>> rawStore;
     entries.reserve(items.size());
-    f32store.reserve(items.size());
-    f16store.reserve(items.size());
+    rawStore.reserve(items.size());
 
     std::string typeErr;
     std::string ioErr;
@@ -231,24 +282,28 @@ Value stSaveSafetensors(Value, std::span<const Value> args) {
             }
 
             brotensor::Tensor host = gt->to(brotensor::Device::CPU);
-            if (host.dtype == brotensor::Dtype::FP32) {
-                f32store.push_back(host.to_host_vector());
-                e.dtype = stns::Dtype::F32;
-                e.host_data = f32store.back().data();
-                e.bytes = f32store.back().size() * sizeof(float);
-            } else if (host.dtype == brotensor::Dtype::FP16) {
-                f16store.push_back(host.to_host_vector_fp16());
-                e.dtype = stns::Dtype::F16;
-                e.host_data = f16store.back().data();
-                e.bytes = f16store.back().size() * sizeof(uint16_t);
-            } else {
-                typeErr = "saveSafetensors: '" + item.key + "' has an unsupported dtype (FP32/FP16 only)";
-                break;
+            switch (host.dtype) {
+                case brotensor::Dtype::FP32:     e.dtype = stns::Dtype::F32; break;
+                case brotensor::Dtype::FP16:     e.dtype = stns::Dtype::F16; break;
+                case brotensor::Dtype::BF16:     e.dtype = stns::Dtype::BF16; break;
+                case brotensor::Dtype::INT8:     e.dtype = stns::Dtype::I8; break;
+                case brotensor::Dtype::INT32:    e.dtype = stns::Dtype::I32; break;
+                case brotensor::Dtype::FP8_E4M3: e.dtype = stns::Dtype::F8_E4M3; break;
+                default:
+                    typeErr = "saveSafetensors: '" + item.key + "' has an unsupported dtype";
+                    break;
             }
+            if (!typeErr.empty()) break;
+            rawStore.emplace_back(host.bytes());
+            if (host.bytes() > 0) {
+                std::memcpy(rawStore.back().data(), host.host_raw(), host.bytes());
+            }
+            e.host_data = rawStore.back().data();
+            e.bytes = rawStore.back().size();
             entries.push_back(std::move(e));
         }
         if (typeErr.empty()) {
-            stns::write_file(resolved, entries);
+            stns::write_file(resolved, entries, meta);
         }
     } catch (const std::exception& e) {
         ioErr = std::string("saveSafetensors: ") + e.what();
@@ -271,6 +326,7 @@ void installTensorSafetensors(bronze::Value ns) {
         .rawProp("count", &stCountGet)
         .rawMethod("names", 0, &stNames)
         .rawMethod("header", 0, &stHeader)
+        .rawMethod("metadata", 0, &stMetadata)
         .rawMethod("get", 1, &stGet)
         .rawMethod("close", 0, &stClose)
         .install();

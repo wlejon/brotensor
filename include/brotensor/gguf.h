@@ -113,5 +113,7 @@ std::pair<int, int> shape_to_2d(const std::vector<int64_t>& shape);
 // info.dtype_supported is false or rows*cols != info.numel.
 void upload_raw(const TensorInfo& info, int rows, int cols,
                 brotensor::Tensor& dst);
+void upload_raw_on(const TensorInfo& info, int rows, int cols,
+                   brotensor::Device target, brotensor::Tensor& dst);
 
 }  // namespace brotensor::gguf

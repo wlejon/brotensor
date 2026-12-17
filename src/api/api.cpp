@@ -92,6 +92,7 @@ void installTensor() {
     installTensorExtra(ns.get());
     installTensorExtraNn(ns.get());
     installTensorExtraConv(ns.get());
+    installTensorGguf(ns.get());
 }
 
 brotensor::Tensor* getTensorFromHandle(bronze::Value val) {

@@ -128,14 +128,123 @@ Value gpuTensorShapeSet(Value self, std::span<const Value> args) {
     uint32_t n = static_cast<uint32_t>(lenD);
     std::vector<int64_t> next;
     next.reserve(n);
+    int64_t prod = 1;
+    bool validProd = (n > 0);
     for (uint32_t i = 0; i < n; ++i) {
         double d = ev::toDouble(ev::getElement(arr.get(), i));
         constexpr double kMaxI64D = 9223372036854774784.0;
         constexpr double kMinI64D = -9223372036854775808.0;
-        next.push_back((std::isfinite(d) && d >= kMinI64D && d <= kMaxI64D) ? static_cast<int64_t>(d) : 0);
+        int64_t dim = (std::isfinite(d) && d >= kMinI64D && d <= kMaxI64D) ? static_cast<int64_t>(d) : 0;
+        next.push_back(dim);
+        if (dim < 0 || (dim > 0 && prod > INT64_MAX / dim)) {
+            validProd = false;
+        } else {
+            prod *= dim;
+        }
+    }
+    if (validProd && prod == static_cast<int64_t>(h->tensor.size())) {
+        int64_t r = next[0];
+        int64_t c = (n == 1) ? 1 : (r > 0 ? prod / r : 0);
+        if (r >= 0 && r <= INT32_MAX && c >= 0 && c <= INT32_MAX) {
+            h->tensor.rows = static_cast<int>(r);
+            h->tensor.cols = static_cast<int>(c);
+        }
     }
     h->shape = std::move(next);
     return ev::undefined();
+}
+
+Value gpuTensorReshape(Value self, std::span<const Value> args) {
+    auto* h = unwrapGpuTensor(self, "reshape");
+    if (args.size() < 2 || ev::isUndefined(arg(args, 0)) || ev::isUndefined(arg(args, 1))) {
+        ev::throwTypeError("reshape(rows, cols)");
+    }
+    int32_t rows = toNonNegI32Checked(arg(args, 0), "reshape");
+    int32_t cols = toNonNegI32Checked(arg(args, 1), "reshape");
+    const int64_t want = static_cast<int64_t>(rows) * static_cast<int64_t>(cols);
+    const int64_t cur = static_cast<int64_t>(h->tensor.size());
+    if (want != cur) {
+        ev::throwRangeError("reshape: rows*cols (" + std::to_string(want) +
+                            ") != tensor.size (" + std::to_string(cur) + ")");
+    }
+    h->tensor.rows = rows;
+    h->tensor.cols = cols;
+    h->shape = {rows, cols};
+    return self;
+}
+
+Value gpuTensorView(Value self, std::span<const Value> args) {
+    auto* h = unwrapGpuTensor(self, "view");
+    if (args.size() < 2 || ev::isUndefined(arg(args, 0)) || ev::isUndefined(arg(args, 1))) {
+        ev::throwTypeError("view(elemOffset, rows, cols?)");
+    }
+    if (h->disposed) {
+        ev::throwError("view: tensor has been disposed");
+    }
+    const int esz = brotensor::dtype_size_bytes(h->tensor.dtype);
+    if (esz <= 0) {
+        ev::throwTypeError("view: sub-views are not supported for block-quantized dtypes");
+    }
+    const int32_t elemOffset = toNonNegI32Checked(arg(args, 0), "view");
+    const int32_t rows = toNonNegI32Checked(arg(args, 1), "view");
+    const int32_t cols = (args.size() >= 3 && !ev::isUndefined(arg(args, 2)))
+        ? toNonNegI32Checked(arg(args, 2), "view")
+        : 1;
+    const int64_t subCount = static_cast<int64_t>(rows) * static_cast<int64_t>(cols);
+    if (subCount > INT32_MAX) {
+        ev::throwRangeError("view: rows*cols exceeds 2^31-1 elements");
+    }
+    const int64_t total = static_cast<int64_t>(h->tensor.size());
+    if (static_cast<int64_t>(elemOffset) + subCount > total) {
+        ev::throwRangeError("view: slice [" + std::to_string(elemOffset) + ", " +
+                            std::to_string(static_cast<int64_t>(elemOffset) + subCount) +
+                            ") exceeds tensor size " + std::to_string(total));
+    }
+    if (!h->external_owner && h->tensor.data != nullptr) {
+        auto owner = std::make_shared<brotensor::Tensor>(std::move(h->tensor));
+        h->tensor = brotensor::Tensor::view(owner->device, owner->data, owner->rows, owner->cols, owner->dtype);
+        h->external_owner = std::move(owner);
+    }
+    void* subPtr = nullptr;
+    if (subCount > 0) {
+        const size_t byteOff = static_cast<size_t>(elemOffset) * static_cast<size_t>(esz);
+        subPtr = static_cast<void*>(static_cast<uint8_t*>(h->tensor.data) + byteOff);
+    }
+    brotensor::Tensor sub = brotensor::Tensor::view(h->tensor.device, subPtr, rows, cols, h->tensor.dtype);
+    auto child = std::make_unique<GpuTensorHandle>(
+        std::move(sub), std::vector<int64_t>{rows, cols}, h->external_owner);
+    return g_gpuTensorClass.createInstance(std::move(child));
+}
+
+Value gpuTensorDispose(Value self, std::span<const Value>) {
+    auto* h = unwrapGpuTensor(self, "dispose");
+    h->tensor = brotensor::Tensor{};
+    h->shape.clear();
+    h->external_owner.reset();
+    h->disposed = true;
+    return ev::undefined();
+}
+
+Value gpuTensorDeviceGet(Value self, std::span<const Value>) {
+    auto* h = unwrapGpuTensor(self, "device");
+    return ev::fromUtf8(deviceToString(h->tensor.device));
+}
+
+Value gpuTensorTo(Value self, std::span<const Value> args) {
+    auto* src = unwrapGpuTensor(self, "to");
+    if (args.empty() || !ev::isString(arg(args, 0))) {
+        ev::throwTypeError("to(device): device string required (e.g. 'cpu', 'vulkan', 'cuda:0')");
+    }
+    if (src->disposed) {
+        ev::throwError("to: tensor has been disposed");
+    }
+    brotensor::Device target = parseDeviceValue(arg(args, 0), src->tensor.device, "to");
+    auto dst = std::make_unique<GpuTensorHandle>();
+    BROTENSOR_API_TRY
+        dst->tensor = src->tensor.to(target);
+        dst->shape = src->shape;
+    BROTENSOR_API_CATCH("to")
+    return g_gpuTensorClass.createInstance(std::move(dst));
 }
 
 Value gpuTensorZero(Value self, std::span<const Value>) {
@@ -162,7 +271,18 @@ Value gpuTensorResize(Value self, std::span<const Value> args) {
         ev::throwRangeError("resize: rows*cols exceeds 2^31-1 elements");
     }
     BROTENSOR_API_TRY
-        h->tensor.resize(rows, cols, dt);
+        if (h->external_owner) {
+            brotensor::Device dev = h->tensor.device;
+            h->tensor = brotensor::Tensor{};
+            h->external_owner.reset();
+            if (rows > 0 && cols > 0) {
+                h->tensor = brotensor::Tensor::zeros_on(dev, rows, cols, dt);
+            }
+        } else {
+            h->tensor.resize(rows, cols, dt);
+        }
+        h->shape = {rows, cols};
+        h->disposed = false;
     BROTENSOR_API_CATCH("resize")
     return ev::undefined();
 }
@@ -418,14 +538,20 @@ Value tensorCreateTensor(Value, std::span<const Value> args) {
     brotensor::Dtype dt = (args.size() >= 3)
         ? parseDtypeValue(arg(args, 2), brotensor::Dtype::FP32, "createTensor")
         : brotensor::Dtype::FP32;
+    brotensor::Device dev = (args.size() >= 4)
+        ? parseDeviceValue(arg(args, 3), brotensor::default_device(), "createTensor")
+        : brotensor::default_device();
     if (static_cast<int64_t>(rows) * cols > INT32_MAX) {
         ev::throwRangeError("createTensor: rows*cols exceeds 2^31-1 elements");
     }
     auto h = std::make_unique<GpuTensorHandle>();
     if (rows > 0 && cols > 0) {
         BROTENSOR_API_TRY
-            h->tensor = brotensor::Tensor::zeros_on(brotensor::default_device(), rows, cols, dt);
+            h->tensor = brotensor::Tensor::zeros_on(dev, rows, cols, dt);
         BROTENSOR_API_CATCH("createTensor")
+    } else {
+        h->tensor.device = dev;
+        h->tensor.dtype = dt;
     }
     return g_gpuTensorClass.createInstance(std::move(h));
 }
@@ -444,9 +570,15 @@ void installTensorCore(bronze::Value ns) {
         .prop<&GpuTensorHandle::colsGet>("cols")
         .prop<&GpuTensorHandle::sizeGet>("size")
         .prop<&GpuTensorHandle::bytesGet>("bytes")
+        .prop<&GpuTensorHandle::disposedGet>("disposed")
+        .rawProp("device", &gpuTensorDeviceGet, nullptr)
         .rawProp("shape", &gpuTensorShapeGet, &gpuTensorShapeSet)
         .rawMethod("zero", 0, &gpuTensorZero)
         .rawMethod("resize", 2, &gpuTensorResize)
+        .rawMethod("reshape", 2, &gpuTensorReshape)
+        .rawMethod("view", 2, &gpuTensorView)
+        .rawMethod("dispose", 0, &gpuTensorDispose)
+        .rawMethod("to", 1, &gpuTensorTo)
         .rawMethod("dtype", 0, &gpuTensorDtype)
         .rawMethod("clone", 0, &gpuTensorClone)
         .rawMethod("upload", 1, &gpuTensorUpload)
@@ -465,6 +597,12 @@ void installTensorCore(bronze::Value ns) {
     dtypes.set("bf16", static_cast<int32_t>(brotensor::Dtype::BF16));
     dtypes.set("f64", static_cast<int32_t>(brotensor::Dtype::F64));
     dtypes.set("fp8_e4m3", static_cast<int32_t>(brotensor::Dtype::FP8_E4M3));
+    dtypes.set("q4_0", static_cast<int32_t>(brotensor::Dtype::Q4_0));
+    dtypes.set("q5_0", static_cast<int32_t>(brotensor::Dtype::Q5_0));
+    dtypes.set("q8_0", static_cast<int32_t>(brotensor::Dtype::Q8_0));
+    dtypes.set("q4_k", static_cast<int32_t>(brotensor::Dtype::Q4_K));
+    dtypes.set("q5_k", static_cast<int32_t>(brotensor::Dtype::Q5_K));
+    dtypes.set("q6_k", static_cast<int32_t>(brotensor::Dtype::Q6_K));
 
     {
         ev::ObjectBuilder nsB(nsP.get());

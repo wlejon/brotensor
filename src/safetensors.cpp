@@ -31,39 +31,48 @@ namespace brotensor::safetensors {
 
 const char* dtype_name(Dtype d) {
     switch (d) {
-        case Dtype::F32:  return "F32";
-        case Dtype::F16:  return "F16";
-        case Dtype::BF16: return "BF16";
-        case Dtype::I32:  return "I32";
-        case Dtype::I64:  return "I64";
-        case Dtype::U8:   return "U8";
-        case Dtype::BOOL: return "BOOL";
+        case Dtype::F32:     return "F32";
+        case Dtype::F16:     return "F16";
+        case Dtype::BF16:    return "BF16";
+        case Dtype::I32:     return "I32";
+        case Dtype::I64:     return "I64";
+        case Dtype::U8:      return "U8";
+        case Dtype::I8:      return "I8";
+        case Dtype::BOOL:    return "BOOL";
+        case Dtype::F8_E4M3: return "F8_E4M3";
+        case Dtype::F8_E5M2: return "F8_E5M2";
         case Dtype::Unknown:
-        default:          return "Unknown";
+        default:             return "Unknown";
     }
 }
 
 int dtype_size_bytes(Dtype d) {
     switch (d) {
-        case Dtype::F32:  return 4;
-        case Dtype::F16:  return 2;
-        case Dtype::BF16: return 2;
-        case Dtype::I32:  return 4;
-        case Dtype::I64:  return 8;
-        case Dtype::U8:   return 1;
-        case Dtype::BOOL: return 1;
-        default:          return 0;
+        case Dtype::F32:     return 4;
+        case Dtype::F16:     return 2;
+        case Dtype::BF16:    return 2;
+        case Dtype::I32:     return 4;
+        case Dtype::I64:     return 8;
+        case Dtype::U8:      return 1;
+        case Dtype::I8:      return 1;
+        case Dtype::BOOL:    return 1;
+        case Dtype::F8_E4M3: return 1;
+        case Dtype::F8_E5M2: return 1;
+        default:             return 0;
     }
 }
 
 static Dtype parse_dtype(std::string_view s) {
-    if (s == "F32")  return Dtype::F32;
-    if (s == "F16")  return Dtype::F16;
-    if (s == "BF16") return Dtype::BF16;
-    if (s == "I32")  return Dtype::I32;
-    if (s == "I64")  return Dtype::I64;
-    if (s == "U8")   return Dtype::U8;
-    if (s == "BOOL") return Dtype::BOOL;
+    if (s == "F32")     return Dtype::F32;
+    if (s == "F16")     return Dtype::F16;
+    if (s == "BF16")    return Dtype::BF16;
+    if (s == "I32")     return Dtype::I32;
+    if (s == "I64")     return Dtype::I64;
+    if (s == "U8")      return Dtype::U8;
+    if (s == "I8")      return Dtype::I8;
+    if (s == "BOOL")    return Dtype::BOOL;
+    if (s == "F8_E4M3") return Dtype::F8_E4M3;
+    if (s == "F8_E5M2") return Dtype::F8_E5M2;
     return Dtype::Unknown;
 }
 
@@ -392,7 +401,8 @@ File::~File() { release_(); }
 File::File(File&& other) noexcept
     : file_(other.file_), mapping_(other.mapping_), base_(other.base_),
       file_size_(other.file_size_),
-      tensors_(std::move(other.tensors_)), index_(std::move(other.index_)) {
+      tensors_(std::move(other.tensors_)), index_(std::move(other.index_)),
+      metadata_(std::move(other.metadata_)) {
     other.file_ = other.mapping_ = other.base_ = nullptr;
     other.file_size_ = 0;
 }
@@ -406,6 +416,7 @@ File& File::operator=(File&& other) noexcept {
         file_size_ = other.file_size_;
         tensors_   = std::move(other.tensors_);
         index_     = std::move(other.index_);
+        metadata_  = std::move(other.metadata_);
         other.file_ = other.mapping_ = other.base_ = nullptr;
         other.file_size_ = 0;
     }
@@ -419,6 +430,7 @@ void File::release_() noexcept {
     file_size_ = 0;
     tensors_.clear();
     index_.clear();
+    metadata_.clear();
 }
 
 File File::open(const std::string& path) {
@@ -462,7 +474,27 @@ File File::open(const std::string& path) {
                     throw std::runtime_error("safetensors: duplicate '__metadata__' key");
                 }
                 seen_metadata = true;
-                ps.skip_value();
+                ps.skip_ws();
+                if (ps.p < ps.end && *ps.p == '{') {
+                    ps.expect('{');
+                    bool mfirst = true;
+                    while (true) {
+                        ps.skip_ws();
+                        if (ps.eat('}')) break;
+                        if (!mfirst) ps.expect(',');
+                        mfirst = false;
+                        std::string mk = ps.parse_string();
+                        ps.expect(':');
+                        ps.skip_ws();
+                        if (ps.p < ps.end && *ps.p == '"') {
+                            f.metadata_.emplace_back(std::move(mk), ps.parse_string());
+                        } else {
+                            ps.skip_value();
+                        }
+                    }
+                } else {
+                    ps.skip_value();
+                }
                 continue;
             }
             Entry e = parse_entry(ps);
@@ -522,6 +554,13 @@ const TensorView& File::get(std::string_view name) const {
     return *v;
 }
 
+const std::string* File::find_meta(std::string_view key) const {
+    for (const auto& kv : metadata_) {
+        if (kv.first == key) return &kv.second;
+    }
+    return nullptr;
+}
+
 // ─── Upload ────────────────────────────────────────────────────────────────
 
 namespace {
@@ -558,63 +597,55 @@ inline T read_unaligned(const uint8_t* p, std::size_t idx) noexcept {
 
 }  // namespace
 
-void upload(const TensorView& view, int rows, int cols, brotensor::Tensor& dst) {
+void upload_on(const TensorView& view, int rows, int cols,
+               brotensor::Device target, brotensor::Tensor& dst) {
     checked_upload_bytes(view, rows, cols, "safetensors::upload");
-    if (view.dtype == Dtype::F32) {
-        dst = brotensor::Tensor::from_raw_bytes_on(
-            brotensor::default_device(), view.data, rows, cols, brotensor::Dtype::FP32, view.nbytes);
-    } else if (view.dtype == Dtype::F16) {
-        dst = brotensor::Tensor::from_raw_bytes_on(
-            brotensor::default_device(), view.data, rows, cols, brotensor::Dtype::FP16, view.nbytes);
-    } else if (view.dtype == Dtype::BF16) {
-        dst = brotensor::Tensor::from_raw_bytes_on(
-            brotensor::default_device(), view.data, rows, cols, brotensor::Dtype::BF16, view.nbytes);
-    } else {
-        throw std::runtime_error(
-            std::string("safetensors::upload: unsupported dtype ") +
-            dtype_name(view.dtype) + " for tensor '" + view.name + "'");
+    brotensor::Dtype dt = brotensor::Dtype::FP32;
+    switch (view.dtype) {
+        case Dtype::F32:     dt = brotensor::Dtype::FP32; break;
+        case Dtype::F16:     dt = brotensor::Dtype::FP16; break;
+        case Dtype::BF16:    dt = brotensor::Dtype::BF16; break;
+        case Dtype::I8:      dt = brotensor::Dtype::INT8; break;
+        case Dtype::F8_E4M3: dt = brotensor::Dtype::FP8_E4M3; break;
+        default:
+            throw std::runtime_error(
+                std::string("safetensors::upload: unsupported dtype ") +
+                dtype_name(view.dtype) + " for tensor '" + view.name + "'");
     }
+    dst = brotensor::Tensor::from_raw_bytes_on(target, view.data, rows, cols, dt, view.nbytes);
+}
+
+void upload(const TensorView& view, int rows, int cols, brotensor::Tensor& dst) {
+    upload_on(view, rows, cols, brotensor::default_device(), dst);
 }
 
 void upload_fp16(const TensorView& view, int rows, int cols, brotensor::Tensor& dst) {
-    const std::size_t n = checked_upload_bytes(view, rows, cols, "safetensors::upload_fp16");
-    if (view.dtype == Dtype::F16) {
-        dst = brotensor::Tensor::from_raw_bytes_on(
-            brotensor::default_device(), view.data, rows, cols, brotensor::Dtype::FP16, view.nbytes);
-    } else if (view.dtype == Dtype::F32) {
-        std::vector<uint16_t> tmp(n);
-        for (std::size_t i = 0; i < n; ++i) {
-            tmp[i] = brotensor::fp32_to_fp16_bits(read_unaligned<float>(view.data, i));
-        }
-        dst = brotensor::Tensor::from_host_fp16(tmp.data(), rows, cols);
-    } else {
+    if (view.dtype != Dtype::F16 && view.dtype != Dtype::F32) {
         throw std::runtime_error(
             std::string("safetensors::upload_fp16: unsupported dtype ") +
             dtype_name(view.dtype) + " for tensor '" + view.name + "'");
     }
+    upload_as_on(view, rows, cols, brotensor::Dtype::FP16, brotensor::default_device(), dst);
 }
 
-void upload_as(const TensorView& view, int rows, int cols,
-               brotensor::Dtype want, brotensor::Tensor& dst) {
+void upload_as_on(const TensorView& view, int rows, int cols,
+                  brotensor::Dtype want, brotensor::Device target,
+                  brotensor::Tensor& dst) {
     const std::size_t n = checked_upload_bytes(view, rows, cols, "safetensors::upload_as");
     if (view.dtype != Dtype::F16 && view.dtype != Dtype::F32 &&
-        view.dtype != Dtype::BF16) {
+        view.dtype != Dtype::BF16 && view.dtype != Dtype::F8_E4M3) {
         throw std::runtime_error(
             std::string("safetensors::upload_as: unsupported source dtype ") +
             dtype_name(view.dtype) + " for tensor '" + view.name + "'");
     }
 
-    // GPU fast path: when the on-disk dtype differs from the compute dtype
-    // (e.g. BF16 checkpoints with an FP16 compute policy), upload the raw bytes
-    // at the source dtype and cast on-device. The host convert-then-upload path
-    // below is a single-threaded scalar loop over every element — for a 2.6B-param
-    // encoder that is ~13 s, versus a ~0.1 s device cast after the same H2D copy.
-    if (brotensor::default_device() != brotensor::Device::CPU) {
+    // GPU fast path for F32/F16/BF16: upload raw bytes and cast on-device.
+    if (target != brotensor::Device::CPU && view.dtype != Dtype::F8_E4M3) {
         brotensor::Dtype src_dt = brotensor::Dtype::BF16;
         if (view.dtype == Dtype::F32) src_dt = brotensor::Dtype::FP32;
         else if (view.dtype == Dtype::F16) src_dt = brotensor::Dtype::FP16;
         brotensor::Tensor raw = brotensor::Tensor::from_raw_bytes_on(
-            brotensor::default_device(), view.data, rows, cols, src_dt, view.nbytes);
+            target, view.data, rows, cols, src_dt, view.nbytes);
         if (raw.dtype == want) {
             dst = std::move(raw);
         } else {
@@ -624,9 +655,10 @@ void upload_as(const TensorView& view, int rows, int cols,
     }
     auto at_f32 = [&](std::size_t i) -> float {
         switch (view.dtype) {
-            case Dtype::F32:  return read_unaligned<float>(view.data, i);
-            case Dtype::F16:  return brotensor::fp16_bits_to_fp32(read_unaligned<uint16_t>(view.data, i));
-            default:          return brotensor::bf16_bits_to_fp32(read_unaligned<uint16_t>(view.data, i));
+            case Dtype::F32:     return read_unaligned<float>(view.data, i);
+            case Dtype::F16:     return brotensor::fp16_bits_to_fp32(read_unaligned<uint16_t>(view.data, i));
+            case Dtype::F8_E4M3: return brotensor::fp8_e4m3_bits_to_fp32(view.data[i]);
+            default:             return brotensor::bf16_bits_to_fp32(read_unaligned<uint16_t>(view.data, i));
         }
     };
 
@@ -634,44 +666,49 @@ void upload_as(const TensorView& view, int rows, int cols,
         case brotensor::Dtype::FP32: {
             if (view.dtype == Dtype::F32) {
                 dst = brotensor::Tensor::from_raw_bytes_on(
-                    brotensor::default_device(), view.data, rows, cols, brotensor::Dtype::FP32, view.nbytes);
+                    target, view.data, rows, cols, brotensor::Dtype::FP32, view.nbytes);
                 return;
             }
             std::vector<float> tmp(n);
             for (std::size_t i = 0; i < n; ++i) tmp[i] = at_f32(i);
-            dst = brotensor::Tensor::from_host(tmp.data(), rows, cols);
+            dst = brotensor::Tensor::from_host_on(target, tmp.data(), rows, cols);
             return;
         }
         case brotensor::Dtype::FP16: {
             if (view.dtype == Dtype::F16) {
                 dst = brotensor::Tensor::from_raw_bytes_on(
-                    brotensor::default_device(), view.data, rows, cols, brotensor::Dtype::FP16, view.nbytes);
+                    target, view.data, rows, cols, brotensor::Dtype::FP16, view.nbytes);
                 return;
             }
             std::vector<uint16_t> tmp(n);
             for (std::size_t i = 0; i < n; ++i) {
                 tmp[i] = brotensor::fp32_to_fp16_bits(at_f32(i));
             }
-            dst = brotensor::Tensor::from_host_fp16(tmp.data(), rows, cols);
+            dst = brotensor::Tensor::from_host_fp16_on(target, tmp.data(), rows, cols);
             return;
         }
         case brotensor::Dtype::BF16: {
             if (view.dtype == Dtype::BF16) {
                 dst = brotensor::Tensor::from_raw_bytes_on(
-                    brotensor::default_device(), view.data, rows, cols, brotensor::Dtype::BF16, view.nbytes);
+                    target, view.data, rows, cols, brotensor::Dtype::BF16, view.nbytes);
                 return;
             }
             std::vector<uint16_t> tmp(n);
             for (std::size_t i = 0; i < n; ++i) {
                 tmp[i] = brotensor::fp32_to_bf16_bits(at_f32(i));
             }
-            dst = brotensor::Tensor::from_host_bf16(tmp.data(), rows, cols);
+            dst = brotensor::Tensor::from_host_bf16_on(target, tmp.data(), rows, cols);
             return;
         }
         default:
             throw std::runtime_error(
                 "safetensors::upload_as: target dtype must be FP32/FP16/BF16");
     }
+}
+
+void upload_as(const TensorView& view, int rows, int cols,
+               brotensor::Dtype want, brotensor::Tensor& dst) {
+    upload_as_on(view, rows, cols, want, brotensor::default_device(), dst);
 }
 
 void upload_compute(const TensorView& view, int rows, int cols,
@@ -708,13 +745,16 @@ namespace {
 
 const char* dtype_safetensors_name(Dtype d) {
     switch (d) {
-        case Dtype::F32:  return "F32";
-        case Dtype::F16:  return "F16";
-        case Dtype::BF16: return "BF16";
-        case Dtype::I32:  return "I32";
-        case Dtype::I64:  return "I64";
-        case Dtype::U8:   return "U8";
-        case Dtype::BOOL: return "BOOL";
+        case Dtype::F32:     return "F32";
+        case Dtype::F16:     return "F16";
+        case Dtype::BF16:    return "BF16";
+        case Dtype::I32:     return "I32";
+        case Dtype::I64:     return "I64";
+        case Dtype::U8:      return "U8";
+        case Dtype::I8:      return "I8";
+        case Dtype::BOOL:    return "BOOL";
+        case Dtype::F8_E4M3: return "F8_E4M3";
+        case Dtype::F8_E5M2: return "F8_E5M2";
         default: throw std::runtime_error("safetensors::write: unsupported dtype");
     }
 }
@@ -745,6 +785,11 @@ void json_escape_append(std::string& out, const std::string& s) {
 }  // namespace
 
 void write_file(const std::string& path, const std::vector<WriteEntry>& entries) {
+    write_file(path, entries, {});
+}
+
+void write_file(const std::string& path, const std::vector<WriteEntry>& entries,
+                const std::vector<std::pair<std::string, std::string>>& metadata) {
     // Validate + compute offsets.
     std::vector<uint64_t> off_start(entries.size()), off_end(entries.size());
     uint64_t cursor = 0;
@@ -795,10 +840,25 @@ void write_file(const std::string& path, const std::vector<WriteEntry>& entries)
 
     // Build JSON header.
     std::string hdr;
-    hdr.reserve(256 * entries.size() + 16);
+    hdr.reserve(256 * entries.size() + 64 * metadata.size() + 32);
     hdr += '{';
+    bool needComma = false;
+    if (!metadata.empty()) {
+        hdr += "\"__metadata__\":{";
+        for (std::size_t i = 0; i < metadata.size(); ++i) {
+            if (i) hdr += ',';
+            hdr += '"';
+            json_escape_append(hdr, metadata[i].first);
+            hdr += "\":\"";
+            json_escape_append(hdr, metadata[i].second);
+            hdr += '"';
+        }
+        hdr += '}';
+        needComma = true;
+    }
     for (std::size_t i = 0; i < entries.size(); ++i) {
-        if (i) hdr += ',';
+        if (needComma) hdr += ',';
+        needComma = true;
         hdr += '"';
         json_escape_append(hdr, entries[i].name);
         hdr += "\":{\"dtype\":\"";

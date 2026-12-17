@@ -15,6 +15,7 @@ set(BROTENSOR_API_NATIVE_SOURCES
     native_tensor_extra.cpp
     native_tensor_extra_nn.cpp
     native_tensor_extra_conv.cpp
+    native_tensor_gguf.cpp
 )
 
 if(TARGET bronze::runtime_shared AND TARGET brotensor)

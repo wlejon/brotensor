@@ -511,8 +511,8 @@ const Value& File::get_meta(std::string_view key) const {
 
 // ─── upload_raw ────────────────────────────────────────────────────────────
 
-void upload_raw(const TensorInfo& info, int rows, int cols,
-                brotensor::Tensor& dst) {
+void upload_raw_on(const TensorInfo& info, int rows, int cols,
+                   brotensor::Device target, brotensor::Tensor& dst) {
     if (!info.dtype_supported) {
         fail("upload_raw: tensor '" + info.name +
              "' has unsupported ggml_type " + std::to_string(info.ggml_type));
@@ -538,9 +538,13 @@ void upload_raw(const TensorInfo& info, int rows, int cols,
     if (info.nbytes > 0 && !info.data) {
         fail("upload_raw: null data pointer for tensor '" + info.name + "'");
     }
-    const brotensor::Device target = brotensor::default_device();
     dst = brotensor::Tensor::from_raw_bytes_on(
         target, info.data, rows, cols, info.dtype, info.nbytes);
+}
+
+void upload_raw(const TensorInfo& info, int rows, int cols,
+                brotensor::Tensor& dst) {
+    upload_raw_on(info, rows, cols, brotensor::default_device(), dst);
 }
 
 }  // namespace brotensor::gguf

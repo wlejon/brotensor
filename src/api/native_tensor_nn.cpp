@@ -190,37 +190,43 @@ void nnLayernormBackward(GpuTensorHandle* dY, GpuTensorHandle* xhat, GpuTensorHa
     BROTENSOR_API_CATCH(L)
 }
 
-void nnLayernormForwardInferenceBatched(GpuTensorHandle* X_RD, GpuTensorHandle* gamma, GpuTensorHandle* beta,
+void nnLayernormForwardInferenceBatched(GpuTensorHandle* X_RD, GpuTensorHandle* gamma, Value betaV,
                                         GpuTensorHandle* Y_RD, std::optional<Value> epsV) {
     const char* L = "layernormForwardInferenceBatched";
     Tensor* xt = &X_RD->tensor;
     Tensor* gt = &gamma->tensor;
-    Tensor* bt = &beta->tensor;
+    Tensor* bt = optionalTensor(betaV, L, "beta");
     Tensor* yt = &Y_RD->tensor;
     needElems(L, "gamma", gt, xt->cols);
-    needElems(L, "beta", bt, xt->cols);
     needSameDtype(L, "gamma", gt, xt);
-    needSameDtype(L, "beta", bt, xt);
+    if (bt) {
+        needElems(L, "beta", bt, xt->cols);
+        needSameDtype(L, "beta", bt, xt);
+    }
     const double eps = epsV ? optNum(*epsV, 0.00001) : 0.00001;
     BROTENSOR_API_TRY
-        brotensor::layernorm_forward_inference_batched(*xt, *gt, *bt, *yt, static_cast<float>(eps));
+        if (bt) brotensor::layernorm_forward_inference_batched(*xt, *gt, *bt, *yt, static_cast<float>(eps));
+        else brotensor::layernorm_forward_inference_batched(*xt, *gt, *yt, static_cast<float>(eps));
     BROTENSOR_API_CATCH(L)
 }
 
-void nnLayernormForwardInferenceBatchedFp16(GpuTensorHandle* X_RD, GpuTensorHandle* gamma, GpuTensorHandle* beta,
+void nnLayernormForwardInferenceBatchedFp16(GpuTensorHandle* X_RD, GpuTensorHandle* gamma, Value betaV,
                                             GpuTensorHandle* Y_RD, std::optional<Value> epsV) {
     const char* L = "layernormForwardInferenceBatchedFp16";
     Tensor* xt = &X_RD->tensor;
     Tensor* gt = &gamma->tensor;
-    Tensor* bt = &beta->tensor;
+    Tensor* bt = optionalTensor(betaV, L, "beta");
     Tensor* yt = &Y_RD->tensor;
     needElems(L, "gamma", gt, xt->cols);
-    needElems(L, "beta", bt, xt->cols);
     needSameDtype(L, "gamma", gt, xt);
-    needSameDtype(L, "beta", bt, xt);
+    if (bt) {
+        needElems(L, "beta", bt, xt->cols);
+        needSameDtype(L, "beta", bt, xt);
+    }
     const double eps = epsV ? optNum(*epsV, 0.00001) : 0.00001;
     BROTENSOR_API_TRY
-        brotensor::layernorm_forward_inference_batched_fp16(*xt, *gt, *bt, *yt, static_cast<float>(eps));
+        if (bt) brotensor::layernorm_forward_inference_batched_fp16(*xt, *gt, *bt, *yt, static_cast<float>(eps));
+        else brotensor::layernorm_forward_inference_batched_fp16(*xt, *gt, *yt, static_cast<float>(eps));
     BROTENSOR_API_CATCH(L)
 }
 
