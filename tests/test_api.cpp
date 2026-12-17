@@ -806,7 +806,7 @@ static void test_js_extended_runtime_ops() {
         const xIn = T.createTensor(4, 16, "fp16");
         T.cast(xF32, xIn, "fp16");
         const yWq = T.createTensor(4, 8, "fp16");
-        if (T.defaultDevice() !== "cpu") {
+        if (T.defaultDevice() !== "CPU") {
             T.linearForwardBatchedWqEx(wq, blkSc, null, xIn, 0, 0, yWq);
             const yRef = T.createTensor(4, 8, "fp16");
             T.linearForwardBatchedFp16(deqBlk, null, xIn, yRef);
