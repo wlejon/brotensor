@@ -1,8 +1,6 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -402,7 +400,7 @@ jobs:
     needs: coverage
     # Deploy only from main. A PR's build is not the published site, and the
     # deploy needs write scopes a fork PR must never get.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       pages: write        # deploy
