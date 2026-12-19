@@ -2,6 +2,8 @@
 
 #include "../jit/kernel_disk_cache.h"
 
+#include <cerrno>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -11,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_set>
+#include <vector>
 #include <unistd.h>
 
 #if BROTENSOR_HAS_BRASS_JIT
@@ -70,6 +73,8 @@ public:
 
     ~MtlBinaryArchiveStore() {
         flush();
+        std::error_code ec;
+        if (!open_path_.empty()) std::filesystem::remove(open_path_, ec);
     }
 
     void flush() {
@@ -79,6 +84,14 @@ public:
 
 private:
     MtlBinaryArchiveStore() = default;
+
+    // A file named "….<pid>" whose process has ended without removing it.
+    static bool left_behind(const std::string& name) {
+        const std::size_t dot = name.rfind('.');
+        if (name.find(".open.") == std::string::npos && name.find(".tmp.") == std::string::npos) return false;
+        const long pid = std::strtol(name.c_str() + dot + 1, nullptr, 10);
+        return pid > 0 && ::kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH;
+    }
 
     void ensure_loaded_locked(id<MTLDevice> dev) {
         if (init_done_) return;
@@ -114,9 +127,13 @@ private:
             // builds or codegen fingerprints are deleted, and one past
             // kMaxArchiveBytes starts over.
             constexpr std::uintmax_t kMaxArchiveBytes = 128ull << 20;
+            std::vector<std::filesystem::path> stale;
             for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
-                if (e.path().filename().string().rfind(fname, 0) != 0) std::filesystem::remove(e.path(), ec);
+                const std::string name = e.path().filename().string();
+                if (name.rfind(fname, 0) != 0 || left_behind(name)) stale.push_back(e.path());
             }
+            ec.clear();
+            for (const auto& p : stale) std::filesystem::remove(p, ec);
             ec.clear();
             if (std::filesystem::file_size(archive_path_, ec) > kMaxArchiveBytes && !ec) {
                 std::filesystem::remove(archive_path_, ec);
@@ -124,8 +141,18 @@ private:
             ec.clear();
 
             MTLBinaryArchiveDescriptor* bdesc = [[MTLBinaryArchiveDescriptor alloc] init];
-            if (std::filesystem::exists(archive_path_, ec) && !ec) {
-                NSString* pstr = [NSString stringWithUTF8String:archive_path_.c_str()];
+            // Metal reads the file it was opened from again when it serializes,
+            // by its path, and crashes when another process has renamed its own
+            // archive there meanwhile. So it opens a name of this process's
+            // own for the version that is there now.
+            const std::filesystem::path own =
+                archive_path_.string() + ".open." + std::to_string(static_cast<long>(::getpid()));
+            std::filesystem::remove(own, ec);
+            ec.clear();
+            std::filesystem::create_hard_link(archive_path_, own, ec);
+            if (!ec) {
+                open_path_ = own;
+                NSString* pstr = [NSString stringWithUTF8String:own.c_str()];
                 bdesc.url = [NSURL fileURLWithPath:pstr];
             }
             NSError* err = nil;
@@ -152,6 +179,10 @@ private:
                 std::error_code ec;
                 std::filesystem::rename(tmp, archive_path_, ec);
                 if (!ec) {
+                    // An unchanged archive is written as a link to the file it
+                    // was opened from, and a rename over that same file leaves
+                    // both names.
+                    std::filesystem::remove(tmp, ec);
                     dirty_ = 0;
                     return;
                 }
@@ -166,6 +197,7 @@ private:
     bool init_done_ = false;
     id<MTLBinaryArchive> archive_ = nil;
     std::filesystem::path archive_path_;
+    std::filesystem::path open_path_;  // this process's name for the one it opened
     std::unordered_set<std::uint64_t> seen_;
     std::uint32_t dirty_ = 0;
 };
