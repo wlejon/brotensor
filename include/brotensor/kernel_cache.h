@@ -47,7 +47,7 @@ KernelCacheStats kernel_cache_stats();
 std::string kernel_cache_dir();
 
 /// Flushes pending cache writes and backend driver pipeline archives (e.g.,
-/// Vulkan VkPipelineCache, Metal MTLBinaryArchive) to disk.
+/// Vulkan VkPipelineCache) to disk.
 void flush_kernel_caches(Device dev = default_device());
 
 /// Controls whether live per-machine micro-autotuning runs on cache misses

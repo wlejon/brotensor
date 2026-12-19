@@ -11,8 +11,8 @@
 // The custom-kernel surface — device(), queue(), new_command_buffer(),
 // pool_lookup[_offset](), buffer_for(), buffer_offset_for(), set_tensor(),
 // compile_pipeline() — is the public, installed half of this header. The
-// declarations below are the internal-only remainder (pool mutation,
-// compile-pipeline archive flushing, the cuda_* lifecycle hooks).
+// declarations below are the internal-only remainder (pool mutation, the
+// cuda_* lifecycle hooks).
 #include <brotensor/metal_interop.h>
 
 #include "mtl_profile.h"   // compute_encoder / blit_encoder: every op's pass
@@ -55,8 +55,5 @@ void  pool_release(void* data_ptr);
 // buffer in its place.
 id<MTLBuffer> pool_require(const void* p, NSUInteger& ofs,
                            const char* op, const char* name);
-
-// Flush any newly compiled compute pipelines to the on-disk MTLBinaryArchive.
-void flush_pipeline_archive();
 
 } // namespace brotensor::metal_impl

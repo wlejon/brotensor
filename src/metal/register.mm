@@ -103,9 +103,6 @@ extern "C" void brotensor_probe_and_register_metal() {
     ::brotensor::gpu::fill_vtable(ops);
 
     dm::register_metal_interop_backend();
-    ::brotensor::jit::register_pipeline_flush_hook(::brotensor::DeviceType::Metal, [](int) {
-        ::brotensor::metal_impl::flush_pipeline_archive();
-    });
     ::brotensor::detail::register_backend(Device::Metal, ops,
                                           dm::metal_alloc_table());
 }
