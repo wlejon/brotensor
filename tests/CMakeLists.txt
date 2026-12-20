@@ -25,6 +25,7 @@ function(brotensor_add_test name)
 endfunction()
 
 # --- CPU tests (always built) ---
+brotensor_add_test(brotensor_test_static_tensor_exit test_static_tensor_exit.cpp)
 if(BROTENSOR_HAS_BRASS_JIT)
     brotensor_add_test(brotensor_test_ptx_emit_rownorm test_ptx_emit_rownorm.cpp)
     target_link_libraries(brotensor_test_ptx_emit_rownorm PRIVATE ${BROTENSOR_BRASS_LIB})

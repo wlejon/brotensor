@@ -37,9 +37,11 @@ struct StatsRegistry {
     }
 };
 
+// Never destroyed: a tensor held by a static is freed as the process exits, and
+// is still counted then.
 StatsRegistry& registry() {
-    static StatsRegistry r;
-    return r;
+    static StatsRegistry* r = new StatsRegistry();
+    return *r;
 }
 
 }  // namespace
