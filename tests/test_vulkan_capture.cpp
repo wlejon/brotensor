@@ -13,9 +13,13 @@
 #include <brass/mir/module.hpp>
 #include <brass/target/spirv_target.hpp>
 
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace vkt {
@@ -127,6 +131,61 @@ void test_neutral_capture() {
     }
 }
 
+// Two models on one device, each on its own thread: one captures and replays
+// while the other uploads, computes and downloads. Neither is in the other's
+// graph, and none of the other's work is refused.
+void test_capture_beside_another_thread() {
+    std::printf("a capture on one thread beside work on another\n");
+    const int n = 2048, reps = 20;
+    std::atomic<bool> over{false};
+    std::atomic<int> rounds{0};
+    std::string failed;
+    std::vector<float> got, sent;
+    std::thread other([&] {
+        try {
+            Tensor y = Tensor::zeros_on(vk(), n, 1), tmp = Tensor::zeros_on(vk(), n, 1);
+            for (int i = 0; !over.load(); ++i) {
+                const auto xv = random_values(n, 500 + i % 7, -1, 1, Dtype::FP32);
+                Tensor x = upload(xv, n, 1, Dtype::FP32);
+                chain(x, y, tmp, 3);
+                got = y.to_host_vector();
+                sent = xv;
+                const auto want = chain_ref(xv, 3);
+                for (int k = 0; k < n; ++k) {
+                    if (std::fabs(got[k] - want[k]) > 1e-5f) throw std::runtime_error("round " + std::to_string(i) + " came out wrong");
+                }
+                ++rounds;
+            }
+        } catch (const std::exception& e) {
+            failed = e.what();
+        }
+    });
+    auto xv = random_values(n, 5, -1, 1, Dtype::FP32);
+    Tensor x = upload(xv, n, 1, Dtype::FP32);
+    Tensor y = Tensor::zeros_on(vk(), n, 1), tmp = Tensor::zeros_on(vk(), n, 1);
+    chain(x, y, tmp, reps);
+    bt::sync(vk());
+    for (int t = 0; t < 30; ++t) {
+        bt::CudaGraph g;
+        {
+            bt::CudaGraphCapture cap(vk());
+            chain(x, y, tmp, reps);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));   // long enough to be met at it
+            g = cap.finish();
+        }
+        xv = random_values(n, 40 + t, -1, 1, Dtype::FP32);
+        x.copy_from_host_raw(xv.data(), xv.size() * 4);
+        g.launch();
+        bt::sync(vk());
+        expect_close(y.to_host_vector(), chain_ref(xv, reps), 1e-5f, 1e-5f, "replay beside another thread " + std::to_string(t));
+    }
+    over = true;
+    other.join();
+    if (!failed.empty()) std::printf("  the other thread: %s\n", failed.c_str());
+    VKT_CHECK(failed.empty());
+    VKT_CHECK(rounds.load() > 0);
+}
+
 std::vector<std::uint32_t> build_custom_axpy_spirv(bool f64) {
     brass::Module mod("custom_axpy");
     brass::Function* fn = mod.create_function(
@@ -235,6 +294,7 @@ void test_custom_kernels() {
 
 void run_capture_tests() {
     test_neutral_capture();
+    test_capture_beside_another_thread();
     test_custom_kernels();
 }
 

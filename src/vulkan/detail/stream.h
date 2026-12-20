@@ -28,10 +28,12 @@
 // free without taking the stream lock (lock order is stream -> allocator,
 // never the reverse).
 //
-// Capture (graph.cpp). While a capture is active, commands go into the
-// capture's own command buffer instead and are never submitted; operations
-// that need the host to wait (sync, downloads, uploads larger than an inline
-// update) throw. The finished command buffers are submitted as-is by
+// Capture (graph.cpp). A capture belongs to the thread that began it. Its
+// commands go into the capture's own command buffer and are never submitted;
+// what needs the host to wait (sync, downloads, uploads) throws on it. A
+// command, a launch or a capture of any other thread waits until the capture
+// has ended (it records for milliseconds), so what another model does on the
+// device meanwhile is neither lost in the graph nor replayed with it. The finished command buffers are submitted as-is by
 // launch(), as many times as the caller likes: a pre-recorded command buffer
 // replayed on the graphics queue costs ~0.74 us per dependent kernel. A capture is cut into
 // segments of `batch_limit` commands, the same bound as an eager batch, and
@@ -47,7 +49,9 @@
 #include <vector>
 #include <cstddef>
 #include <cstdint>
+#include <condition_variable>
 #include <mutex>
+#include <thread>
 
 namespace brotensor::detail::vulkan {
 
@@ -92,10 +96,11 @@ public:
     bool idle() const;
 
     // ── Capture / replay (graph.cpp) ──
-    void begin_capture();               // throws if already capturing
+    void begin_capture();               // throws if this thread is capturing already; another's is waited for
     std::vector<VkCommandBuffer> end_capture();   // ends recording, returns the segments
     void abort_capture();
-    bool capturing() const { return capturing_.load(std::memory_order_acquire); }
+    // Whether the calling thread is the one recording a capture.
+    bool capturing() const { return capture_thread_.load(std::memory_order_acquire) == std::this_thread::get_id(); }
     // Submits the segments in order, one submission each; returns the serial
     // the last one signals.
     std::uint64_t launch(const std::vector<VkCommandBuffer>& cbs);
@@ -125,7 +130,11 @@ private:
     // -1 when this command is not timed.
     std::int64_t prof_start_locked(VkCommandBuffer cb);
     void prof_stop_locked(VkCommandBuffer cb, std::int64_t q, const char* kind, VkPipeline pipe, double bytes);
-    VkCommandBuffer open_locked();      // the buffer commands record into
+    // Waits, with `lk` let go, until no other thread is recording a capture.
+    void await_turn(std::unique_lock<std::mutex>& lk);
+    void capture_over_locked();
+    // The buffer the calling thread's commands record into, once it is its turn.
+    VkCommandBuffer open_locked(std::unique_lock<std::mutex>& lk);
     void before_command_locked(VkCommandBuffer cb);
     void after_command_locked();
     void submit_locked();
@@ -156,7 +165,8 @@ private:
     bool need_barrier_ = false;
     VkPipeline bound_ = VK_NULL_HANDLE;
 
-    std::atomic<bool> capturing_{false};
+    std::atomic<std::thread::id> capture_thread_{};  // the one recording, no thread's if none is
+    std::condition_variable capture_over_;
     VkCommandBuffer capture_cb_ = VK_NULL_HANDLE;    // segment being recorded
     std::vector<VkCommandBuffer> capture_done_;      // finished segments
 

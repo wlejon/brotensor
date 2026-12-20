@@ -110,7 +110,7 @@ struct VulkanGraphCapture::Impl {
 VulkanGraphCapture::VulkanGraphCapture(Device d) : impl_(std::make_unique<Impl>()) {
     impl_->dev = vulkan_index(d, "VulkanGraphCapture");
     auto& ctx = detail::vulkan::device(impl_->dev);
-    if (ctx.allocator().hold()) {
+    if (ctx.stream().capturing()) {
         throw std::runtime_error("brotensor: VulkanGraphCapture: a capture is already recording on " +
                                  to_string(Device::vulkan(impl_->dev)));
     }

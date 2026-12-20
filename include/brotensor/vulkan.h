@@ -37,8 +37,10 @@
 // uploads of the capturing device throw. Memory freed while capturing is held
 // by the graph until it is destroyed, so a replay never touches memory that
 // has been handed to someone else; allocations made while capturing come from
-// the ordinary pool. A capture covers one device and records every op issued
-// on it from any thread. The device-neutral CudaGraphCapture (cuda_graph.h)
+// the ordinary pool. A capture covers one device and records the ops of the
+// thread that began it; ops, launches and captures of other threads on that
+// device wait until it has ended, so the captured region must not wait for
+// another thread's work on it. The device-neutral CudaGraphCapture (cuda_graph.h)
 // is this capture when its device is a Vulkan one.
 //
 // Custom kernels. A library built on brotensor can ship its own compute

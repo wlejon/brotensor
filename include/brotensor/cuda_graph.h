@@ -59,10 +59,10 @@
 // the capture and every replay. Every entry point throws std::runtime_error on
 // a CUDA / Vulkan error.
 //
-// Backend differences the contract leaves room for: CUDA captures only
-// the capturing thread's work (ThreadLocal mode); a Vulkan capture records
-// every op issued on its device from any thread, and while it records,
-// sync(), downloads and uploads on that device throw. Memory freed inside a
+// A capture holds only the capturing thread's work. Backend differences the
+// contract leaves room for: on Vulkan, while it records, other threads' ops
+// on that device wait until it has ended, and the capturing thread's
+// sync(), downloads and uploads on it throw. Memory freed inside a
 // capture is held by the graph on Vulkan (see above and vulkan.h).
 
 #include "tensor.h"

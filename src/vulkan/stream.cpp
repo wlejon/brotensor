@@ -68,14 +68,19 @@ void Stream::barrier(VkCommandBuffer cb, bool to_host) const {
 }
 
 void Stream::throw_if_capturing(const char* what) const {
-    if (capturing_.load(std::memory_order_acquire)) {
+    if (capturing()) {
         throw std::runtime_error(std::string("brotensor: vulkan: ") + what +
                                  " is not allowed while a graph capture is recording "
                                  "(it needs the host to wait for the GPU)");
     }
 }
 
-VkCommandBuffer Stream::open_locked() {
+void Stream::await_turn(std::unique_lock<std::mutex>& lk) {
+    capture_over_.wait(lk, [&] { return !capture_cb_ || capture_thread_.load(std::memory_order_relaxed) == std::this_thread::get_id(); });
+}
+
+VkCommandBuffer Stream::open_locked(std::unique_lock<std::mutex>& lk) {
+    await_turn(lk);
     if (capture_cb_) return capture_cb_;
     if (open_slot_ >= 0) return slots_[open_slot_].cb;
 
@@ -151,8 +156,8 @@ void Stream::submit_locked() {
 void Stream::dispatch(VkPipeline pipe, const void* push, std::uint32_t push_bytes,
                       std::uint32_t gx, std::uint32_t gy, std::uint32_t gz) {
     if (gx == 0 || gy == 0 || gz == 0) return;
-    std::lock_guard<std::mutex> lk(mu_);
-    VkCommandBuffer cb = open_locked();
+    std::unique_lock<std::mutex> lk(mu_);
+    VkCommandBuffer cb = open_locked(lk);
     before_command_locked(cb);
     const DeviceFns& f = dev_.fn();
     if (bound_ != pipe) {
@@ -172,8 +177,8 @@ void Stream::dispatch(VkPipeline pipe, const void* push, std::uint32_t push_byte
 void Stream::copy(VkBuffer src, VkDeviceSize src_off, VkBuffer dst, VkDeviceSize dst_off,
                   VkDeviceSize bytes) {
     if (bytes == 0) return;
-    std::lock_guard<std::mutex> lk(mu_);
-    VkCommandBuffer cb = open_locked();
+    std::unique_lock<std::mutex> lk(mu_);
+    VkCommandBuffer cb = open_locked(lk);
     before_command_locked(cb);
     VkBufferCopy region{src_off, dst_off, bytes};
     const std::int64_t q = prof_start_locked(cb);
@@ -184,8 +189,8 @@ void Stream::copy(VkBuffer src, VkDeviceSize src_off, VkBuffer dst, VkDeviceSize
 
 void Stream::fill(VkBuffer dst, VkDeviceSize off, VkDeviceSize bytes, std::uint32_t value) {
     if (bytes == 0) return;
-    std::lock_guard<std::mutex> lk(mu_);
-    VkCommandBuffer cb = open_locked();
+    std::unique_lock<std::mutex> lk(mu_);
+    VkCommandBuffer cb = open_locked(lk);
     before_command_locked(cb);
     const std::int64_t q = prof_start_locked(cb);
     dev_.fn().vkCmdFillBuffer(cb, dst, off, bytes, value);
@@ -195,8 +200,8 @@ void Stream::fill(VkBuffer dst, VkDeviceSize off, VkDeviceSize bytes, std::uint3
 
 void Stream::update(VkBuffer dst, VkDeviceSize off, VkDeviceSize bytes, const void* data) {
     if (bytes == 0) return;
-    std::lock_guard<std::mutex> lk(mu_);
-    VkCommandBuffer cb = open_locked();
+    std::unique_lock<std::mutex> lk(mu_);
+    VkCommandBuffer cb = open_locked(lk);
     before_command_locked(cb);
     const std::int64_t q = prof_start_locked(cb);
     dev_.fn().vkCmdUpdateBuffer(cb, dst, off, bytes, data);
@@ -288,12 +293,22 @@ VkCommandBuffer Stream::begin_capture_segment_locked() {
 }
 
 void Stream::begin_capture() {
-    std::lock_guard<std::mutex> lk(mu_);
+    std::unique_lock<std::mutex> lk(mu_);
+    await_turn(lk);
     if (capture_cb_) throw std::runtime_error("brotensor: vulkan: a graph capture is already recording on this device");
     submit_locked();   // work recorded before the capture runs before it
     capture_done_.clear();
     begin_capture_segment_locked();
-    capturing_.store(true, std::memory_order_release);
+    capture_thread_.store(std::this_thread::get_id(), std::memory_order_release);
+}
+
+void Stream::capture_over_locked() {
+    capture_cb_ = VK_NULL_HANDLE;
+    capture_thread_.store(std::thread::id{}, std::memory_order_release);
+    bound_ = VK_NULL_HANDLE;
+    need_barrier_ = false;
+    ops_in_batch_ = 0;
+    capture_over_.notify_all();
 }
 
 std::vector<VkCommandBuffer> Stream::end_capture() {
@@ -301,11 +316,7 @@ std::vector<VkCommandBuffer> Stream::end_capture() {
     if (!capture_cb_) throw std::runtime_error("brotensor: vulkan: no graph capture is recording");
     VkCommandBuffer cb = capture_cb_;
     barrier(cb, /*to_host=*/true);
-    capture_cb_ = VK_NULL_HANDLE;
-    capturing_.store(false, std::memory_order_release);
-    bound_ = VK_NULL_HANDLE;
-    need_barrier_ = false;
-    ops_in_batch_ = 0;
+    capture_over_locked();
     BT_VK_CHECK(dev_.fn().vkEndCommandBuffer(cb));
     std::vector<VkCommandBuffer> out = std::move(capture_done_);
     capture_done_.clear();
@@ -317,11 +328,7 @@ void Stream::abort_capture() {
     std::lock_guard<std::mutex> lk(mu_);
     if (!capture_cb_) return;
     VkCommandBuffer cb = capture_cb_;
-    capture_cb_ = VK_NULL_HANDLE;
-    capturing_.store(false, std::memory_order_release);
-    bound_ = VK_NULL_HANDLE;
-    need_barrier_ = false;
-    ops_in_batch_ = 0;
+    capture_over_locked();
     dev_.fn().vkEndCommandBuffer(cb);
     capture_done_.push_back(cb);
     dev_.fn().vkFreeCommandBuffers(dev_.device(), pool_, static_cast<std::uint32_t>(capture_done_.size()),
@@ -330,12 +337,13 @@ void Stream::abort_capture() {
 }
 
 std::uint64_t Stream::launch(const std::vector<VkCommandBuffer>& cbs) {
-    std::lock_guard<std::mutex> lk(mu_);
+    std::unique_lock<std::mutex> lk(mu_);
+    await_turn(lk);
     if (capture_cb_) throw std::runtime_error("brotensor: vulkan: cannot launch a graph while a capture is recording");
     if (cbs.empty()) throw std::runtime_error("brotensor: vulkan: launch of an empty graph");
     // Timed: a query before the segments in the batch submitted ahead of
     // them, one after in a batch submitted at once behind them.
-    const std::int64_t q = prof_ ? prof_start_locked(open_locked()) : -1;
+    const std::int64_t q = prof_ ? prof_start_locked(open_locked(lk)) : -1;
     submit_locked();
     // One submission per segment, each signalling its own serial, so no
     // single kernel-driver job holds the whole graph.
@@ -346,7 +354,7 @@ std::uint64_t Stream::launch(const std::vector<VkCommandBuffer>& cbs) {
         submit_cb_locked(cb, serial);
     }
     if (q >= 0) {
-        prof_stop_locked(open_locked(), q, "graph", VK_NULL_HANDLE, 0.0);
+        prof_stop_locked(open_locked(lk), q, "graph", VK_NULL_HANDLE, 0.0);
         submit_locked();
         serial = submitted_;
     }
@@ -384,7 +392,7 @@ bool Stream::prof_begin() {
     if (dev_.info().timestamp_bits == 0) return false;
     std::uint64_t target = 0;
     {
-        std::lock_guard<std::mutex> lk(mu_);
+        std::unique_lock<std::mutex> lk(mu_);
         if (capture_cb_) return false;
         const DeviceFns& f = dev_.fn();
         if (!qpool_) {
@@ -394,7 +402,7 @@ bool Stream::prof_begin() {
             BT_VK_CHECK(f.vkCreateQueryPool(dev_.device(), &qi, nullptr, &qpool_));
             qcap_ = qi.queryCount;
         }
-        f.vkCmdResetQueryPool(open_locked(), qpool_, 0, qcap_);
+        f.vkCmdResetQueryPool(open_locked(lk), qpool_, 0, qcap_);
         submit_locked();
         target = submitted_;
     }
