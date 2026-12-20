@@ -654,6 +654,31 @@ VerifiedBackwardTrace trace_and_verify_backward(
     return build_verified_backward_trace(fwd_dag);
 }
 
+Tensor VerifiedBackwardTrace::execute_forward(
+    const std::vector<Tensor>& primal_inputs) const {
+    if (!impl || impl->forward_dag.node_count() == 0) {
+        throw std::runtime_error("VerifiedBackwardTrace::execute_forward: uninitialized trace");
+    }
+    if (primal_inputs.size() != num_inputs) {
+        throw std::invalid_argument("VerifiedBackwardTrace::execute_forward: primal_inputs count mismatch");
+    }
+    int out_id = -1;
+    for (const auto& n : impl->forward_dag.nodes()) {
+        if (n.is_live_at_end) out_id = n.id;
+    }
+    if (out_id < 0) out_id = impl->forward_dag.nodes().back().id;
+    Device dev = primal_inputs.empty() ? device : primal_inputs[0].device;
+    int dom_rows = rows > 0 ? rows : (primal_inputs.empty() ? 1 : primal_inputs[0].rows);
+    int dom_cols = cols > 0 ? cols : (primal_inputs.empty() ? 1 : primal_inputs[0].cols);
+    for (const auto& t : primal_inputs) {
+        if (t.rows * t.cols > dom_rows * dom_cols) {
+            dom_rows = t.rows;
+            dom_cols = t.cols;
+        }
+    }
+    return eval_fwd_value(impl->forward_dag, out_id, primal_inputs, nullptr, -1, dom_rows, dom_cols, dev);
+}
+
 std::vector<Tensor> VerifiedBackwardTrace::execute(
     const std::vector<Tensor>& primal_inputs,
     const Tensor& grad_output) const {

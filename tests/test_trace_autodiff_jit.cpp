@@ -126,6 +126,11 @@ void test_composite_expr_silu_mul_add() {
 
     check_verification_certificates(bwd, "(a*b+c)*silu(x)");
 
+    // Verify fused execute_forward matches scalar reference.
+    Tensor fwd_out = bwd.execute_forward({a, b, c, x});
+    CHECK(fwd_out.rows == R && fwd_out.cols == C, "execute_forward shape mismatch");
+    const std::vector<float> fwd_h = fwd_out.to_host_vector();
+
     std::vector<Tensor> grads_cpu = bwd.execute({a, b, c, x}, dy);
     CHECK(grads_cpu.size() == 4, "Expected 4 gradient tensors");
 
@@ -138,6 +143,14 @@ void test_composite_expr_silu_mul_add() {
         double sig = 1.0 / (1.0 + std::exp(-p[3]));
         return (p[0] * p[1] + p[2]) * (p[3] * sig);
     };
+    {
+        float max_fwd_err = 0.0f;
+        for (int i = 0; i < N; ++i) {
+            double ref = scalar_fn({host_in[0][i], host_in[1][i], host_in[2][i], host_in[3][i]});
+            max_fwd_err = std::max(max_fwd_err, std::fabs(fwd_h[i] - static_cast<float>(ref)));
+        }
+        CHECK(max_fwd_err < 1e-4f, "execute_forward numerical mismatch");
+    }
 
     for (size_t k = 0; k < 4; ++k) {
         std::vector<float> ref = central_fd_grad(host_in, host_dy, k, scalar_fn);

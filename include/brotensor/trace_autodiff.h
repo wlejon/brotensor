@@ -58,6 +58,9 @@ struct VerifiedBackwardTrace {
     struct Impl;
     std::shared_ptr<Impl> impl;
 
+    // Evaluates the fused forward trace for `primal_inputs` on the inputs' target backend.
+    Tensor execute_forward(const std::vector<Tensor>& primal_inputs) const;
+
     // Evaluates the fused backward trace for all primal inputs given `primal_inputs`
     // and upstream gradient `grad_output` (`dL/dy`).
     // Compiles and executes a single fused backward kernel on the tensors' target
