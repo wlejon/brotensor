@@ -64,6 +64,7 @@ struct VerifiedBackwardTrace {
     // Zero-allocation variant of `execute_forward`: writes directly into `out` when `out`
     // already holds matching (rows, cols, FP32) storage on the target device.
     void execute_forward_into(const std::vector<Tensor>& primal_inputs, Tensor& out) const;
+    void execute_forward_into(const std::vector<const Tensor*>& primal_inputs, Tensor& out) const;
 
     // Evaluates the fused backward trace for all primal inputs given `primal_inputs`
     // and upstream gradient `grad_output` (`dL/dy`).
@@ -76,6 +77,9 @@ struct VerifiedBackwardTrace {
     // `grad_outs` without reallocating when buffers already match (rows, cols, FP32) on
     // the target device (and no broadcast reduction or norm aux pass is required).
     void execute_into(const std::vector<Tensor>& primal_inputs,
+                      const Tensor& grad_output,
+                      std::vector<Tensor>& grad_outs) const;
+    void execute_into(const std::vector<const Tensor*>& primal_inputs,
                       const Tensor& grad_output,
                       std::vector<Tensor>& grad_outs) const;
 

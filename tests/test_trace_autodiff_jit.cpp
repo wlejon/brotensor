@@ -566,9 +566,10 @@ void test_zero_alloc_into_execution() {
         void* g0_ptr0 = grad_bufs[0].data;
         void* g1_ptr0 = grad_bufs[1].data;
 
+        std::vector<const Tensor*> ptr_ins{&xd, &yd};
         for (int it = 0; it < 10; ++it) {
-            bwd.execute_forward_into({xd, yd}, out_buf);
-            bwd.execute_into({xd, yd}, dyd, grad_bufs);
+            bwd.execute_forward_into(ptr_ins, out_buf);
+            bwd.execute_into(ptr_ins, dyd, grad_bufs);
             CHECK(out_buf.data == out_ptr0, "execute_forward_into reallocated out_buf");
             CHECK(grad_bufs[0].data == g0_ptr0 && grad_bufs[1].data == g1_ptr0,
                   "execute_into reallocated grad_bufs");
