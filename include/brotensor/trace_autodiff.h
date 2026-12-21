@@ -61,12 +61,23 @@ struct VerifiedBackwardTrace {
     // Evaluates the fused forward trace for `primal_inputs` on the inputs' target backend.
     Tensor execute_forward(const std::vector<Tensor>& primal_inputs) const;
 
+    // Zero-allocation variant of `execute_forward`: writes directly into `out` when `out`
+    // already holds matching (rows, cols, FP32) storage on the target device.
+    void execute_forward_into(const std::vector<Tensor>& primal_inputs, Tensor& out) const;
+
     // Evaluates the fused backward trace for all primal inputs given `primal_inputs`
     // and upstream gradient `grad_output` (`dL/dy`).
     // Compiles and executes a single fused backward kernel on the tensors' target
     // backend (CPU AVX2/FMA, Vulkan SPIR-V compute shader, or CUDA PTX kernel).
     std::vector<Tensor> execute(const std::vector<Tensor>& primal_inputs,
                                 const Tensor& grad_output) const;
+
+    // Zero-allocation variant of `execute`: writes per-input gradients directly into
+    // `grad_outs` without reallocating when buffers already match (rows, cols, FP32) on
+    // the target device (and no broadcast reduction or norm aux pass is required).
+    void execute_into(const std::vector<Tensor>& primal_inputs,
+                      const Tensor& grad_output,
+                      std::vector<Tensor>& grad_outs) const;
 
     // Evaluates the single-input backward trace for `input_idx` on the target backend.
     Tensor execute_for_input(int input_idx,

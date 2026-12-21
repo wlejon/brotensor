@@ -654,13 +654,13 @@ VerifiedBackwardTrace trace_and_verify_backward(
     return build_verified_backward_trace(fwd_dag);
 }
 
-Tensor VerifiedBackwardTrace::execute_forward(
-    const std::vector<Tensor>& primal_inputs) const {
+void VerifiedBackwardTrace::execute_forward_into(
+    const std::vector<Tensor>& primal_inputs, Tensor& out) const {
     if (!impl || impl->forward_dag.node_count() == 0) {
-        throw std::runtime_error("VerifiedBackwardTrace::execute_forward: uninitialized trace");
+        throw std::runtime_error("VerifiedBackwardTrace::execute_forward_into: uninitialized trace");
     }
     if (primal_inputs.size() != num_inputs) {
-        throw std::invalid_argument("VerifiedBackwardTrace::execute_forward: primal_inputs count mismatch");
+        throw std::invalid_argument("VerifiedBackwardTrace::execute_forward_into: primal_inputs count mismatch");
     }
     int out_id = -1;
     for (const auto& n : impl->forward_dag.nodes()) {
@@ -676,29 +676,104 @@ Tensor VerifiedBackwardTrace::execute_forward(
             dom_cols = t.cols;
         }
     }
-    return eval_fwd_value(impl->forward_dag, out_id, primal_inputs, nullptr, -1, dom_rows, dom_cols, dev);
+    if (!out.data || out.device != dev) {
+        out = Tensor::empty_on(dev, dom_rows, dom_cols, Dtype::FP32);
+    } else {
+        out.resize(dom_rows, dom_cols, Dtype::FP32);
+    }
+
+    const TraceNode& target = impl->forward_dag.node(out_id);
+    if (target.op == TraceOpKind::Input) {
+        int slot = input_slot_for_node(impl->forward_dag, out_id);
+        const Tensor& t = primal_inputs.at(static_cast<size_t>(slot));
+        TraceDAG copy_dag;
+        int in_s = copy_dag.add_node(TraceOpKind::Input, {}, 0.0f, t.data, dev, t.dtype, t.rows, t.cols);
+        int cp = copy_dag.add_node(TraceOpKind::Copy, {in_s}, 0.0f, out.data, dev, Dtype::FP32, t.rows, t.cols);
+        copy_dag.nodes()[static_cast<size_t>(cp)].is_live_at_end = true;
+        TraceCompiler::compile_and_cache(copy_dag);
+        return;
+    }
+
+    TraceDAG dag = canonicalize_trace_dag_for_codegen(impl->forward_dag);
+    size_t in_cursor = 0;
+    for (auto& n : dag.nodes()) {
+        n.device = dev;
+        if (n.op == TraceOpKind::Input) {
+            const Tensor& pt = primal_inputs.at(in_cursor++);
+            n.buffer = pt.data;
+            n.rows = pt.rows;
+            n.cols = pt.cols;
+            n.dtype = pt.dtype;
+        } else {
+            n.rows = dom_rows;
+            n.cols = dom_cols;
+        }
+        if (n.is_live_at_end) n.buffer = out.data;
+    }
+    TraceCompiler::compile_and_cache(dag);
+}
+
+Tensor VerifiedBackwardTrace::execute_forward(
+    const std::vector<Tensor>& primal_inputs) const {
+    Tensor out;
+    execute_forward_into(primal_inputs, out);
+    return out;
+}
+
+void VerifiedBackwardTrace::execute_into(
+    const std::vector<Tensor>& primal_inputs,
+    const Tensor& grad_output,
+    std::vector<Tensor>& grad_outs) const {
+    if (!impl) {
+        throw std::runtime_error("VerifiedBackwardTrace::execute_into: uninitialized backward trace");
+    }
+    if (primal_inputs.size() != num_inputs) {
+        throw std::invalid_argument("VerifiedBackwardTrace::execute_into: primal_inputs count mismatch");
+    }
+    std::vector<Tensor> aux_tensors = compute_norm_aux_tensors(
+        impl->forward_dag, impl->norm_specs, primal_inputs, grad_output);
+
+    const Device dev = grad_output.device;
+    const int dom_rows = grad_output.rows;
+    const int dom_cols = grad_output.cols;
+    bool needs_reduce = false;
+    for (size_t i = 0; i < num_inputs; ++i) {
+        if (primal_inputs[i].rows != dom_rows || primal_inputs[i].cols != dom_cols) {
+            needs_reduce = true;
+            break;
+        }
+    }
+
+    if (!needs_reduce) {
+        grad_outs.resize(num_inputs);
+        for (size_t i = 0; i < num_inputs; ++i) {
+            if (!grad_outs[i].data || grad_outs[i].device != dev) {
+                grad_outs[i] = Tensor::empty_on(dev, dom_rows, dom_cols, Dtype::FP32);
+            } else {
+                grad_outs[i].resize(dom_rows, dom_cols, Dtype::FP32);
+            }
+        }
+        bind_and_run_dag(impl->lowered_backward_dag, primal_inputs, grad_output, aux_tensors, grad_outs);
+        return;
+    }
+
+    std::vector<Tensor> raw_grads;
+    raw_grads.reserve(num_inputs);
+    for (size_t i = 0; i < num_inputs; ++i) {
+        raw_grads.push_back(Tensor::empty_on(dev, dom_rows, dom_cols, Dtype::FP32));
+    }
+    bind_and_run_dag(impl->lowered_backward_dag, primal_inputs, grad_output, aux_tensors, raw_grads);
+    grad_outs.resize(num_inputs);
+    for (size_t i = 0; i < num_inputs; ++i) {
+        grad_outs[i] = reduce_grad_to_input_shape(raw_grads[i], primal_inputs[i], dom_rows, dom_cols);
+    }
 }
 
 std::vector<Tensor> VerifiedBackwardTrace::execute(
     const std::vector<Tensor>& primal_inputs,
     const Tensor& grad_output) const {
-    if (!impl) {
-        throw std::runtime_error("VerifiedBackwardTrace::execute: uninitialized backward trace");
-    }
-    if (primal_inputs.size() != num_inputs) {
-        throw std::invalid_argument("VerifiedBackwardTrace::execute: primal_inputs count mismatch");
-    }
-    std::vector<Tensor> aux_tensors = compute_norm_aux_tensors(
-        impl->forward_dag, impl->norm_specs, primal_inputs, grad_output);
     std::vector<Tensor> grads;
-    grads.reserve(num_inputs);
-    for (size_t i = 0; i < num_inputs; ++i) {
-        grads.push_back(Tensor::empty_on(grad_output.device, grad_output.rows, grad_output.cols, Dtype::FP32));
-    }
-    bind_and_run_dag(impl->lowered_backward_dag, primal_inputs, grad_output, aux_tensors, grads);
-    for (size_t i = 0; i < num_inputs; ++i) {
-        grads[i] = reduce_grad_to_input_shape(grads[i], primal_inputs[i], grad_output.rows, grad_output.cols);
-    }
+    execute_into(primal_inputs, grad_output, grads);
     return grads;
 }
 

@@ -542,6 +542,52 @@ void test_layernorm_modulate_autodiff() {
     }
 }
 
+void test_zero_alloc_into_execution() {
+    constexpr int R = 4, C = 32;
+    Tensor x = make_host_tensor(R, C, [](int i) { return -0.8f + 0.05f * (i % 29); });
+    Tensor y = make_host_tensor(R, C, [](int i) { return 0.4f - 0.03f * (i % 17); });
+    Tensor dy = make_host_tensor(R, C, [](int i) { return 0.25f + 0.02f * (i % 13); });
+
+    auto run_device = [&](Device dev) {
+        Tensor xd = x.to(dev), yd = y.to(dev), dyd = dy.to(dev);
+        VerifiedBackwardTrace bwd = trace_and_verify_backward(
+            {xd, yd},
+            [](const std::vector<Tensor>& ins) {
+                return silu(ins[0]) * tanh(ins[1]) + ins[0];
+            });
+        Tensor ref_out = bwd.execute_forward({xd, yd});
+        std::vector<Tensor> ref_grads = bwd.execute({xd, yd}, dyd);
+
+        Tensor out_buf = Tensor::empty_on(dev, R, C, Dtype::FP32);
+        std::vector<Tensor> grad_bufs;
+        grad_bufs.push_back(Tensor::empty_on(dev, R, C, Dtype::FP32));
+        grad_bufs.push_back(Tensor::empty_on(dev, R, C, Dtype::FP32));
+        void* out_ptr0 = out_buf.data;
+        void* g0_ptr0 = grad_bufs[0].data;
+        void* g1_ptr0 = grad_bufs[1].data;
+
+        for (int it = 0; it < 10; ++it) {
+            bwd.execute_forward_into({xd, yd}, out_buf);
+            bwd.execute_into({xd, yd}, dyd, grad_bufs);
+            CHECK(out_buf.data == out_ptr0, "execute_forward_into reallocated out_buf");
+            CHECK(grad_bufs[0].data == g0_ptr0 && grad_bufs[1].data == g1_ptr0,
+                  "execute_into reallocated grad_bufs");
+        }
+        CHECK(max_abs_diff(out_buf.to(Device::CPU).to_host_vector(),
+                           ref_out.to(Device::CPU).to_host_vector()) < 1e-6f,
+              "execute_forward_into mismatch vs execute_forward");
+        CHECK(max_abs_diff(grad_bufs[0].to(Device::CPU).to_host_vector(),
+                           ref_grads[0].to(Device::CPU).to_host_vector()) < 1e-6f,
+              "execute_into grad[0] mismatch vs execute");
+        CHECK(max_abs_diff(grad_bufs[1].to(Device::CPU).to_host_vector(),
+                           ref_grads[1].to(Device::CPU).to_host_vector()) < 1e-6f,
+              "execute_into grad[1] mismatch vs execute");
+    };
+
+    run_device(Device::CPU);
+    if (is_available(Device::VULKAN)) run_device(Device::VULKAN);
+}
+
 } // namespace
 
 int main() {
@@ -553,6 +599,7 @@ int main() {
     test_extreme_boundary_nan_freedom();
     test_rmsnorm_silu_autodiff();
     test_layernorm_modulate_autodiff();
+    test_zero_alloc_into_execution();
 
     if (g_failures == 0) {
         std::cout << "[PASS] All TraceDAG::backward() verified autodiff JIT tests passed.\n";
