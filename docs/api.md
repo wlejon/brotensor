@@ -1,30 +1,30 @@
 # API reference
 
-The portable public surface lives in six headers:
+Portable public headers:
 
 | Header | Contents |
 |---|---|
 | `<brotensor/tensor.h>` | `Tensor`, `Dtype`, `Device`, factories, migration, host accessors, dtype + bit-conversion helpers |
-| `<brotensor/runtime.h>` | `init()` / `shutdown()`, device policy, `compute_dtype()`, device memory, `sync` |
-| `<brotensor/ops.h>` | The device-neutral op surface — an umbrella over the per-category headers in `<brotensor/ops/>` (incl. `ops/fused.h`; see [op-coverage.md](op-coverage.md)) |
+| `<brotensor/runtime.h>` | `init()` / `shutdown()`, device policy, `compute_dtype()`, `SideStream`, device memory, `sync` / `idle` |
+| `<brotensor/ops.h>` | Device-neutral op surface, an umbrella over `<brotensor/ops/>` (incl. `ops/fused.h`, `ops/moe.h`; see [op-coverage.md](op-coverage.md)) |
 | `<brotensor/kernel_interop.h>` | Zero-copy tensor buffer views (`TensorBufferView`), byte H2D/D2H helpers, `device_has_float64()`, and stream-ordered kernel dispatch (`dispatch_spirv`, `dispatch_ptx`, `dispatch_msl`) |
 | `<brotensor/safetensors.h>` | safetensors reader + writer |
 | `<brotensor/gguf.h>` | GGUF reader |
-| `<brotensor/json.h>` | lightweight JSON parser used by loaders and siblings |
+| `<brotensor/json.h>` | Lightweight JSON parser used by loaders and siblings |
 | `<brotensor/profile.h>` | GPU timeline / per-op profiler (`profile_begin` / `profile_end`) |
-| `<brotensor/trace.h>` / `trace_*.h` | Trace JIT recording, graph IR, and fused execution (`begin_trace` / `end_trace`) |
+| `<brotensor/trace.h>` / `<brotensor/trace_autodiff.h>` | Trace JIT recording, graph IR, autodiff, and fused execution (`begin_trace` / `end_trace`) |
 | `<brotensor/kernel_cache.h>` | Persistent on-disk SPIR-V / PTX compiled kernel cache (`KernelDiskCache`) |
 | `<brotensor/multi_gpu.h>` | Multi-GPU device partitioning and collective helpers |
 | `<brotensor/backward_verify.h>` | Numerical gradient / backward verification helpers |
 | `<brotensor/api.h>` | `brotensor_api` Bronze JS bindings registration entry point |
 
-Three further headers expose backend-specific extensions:
+Backend-specific extension headers:
 
 | Header | Contents |
 |---|---|
-| `<brotensor/cuda_graph.h>` | Device-neutral graph capture / replay (`CudaGraph`, `CudaGraphCapture`) on CUDA / Vulkan — gate on `graph_capture_available(Device)` |
-| `<brotensor/vulkan.h>` | Vulkan batching control, `VulkanGraph`, stats, `device_info` — gate on `BROTENSOR_HAS_VULKAN` ([vulkan.md](vulkan.md)) |
-| `<brotensor/metal_interop.h>` | Legacy Metal custom-kernel surface — Obj-C++ / `.mm` consumers only (pure C++20 code should prefer `<brotensor/kernel_interop.h>`) |
+| `<brotensor/cuda_graph.h>` | Device-neutral graph capture / replay (`CudaGraph`, `CudaGraphCapture`) on CUDA / Vulkan; gate on `graph_capture_available(Device)` |
+| `<brotensor/vulkan.h>` | Vulkan batching control, `VulkanGraph`, stats, `device_info`; gate on `BROTENSOR_HAS_VULKAN` ([vulkan.md](vulkan.md)) |
+| `<brotensor/metal_interop.h>` | Legacy Metal custom-kernel surface for Obj-C++ / `.mm` consumers only (pure C++20 code should use `<brotensor/kernel_interop.h>`) |
 
 All preconditions and dispatch failures throw `std::runtime_error` with a `"brotensor: <op>: <reason>"` message.
 
@@ -35,7 +35,7 @@ A row-major `(rows, cols)` buffer with runtime `Dtype` + `Device` tags. Copyable
 ```cpp
 enum class DeviceType { CPU, CUDA, Metal, VULKAN };
 struct Device { DeviceType type; int index; };   // Device::cuda(i), ::metal(i), ::vulkan(i), ...
-enum class Dtype  { FP32, FP16, INT8, INT32, BF16, F64, FP8_E4M3,
+enum class Dtype  { FP32, FP16, INT8, INT32, BF16, F64, FP8_E4M3, FP8_E5M2,
                     Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q8_1,        // GGUF legacy blocks
                     Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, Q8_K };       // GGUF K-quant superblocks
 ```
@@ -49,7 +49,7 @@ enum class Dtype  { FP32, FP16, INT8, INT32, BF16, F64, FP8_E4M3,
 | `Tensor::from_host(ptr, r, c)` (+ `_fp16` / `_bf16` / `_int8` variants) | Copy a host buffer to a new tensor on the default device. FP16/BF16 take `uint16_t` bit patterns, INT8 takes `int8_t`. |
 | `Tensor::from_host_on(dev, ptr, r, c)` (+ `_fp16_on` / `_bf16_on` / `_int8_on`) | Same, pinned to an explicit device. |
 | `Tensor::from_raw_bytes_on(dev, src, r, c, dt, nbytes)` | Dtype-agnostic byte-level bootstrap. Copies raw bytes rather than interpreting elements, so unlike `from_host*` it works for **any** dtype including the opaque GGUF block-quant carriers. `nbytes` must equal `dtype_storage_bytes(dt, r*c)`. |
-| `Tensor::mat(r, c)` / `Tensor::vec(n)` | Zero-filled FP32 **host (CPU)** tensors — build parameters on the host, then migrate with `to()`. |
+| `Tensor::mat(r, c)` / `Tensor::vec(n)` | Zero-filled FP32 **host (CPU)** tensors. Build parameters on the host, then migrate with `to()`. |
 | `Tensor::view(dev, ptr, r, c, dt)` | Non-owning view over an existing backend-resident pointer. `resize()` on a view throws. |
 
 ### Migration and readback
@@ -63,11 +63,11 @@ enum class Dtype  { FP32, FP16, INT8, INT32, BF16, F64, FP8_E4M3,
 | `t.zero()` | memset the buffer to zero over `bytes()`. |
 | `t.resize(r, c, dt)` | Reshape in place; contents **undefined** afterwards (call `zero()` if needed), device preserved. Throws on a negative dimension or a non-owning view. |
 
-`resize()` reuses storage whenever the requested shape fits the existing allocation — capacity is the high-water mark of the tensor's past sizes — and reallocates only when growing past it. A no-op when the shape and dtype already match. So a scratch buffer cycling through shapes stabilises at its largest size instead of reallocating every call, **and its device pointer stays stable** — which is what makes a tensor reusable across a CUDA-graph-captured op sequence.
+`resize()` reuses storage whenever the requested shape fits the existing allocation (capacity is the high-water mark of the tensor's past sizes) and reallocates only when growing past it. It is a no-op when the shape and dtype already match. A scratch buffer cycling through shapes stabilizes at its largest size instead of reallocating every call, **and its device pointer stays stable**, making a tensor reusable across a graph-captured op sequence.
 
-Call `sync(device)` / `sync_all()` before reading GPU results back to the host — GPU ops are asynchronous.
+Call `sync(device)` / `sync_all()` before reading GPU results back to the host, because GPU ops are asynchronous.
 
-CPU-resident tensors additionally expose direct host accessors (`host_f32_mut()`, `at()`, `operator[]`, …) — see `tensor.h`.
+CPU-resident tensors also expose direct host accessors (`host_f32_mut()`, `at()`, `operator[]`, and others; see `tensor.h`).
 
 ### Dtype helpers
 
@@ -75,36 +75,40 @@ Free functions for sizing a buffer without special-casing the quant carriers:
 
 | Helper | Meaning |
 |---|---|
-| `dtype_size_bytes(dt)` | Bytes per element. **Returns 0 for the block-quant dtypes** — they aren't element-addressable. |
+| `dtype_size_bytes(dt)` | Bytes per element. **Returns 0 for the block-quant dtypes**, which are not element-addressable. |
 | `dtype_block_size(dt)` | Elements per block (32 for the legacy quants, 256 for the K-quants, 1 otherwise). |
 | `dtype_block_bytes(dt)` | Encoded bytes per block. |
-| `dtype_storage_bytes(dt, n)` | Bytes needed for `n` elements. **Use this for buffer sizes** — it's correct for quant and non-quant dtypes alike. |
+| `dtype_storage_bytes(dt, n)` | Bytes needed for `n` elements. **Use this for buffer sizes**; it works for quant and non-quant dtypes alike. |
 | `dtype_is_quant(dt)` | Whether `dt` is a GGUF block-quant carrier. |
-| `device_name(dev)` | The backend kind as a string (`"CPU"` / `"CUDA"` / `"Metal"` / `"vulkan"`, `":N"` suffixed past card 0). |
+| `device_name(dev)` | Backend kind as a string (`"CPU"` / `"CUDA"` / `"Metal"` / `"vulkan"`, `":N"` suffixed past card 0). |
 
 ### Bit-conversion helpers
 
-`fp32_to_fp16_bits` / `fp16_bits_to_fp32` / `fp32_to_bf16_bits` / `bf16_bits_to_fp32` — pure-CPU scalar conversions between FP32 and half/bfloat bit patterns, for tests and small host-side preprocessing.
+`fp32_to_fp16_bits`, `fp16_bits_to_fp32`, `fp32_to_bf16_bits`, `bf16_bits_to_fp32`: pure-CPU scalar conversions between FP32 and half/bfloat bit patterns, for tests and small host-side preprocessing.
 
 ## Runtime
 
 | Function | Meaning |
 |---|---|
 | `init()` | Idempotent. Probes and registers the CUDA / Metal / Vulkan backends. CPU is always registered (static-init), so CPU-only code works without calling it. |
-| `shutdown()` | Joins the CPU backend's worker threads. Idempotent, and safe even if `init()` was never called. See the note below — **call it before returning from `main()`**. |
+| `shutdown()` | Joins the CPU backend's worker threads. Idempotent, and safe even if `init()` was never called. **Call before returning from `main()`** (see below). |
 | `default_device()` | Where no-suffix factories allocate. Best available: CUDA > Metal > Vulkan > CPU. |
-| `set_default_device(dev)` | Global override. Also overridable per-process via the `BROTENSOR_DEFAULT_DEVICE` env var (`cpu` / `cuda` / `metal` / `vulkan` (`vk`), optionally `:N`). |
+| `set_default_device(dev)` | Global override. Also overridable per-process via `BROTENSOR_DEFAULT_DEVICE` (`cpu` / `cuda` / `metal` / `vulkan` / `vk`, optionally `:N`). |
 | `DeviceScope scope(dev)` | RAII per-scope default-device override. |
-| `compute_dtype()` | The dtype a model loader should upload weights at for the current default device: FP32 on CPU, FP16 on a GPU. |
+| `compute_dtype()` / `compute_dtype(dev)` | Dtype a model loader should upload weights at: FP32 on CPU, FP16 on a GPU. |
 | `available_devices()` / `is_available(dev)` | Backends registered in this binary at runtime. |
+| `cuda_device_count()` / `vulkan_device_count()` | Number of probed CUDA or Vulkan devices. |
 | `sync(dev)` / `sync_all()` | Drain pending backend work (no-op on CPU). |
-| `device_mem_info(dev, free, total)` | Device-wide free/total bytes. Returns `false` (outputs untouched) when the backend can't report; CPU always returns `false`. |
+| `idle(dev)` | Non-blocking poll: true when queued work on `dev`'s current stream has finished (always true on CPU). |
+| `SideStream scope(dev)` | RAII per-thread low-priority CUDA stream so background GPU work does not stall other threads (no-op on CPU/Metal/Vulkan). |
+| `device_mem_info(dev, free, total)` | Device-wide free/total bytes. Returns `false` (outputs untouched) when the backend cannot report; CPU always returns `false`. |
+| `memory_stats(dev)` / `reset_peak_memory_stats(dev)` | Live brotensor allocation telemetry (`live_bytes`, `peak_bytes`, `live_count`, `total_allocs`). |
 | `device_mem_trim(dev, keep_bytes = 0)` | Return the allocator's cached-but-unused memory to the driver, keeping at most `keep_bytes`. Syncs the device first so stream-ordered frees are reclaimable. |
-| `device_product_name(dev)` | The card's human-readable name (e.g. `"NVIDIA GeForce RTX 4090"`) — distinct from `device_name()`, which is the backend kind. `""` if unavailable. |
+| `device_product_name(dev)` | Card's human-readable name (e.g. `"NVIDIA GeForce RTX 4090"`), distinct from `device_name()`. `""` if unavailable. |
 
-**Shutdown.** The CPU backend's worker threads otherwise live until the thread pool's Meyers-singleton destructor runs during static destruction, by which point the OS has already suspended every other thread. A worker suspended mid-op while holding a global lock (e.g. the Debug CRT's iterator-checking mutex) can deadlock the main thread's own exit-time destructors on that same lock. `shutdown()` makes the teardown deterministic instead.
+**Shutdown.** Without `shutdown()`, the CPU worker threads live until the thread pool's Meyers-singleton destructor runs during static destruction, after the OS has suspended other threads. A suspended worker holding a global lock (such as the Debug CRT's iterator-checking mutex) can deadlock exit-time destructors. Call `shutdown()` before returning from `main()` for deterministic teardown.
 
-**Trimming.** `device_mem_trim` is worth calling between pipeline phases with very different scratch shapes: cached blocks count against device residency, and on Windows (WDDM) sustained near-full commit makes the OS demote large resident allocations to shared memory — silently turning weight reads into PCIe traffic.
+**Trimming.** Call `device_mem_trim` between pipeline phases with very different scratch shapes: cached blocks count against device residency, and on Windows (WDDM) sustained near-full commit causes the OS to demote large resident allocations to shared memory, turning weight reads into PCIe traffic.
 
 ## Profiling (`<brotensor/profile.h>`)
 
@@ -124,24 +128,24 @@ An op reports its work with `detail::cuda::prof::work(flops, bytes, tensor_cores
 
 mmap'd zero-copy reader plus a writer. Namespace `brotensor::safetensors`.
 
-- `File` — opens and mmaps a `.safetensors` file, parses the JSON header, exposes tensors by name as `TensorView`s (name, dtype, shape, raw byte span).
+- `File`: opens and mmaps a `.safetensors` file, parses the JSON header, exposes tensors by name as `TensorView`s (name, dtype, shape, raw byte span).
 - Upload helpers (view → device `Tensor`). All require an F32 / F16 / BF16 source view; brotensor is 2D-only, so the caller flattens higher-rank weights to the `(rows, cols)` layout the consuming op expects:
-  - `upload(view, rows, cols, dst)` — **dtype-preserving**: `dst` gets the brotensor dtype matching the view, zero conversion (a BF16 view yields a BF16 tensor, an F16 view an FP16 tensor);
-  - `upload_fp16(view, rows, cols, dst)` — always FP16, converting host-side from F32 if needed;
-  - `upload_as(view, rows, cols, want, dst)` — at an **explicit** arithmetic dtype, converting host-side. Lets one module pick a compute dtype different from the global one — e.g. Flux runs BF16 on a pipeline whose dtype is FP16, because its activations overflow FP16;
-  - `upload_compute(view, rows, cols, dst)` — at `compute_dtype()` for the current default device, so one checkpoint serves either backend (BF16 widens to FP32 on CPU, narrows to FP16 on a GPU);
-  - `upload_compute_checked(view, rows, cols, dst, name)` — same, but first validates the view's dtype and element count, throwing tagged with the caller-supplied `name` and the safetensors key.
-- `write_file(path, entries)` — write a `.safetensors` file from host data. Each `WriteEntry` carries name / dtype / shape / host pointer / byte count; dtype defaults to `F16`.
+  - `upload(view, rows, cols, dst)`: **dtype-preserving** (`dst` gets the brotensor dtype matching the view, zero conversion: BF16 → BF16, F16 → FP16).
+  - `upload_fp16(view, rows, cols, dst)`: always FP16, converting host-side from F32 if needed.
+  - `upload_as(view, rows, cols, want, dst)`: converts host-side to an **explicit** arithmetic dtype (e.g. running Flux in BF16 on an FP16 pipeline).
+  - `upload_compute(view, rows, cols, dst)`: uploads at `compute_dtype()` for the current default device (BF16 widens to FP32 on CPU, narrows to FP16 on a GPU).
+  - `upload_compute_checked(view, rows, cols, dst, name)`: same as `upload_compute`, but validates the view's dtype and element count first, throwing with the caller-supplied `name` and safetensors key.
+- `write_file(path, entries)`: writes a `.safetensors` file from host data. Each `WriteEntry` carries name, dtype (default `F16`), shape, host pointer, and byte count.
 - Supported on-disk dtypes: F32, F16, BF16, I32, I64, U8, BOOL.
 
 ## GGUF (`<brotensor/gguf.h>`)
 
 mmap'd reader for GGUF model files. Namespace `brotensor::gguf`.
 
-- `File` — opens and mmaps a `.gguf` file, parses header + metadata, exposes tensors as `TensorInfo` (name, GGUF type, mapped brotensor `dtype`, `dtype_supported`, shape, `numel`, raw data span). Also `find_tensor()` / `get_tensor()` / `tensors()`, `version()`, `alignment()`, `tensor_count()`.
-- Metadata: `find_meta(key)` / `get_meta(key)` / `metadata()`, returning GGUF `Value` / `ValueType`.
-- `shape_to_2d(shape)` — collapse a GGUF n-d shape to brotensor's `(rows, cols)`. GGUF shapes are innermost-first, so `cols = shape[0]` and `rows = product(shape[1..])`; a 1-D shape gives `(shape[0], 1)`. Throws on an empty shape.
-- `upload_raw(info, rows, cols, dst)` — upload a tensor's raw bytes to the device at its carrier dtype, no host-side dequantization. Throws if `info.dtype_supported` is false; for a quant carrier, `cols` must be a multiple of `dtype_block_size(dtype)`.
+- `File`: opens and mmaps a `.gguf` file, parses header and metadata, exposes tensors as `TensorInfo` (name, GGUF type, mapped brotensor `dtype`, `dtype_supported`, shape, `numel`, raw data span). Also provides `find_tensor()`, `get_tensor()`, `tensors()`, `version()`, `alignment()`, `tensor_count()`.
+- Metadata: `find_meta(key)`, `get_meta(key)`, `metadata()`, returning GGUF `Value` / `ValueType`.
+- `shape_to_2d(shape)`: collapses a GGUF n-d shape to brotensor's `(rows, cols)`. GGUF shapes are innermost-first, so `cols = shape[0]` and `rows = product(shape[1..])`; a 1-D shape gives `(shape[0], 1)`. Throws on an empty shape.
+- `upload_raw(info, rows, cols, dst)`: uploads a tensor's raw bytes to the device at its carrier dtype with no host-side dequantization. Throws if `info.dtype_supported` is false; for a quant carrier, `cols` must be a multiple of `dtype_block_size(dtype)`.
 - **Carriers the reader maps:** F32, F16, BF16, the legacy blocks Q4_0 / Q4_1 / Q5_0 / Q5_1 / Q8_0 / Q8_1, and the K-quant superblocks Q2_K / Q3_K / Q4_K / Q5_K / Q6_K / Q8_K.
 
-Note that carrier support is broader than *op* support: the reader will load any of the above, but only **Q4_K / Q6_K / Q8_0** are consumed by the fused dequant / matmul kernels (see [op-coverage.md](op-coverage.md)). Loading a Q5_K tensor succeeds; calling a matmul on it throws.
+Carrier support is broader than *op* support: the reader loads any of the above, but only **Q4_K / Q6_K / Q8_0** are consumed by the fused dequant / matmul kernels (see [op-coverage.md](op-coverage.md)). Loading a Q5_K tensor succeeds; calling a matmul on it throws.

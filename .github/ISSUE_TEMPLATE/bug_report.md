@@ -11,8 +11,7 @@ the tensors were on (a few lines that reproduce it are ideal).
 shape):
 
 **What brotensor produced instead** (the values or max error, the error
-message, a crash, or the failing `ctest --output-on-failure` output — paste
-it):
+message, a crash, or the failing `ctest --output-on-failure` output):
 
 ```
 ```

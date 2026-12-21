@@ -4,7 +4,7 @@
 [![CodeQL](https://github.com/wlejon/brotensor/actions/workflows/codeql.yml/badge.svg)](https://github.com/wlejon/brotensor/actions/workflows/codeql.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-A C++20 tensor and ops library with **one `Tensor` type** and interchangeable backends — CPU (always built), CUDA, Metal, and Vulkan. Every op is device-neutral: write `brotensor::linear_forward(W, b, x, y)` once and it dispatches on the operands' runtime `Device` tag with no `_cpu`/`_gpu` suffixes or host/device template splits.
+A C++20 tensor and ops library with **one `Tensor` type** and interchangeable backends: CPU (always built), CUDA, Metal, and Vulkan. Every op is device-neutral: write `brotensor::linear_forward(W, b, x, y)` once and it dispatches on the operands' runtime `Device` tag with no `_cpu`/`_gpu` suffixes or host/device template splits.
 
 Shared tensor layer of the [bro ecosystem](https://github.com/wlejon/bro/blob/main/docs/ecosystem.md) (`brolm`, `brodiffusion`, `brosoundml`, `brovisionml`, `brogameagent`, `broimage`, and `bro.tensor`). CPU is plain C++ (AVX2 on x86-64) with a [brass](https://github.com/wlejon/brass) fusion JIT (x86-64 & arm64); `src/api/` adds [bronze](https://github.com/wlejon/bronze).
 
@@ -12,8 +12,8 @@ Shared tensor layer of the [bro ecosystem](https://github.com/wlejon/bro/blob/ma
 
 | Backend | Where | Status in CI |
 |---|---|---|
-| CPU | Windows, Linux, macOS (x86-64 and arm64) | built and tested on every push |
-| CUDA | Windows, Linux (NVIDIA) | compiled on Linux; tested on hardware off CI |
+| CPU | Windows, Linux, macOS (x86-64 and arm64) | built and tested on PRs and manual dispatch |
+| CUDA | Windows, Linux (NVIDIA) | compiled on Linux (plus GPU-less PTX emit tests); hardware parity off CI |
 | Metal | macOS 15+ (Apple silicon) | built and tested on macOS runner (CPU↔Metal parity) |
 | Vulkan | any Vulkan 1.2+ GPU (the AMD path) | tested on hardware |
 
@@ -70,7 +70,7 @@ CPU is always built and GPU backends are additive (CUDA/Metal don't share a host
 
 ## Documentation
 
-Published at **[wlejon.github.io/brotensor](https://wlejon.github.io/brotensor/)** (rebuilt on every push to `main`).
+Published at **[wlejon.github.io/brotensor](https://wlejon.github.io/brotensor/)** (deployed via `workflow_dispatch` on `main`).
 
 | Doc | Contents |
 |---|---|

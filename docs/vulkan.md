@@ -1,10 +1,10 @@
 # Vulkan backend
 
-`BROTENSOR_WITH_VULKAN=ON` builds a Vulkan 1.2+ compute backend whose kernels compile from **single-source Brass MIR** (`src/kernels/mir_*.{h,cpp}`) through `brass::target::SpirvTarget` (`0` GLSL shaders; zero `glslc` / shaderc dependency). It runs on any GPU with a stock Vulkan 1.2+ driver and serves as brotensor's AMD GPU path (verified on Radeon 8060S / Mesa RADV).
+`BROTENSOR_WITH_VULKAN=ON` builds a Vulkan 1.2+ compute backend whose kernels compile from **single-source Brass MIR** (`src/kernels/mir_*.{h,cpp}`) through `brass::target::SpirvTarget` (0 GLSL shaders; zero `glslc` / shaderc dependency). It runs on any GPU with a stock Vulkan 1.2+ driver and is brotensor's AMD GPU path (verified on Radeon 8060S / Mesa RADV). Requires Vulkan headers 1.3.255+ (`VK_KHR_cooperative_matrix`) and Brass with `BRASS_WITH_SPIRV=ON`.
 
 ## Architecture & Single-Source Brass MIR
 
-Every Vulkan compute op — inference and training — is lowered on demand from a `brass::Function` MIR builder in `src/kernels/` into SPIR-V 1.5 with `PhysicalStorageBuffer64` buffer device addresses (BDA) and cached at two levels in `src/vulkan/vk_mir_cache.{h,cpp}`:
+Every Vulkan compute op (inference and training) is lowered on demand from a `brass::Function` MIR builder in `src/kernels/` into SPIR-V 1.5 with `PhysicalStorageBuffer64` buffer device addresses (BDA) and cached at two levels in `src/vulkan/vk_mir_cache.{h,cpp}`:
 
 1. **In-memory pipeline cache (`vk_mir_cache`)**: keyed by `(MirKind, op, dtypes, vector_lanes, flags, aux)`.
 2. **Persistent SPIR-V disk cache (`jit::KernelDiskCache`)**: stores compiled SPIR-V binaries keyed by full `MirKey`, workgroup size, and Brass's binary build fingerprint so warm runs start with zero shader recompilation.
@@ -15,7 +15,7 @@ Static formal verification (`brotensor_test_backward_index_proofs` and `brotenso
 
 ## Op Coverage
 
-Vulkan populates **279 of 281** vtable slots in `OpsVTable`, most of them through the shared GPU layer (`src/gpu/`, see [architecture.md](architecture.md#the-gpu-layer)). The **2 null slots** take raw host pointers and never fail a public call: `mse_scalar` and `softmax_xent_segment` always dispatch to the CPU (`ops.cpp`).
+Vulkan populates **308 of 310** vtable slots in `OpsVTable`, most of them through the shared GPU layer (`src/gpu/`, see [architecture.md](architecture.md#the-gpu-layer)). The **2 null slots** take raw host pointers and never fail a public call: `mse_scalar` and `softmax_xent_segment` always dispatch to the CPU (`ops.cpp`).
 
 All inference, training (including dense/MHA/cross/flash attention backward, GroupNorm/BatchNorm/ResBlock backward, conv/resample/padding/pooling backward, and full-BPTT LSTM), audio/spectral, vision, StyleGAN3 (including the fused `filtered_lrelu`), INT8-W8A16, INT8/FP8 row-quantized, and GGUF (`Q4_K`, `Q6_K`, `Q8_0`) ops run natively on Vulkan.
 
@@ -49,7 +49,12 @@ On hardware exposing `VK_KHR_cooperative_matrix` (`16×16×16` FP16 → FP32 at 
 
 ### Range-Safe BF16/FP32 Cooperative-Matrix Staging (`SCALE_A`)
 
-Because `VK_KHR_cooperative_matrix` exposes 16×16×16 FP16→FP32 fragments by default (without requiring experimental `VK_KHR_shader_bfloat16`), staging wide BF16 activations (beyond FP16's ±65504) directly to FP16 would saturate to `inf`. Before any cooperative-matrix GEMM with a BF16 `A` (or opt-in `GemmArgs::round_a` FP32 `A`, used for attention head-output projections into `Wo`), `build_gemm_rowscale_mir` (`src/kernels/mir_quant_helpers.cpp`) computes one `int32` exponent `e(m) = E - 141` per row of `A` (clamped to `[-100, 100]`, zero for all-zero rows, ignoring `inf`/`NaN`) so `max_k |A(m, k)| * 2^-e` lies in `[2^14, 2^15)`. `mir_gemm_cm.cpp` scales `A` by `2^-e` when staging into shared FP16 tiles and multiplies each row's FP32 accumulator by `2^e` in the epilogue before bias/activation/accumulate. Both scalings are exact powers of two: an 8-bit-significand BF16 value reaches the 11-bit-significand FP16 fragment unrounded across a `2^31` per-row dynamic range, matching native BF16×BF16→FP32 accumulation while preserving `inf`/`NaN` (`B` must lie in FP16 range, and public FP32-activation ops keep SIMT unless `round_a` is opted in; verified by `brotensor_test_vulkan --only=gemm` in `tests/test_vulkan_gemm_range.cpp`).
+`VK_KHR_cooperative_matrix` exposes 16×16×16 FP16→FP32 fragments by default (without experimental `VK_KHR_shader_bfloat16`), so staging wide BF16 activations (beyond FP16's ±65504) directly to FP16 would saturate to `inf`.
+
+- Before any cooperative-matrix GEMM with a BF16 `A` (or opt-in `GemmArgs::round_a` FP32 `A`, used for attention head-output projections into `Wo`), `build_gemm_rowscale_mir` (`src/kernels/mir_quant_helpers.cpp`) computes one `int32` exponent `e(m) = E - 141` per row of `A` (clamped to `[-100, 100]`, zero for all-zero rows, ignoring `inf`/`NaN`) so `max_k |A(m, k)| * 2^-e` lies in `[2^14, 2^15)`.
+- `mir_gemm_cm.cpp` scales `A` by `2^-e` when staging into shared FP16 tiles and multiplies each row's FP32 accumulator by `2^e` in the epilogue before bias/activation/accumulate.
+- Both scalings are exact powers of two: an 8-bit-significand BF16 value reaches the 11-bit-significand FP16 fragment unrounded across a `2^31` per-row dynamic range, matching native BF16×BF16→FP32 accumulation while preserving `inf`/`NaN` (`B` must lie in FP16 range; public FP32-activation ops keep SIMT unless `round_a` is opted in; verified by `brotensor_test_vulkan --only=gemm` in `tests/test_vulkan_gemm_range.cpp`).
+
 - **INT8 / FP8 / INT32 / GGUF (`Q8_0`, `Q4_K`, `Q6_K`)**: storage carriers decoded in registers/shared memory by quantized kernels (`mir_gemv_q`, `mir_gemm_cm`, `mir_quant_helpers`).
 - **FP64**: no brotensor kernel uses it; `brotensor::interop::device_has_float64` reports `PhysInfo::shader_float64` for downstream kernels.
 
@@ -75,9 +80,15 @@ src/gpu/                            Ops written once for every GPU backend over 
 src/vulkan/
   vk_mir_cache.{h,cpp}              SpirvTarget compiler cache + KernelDiskCache integration
   kernel_interop_vk.cpp             dispatch_spirv & shader_float64 interop hooks
-  detail/                           dlopen loader, Instance/DeviceCtx, Allocator, Stream, Pipelines, SPIR-V reflect
-  gemm.cpp, ops_attention.cpp,      Vulkan's entries: GEMM, flash attention, convolution and backward
-    ops_conv.cpp, ops_fa_bwd.cpp      choice, quantized linear
+  loader.cpp, instance.cpp,         dlopen loader, Instance/DeviceCtx, Allocator, Stream,
+    allocator.cpp, stream.cpp,        Pipelines, SPIR-V reflect, Graph, Tensor, Profiler, JIT
+    pipelines.cpp, spirv_reflect.cpp,
+    graph.cpp, tensor.cpp,
+    vk_profile.{h,cpp}, vulkan_jit.{h,cpp}
+  detail/*.h                        Internal Vulkan backend headers
+  gemm.cpp, vk_autotune.{h,cpp},    Vulkan's entries: GEMM + autotune, flash attention,
+    ops_attention.cpp, ops_conv.cpp,  convolution, backward choice, quantized linear
+    ops_fa_bwd.cpp, ops_quant.cpp
   register.cpp                      Launcher, caps and vtable registration
 ```
 

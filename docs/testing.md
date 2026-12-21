@@ -22,17 +22,17 @@ gcovr --root . --filter src/ --exclude src/cuda/ --exclude src/metal/ --exclude 
 ```
 
 - **Enable a GPU backend when measuring coverage:** most of `src/cpu/` is exercised through the parity suite (every parity test invokes the CPU op as its reference), and that suite does not build without a GPU backend enabled. A CPU-only coverage run omits the majority of tests exercising `src/cpu/`.
-- **Why GPU backends are excluded:** GPU kernels compile from single-source [brass](https://github.com/wlejon/brass) MIR to PTX (CUDA), SPIR-V (Vulkan), and MSL (Metal — plus Objective-C++ runtime wrappers on macOS) rather than compiling instrumented C++ through GCC/Clang, so they are not `gcov`-instrumented and are excluded from the report instead of counted as 0%.
+- **Why GPU backends are excluded:** GPU kernels compile from single-source [brass](https://github.com/wlejon/brass) MIR to PTX (CUDA), SPIR-V (Vulkan), and MSL (Metal, plus Objective-C++ runtime wrappers on macOS) rather than compiling instrumented C++ through GCC/Clang, so they are not `gcov`-instrumented and are excluded from the report instead of counted as 0%.
 
 ## Continuous Integration
 
-GitHub Actions builds and tests:
+GitHub Actions ([ci.yml](../.github/workflows/ci.yml)) runs on `pull_request` and `workflow_dispatch`:
 
-- **CPU tier:** Linux (GCC + Clang), Windows (MSVC), and macOS/arm64 on every push.
-- **Metal backend:** built and executed on the hosted macOS runner (which has a real Apple silicon GPU), verifying CPU↔Metal parity on every push.
-- **CUDA backend:** compiled on Linux (compile-only, since hosted runners have no NVIDIA GPU; CUDA parity runs on real hardware off CI).
-- **Coverage reports:** coverage summaries post to each run's job summary, and the [line-by-line coverage report](https://wlejon.github.io/brotensor/coverage/) publishes on every push to `main`.
+- **CPU tier:** Linux (GCC + Clang), Windows (MSVC), and macOS/arm64.
+- **Metal backend:** built and executed on the hosted macOS runner (Apple silicon GPU), verifying CPU↔Metal parity.
+- **CUDA backend:** compiled on Linux with GPU-less MIR-to-PTX verification tests (CUDA hardware parity runs off CI).
+- **Coverage & Pages:** coverage summaries post to each run's job summary, and the [line-by-line coverage report](https://wlejon.github.io/brotensor/coverage/) publishes via `workflow_dispatch` on `main`.
 
 ## Static Analysis (CodeQL)
 
-The [CodeQL workflow](../.github/workflows/codeql.yml) analyses the core library and CPU backend on every push and weekly, reporting to the repository's Security tab. It focuses primarily on the `safetensors` and `GGUF` readers, which `mmap` user-supplied files and index into them using header-declared offsets.
+The [CodeQL workflow](../.github/workflows/codeql.yml) runs on `pull_request`, weekly on Mondays, and on `workflow_dispatch`, reporting to the repository's Security tab. It analyzes `brotensor_core`, `brotensor_cpu`, and `brotensor_api` (focusing on the `safetensors` and `GGUF` readers, which `mmap` user-supplied files and index into them using header-declared offsets).
