@@ -10,6 +10,7 @@ const PAGES = [
   ['architecture', 'docs/architecture.md', 'Architecture'],
   ['api', 'docs/api.md', 'API'],
   ['op-coverage', 'docs/op-coverage.md', 'Op coverage'],
+  ['vulkan', 'docs/vulkan.md', 'Vulkan'],
   ['testing', 'docs/testing.md', 'Testing'],
 ];
 const STEMS = new Set(PAGES.map(([stem]) => stem));
@@ -39,8 +40,8 @@ code { background:var(--code-bg); padding:.15em .35em; border-radius:6px;
        font-size:.9em; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
 pre { background:var(--code-bg); padding:1rem; border-radius:8px; overflow-x:auto; }
 pre code { background:none; padding:0; }
-/* Wide tables scroll inside themselves rather than pushing the page sideways —
-   op-coverage.md has some very wide ones. */
+/* Wide tables scroll inside themselves rather than pushing the page sideways
+   (op-coverage.md has wide tables). */
 .table-wrap { overflow-x:auto; }
 table { border-collapse:collapse; width:100%; }
 th,td { border:1px solid var(--line); padding:.4rem .7rem; text-align:left; }
@@ -56,9 +57,9 @@ const escHtml = (s) =>
 
 function rewriteLink(href) {
   if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(href)) return href;
-  const m = /^(?:\.\/)?(?:docs\/)?([\w.-]+)\.md(#.*)?$/.exec(href);
+  const m = /^(?:\.\.?\/)*(?:docs\/)?([\w.-]+)\.md(#.*)?$/.exec(href);
   if (m && STEMS.has(m[1])) return m[1] + '.html' + (m[2] || '');
-  return `${BLOB}/${href.replace(/^\.\//, '')}`;
+  return `${BLOB}/${href.replace(/^(?:\.\.?\/)+/, '')}`;
 }
 
 function slugify(raw, seenIds) {
@@ -239,7 +240,7 @@ function renderPage(title, nav, body) {
 </nav>
 <main>
 ${body}
-<footer>Built from <a href="${BLOB}">the repository</a> on every push to <code>main</code>.</footer>
+<footer>Built from <a href="${BLOB}">the repository</a>.</footer>
 </main>
 `;
 }
@@ -256,7 +257,7 @@ function main() {
       Bronze.exit(1);
     }
     const body = renderMarkdown(Bronze.fs.readText(src));
-    const title = stem === 'index' ? 'brotensor' : `brotensor — ${label}`;
+    const title = stem === 'index' ? 'brotensor' : `brotensor: ${label}`;
     const outPath = Bronze.path.join(outDir, `${stem}.html`);
     Bronze.fs.writeText(outPath, renderPage(title, nav, body));
     console.log(`build_site: ${src} -> ${outPath}`);
