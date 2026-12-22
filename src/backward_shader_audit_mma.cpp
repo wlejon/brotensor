@@ -30,6 +30,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <string>
 #include <utility>
 #include <vector>
@@ -37,6 +38,22 @@
 namespace brotensor::verify::mma_audit {
 
 namespace {
+
+// What the launchers in src/cuda guarantee of the sizes these kernels divide
+// by: each returns before dispatching an empty convolution, and splits an
+// attention at least once.
+std::vector<brass::verify::GpuParamConstraint> ptx_param_constraints(const std::string& name) {
+    const auto at_least_one = [](std::initializer_list<std::uint32_t> params) {
+        std::vector<brass::verify::GpuParamConstraint> out;
+        for (std::uint32_t p : params) out.push_back({p, UINT32_MAX, 1, 0});
+        return out;
+    };
+    if (name == "decode_gqa_partials_f16") return at_least_one({7});  // n_splits
+    if (name.rfind("conv_igemm_", 0) == 0) return at_least_one({10, 18, 21, 22});  // kW, Wo, KHW, HWo
+    if (name == "conv_int8w_mma") return at_least_one({11, 13});  // W_out, HW_out
+    if (name == "fa_fused_mma_f16_hd64") return at_least_one({11, 12});  // group, splits
+    return {};
+}
 
 void audit_ptx_mir(
     BackwardShaderAuditReport& report,
@@ -105,6 +122,7 @@ void audit_ptx_mir(
         opts.loop_unroll_bound = 1;
         opts.max_paths = 256;
         opts.max_sat_conflicts = 1000;
+        opts.param_constraints = ptx_param_constraints(name);
 
         auto mem_res = brass::verify::verify_ptx_memory_safety(ptx_fn, opts);
         auto bar_res = brass::verify::verify_ptx_barrier_uniformity(ptx_fn, opts);
