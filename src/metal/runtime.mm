@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
+#include <string>
+#include <utility>
 
 namespace brotensor {
 
@@ -122,6 +124,7 @@ namespace {
 thread_local void* g_open      = nullptr;  // +1-retained, uncommitted
 thread_local void* g_committed = nullptr;  // +1-retained, committed, not waited
 thread_local int   g_op_count  = 0;
+thread_local std::string g_lost;           // a failure drain() met, for the next flush() to throw
 
 // Ops per command buffer. Large enough that the per-batch commit+wait stall
 // amortizes to nothing; small enough to bound encoded-command memory and the
@@ -134,6 +137,19 @@ void wait_committed() {
     id<MTLCommandBuffer> c = (__bridge_transfer id<MTLCommandBuffer>)g_committed;
     g_committed = nullptr;
     [c waitUntilCompleted];
+    if ([c status] != MTLCommandBufferStatusError) return;
+    // The GPU gave this batch up (it ran too long while other work waited, ran
+    // out of memory, or faulted), so what it was to write holds part of its
+    // results or none. What was recorded after it reads that: it is dropped too.
+    if (g_open) {
+        id<MTLCommandBuffer> dropped = (__bridge_transfer id<MTLCommandBuffer>)g_open;
+        g_open = nullptr;
+        g_op_count = 0;
+        (void)dropped;
+    }
+    NSError* e = [c error];
+    throw std::runtime_error(std::string("brotensor: the GPU did not finish the work given to it, and its results are lost: ") +
+                             (e ? [[e localizedDescription] UTF8String] : "no reason given"));
 }
 
 // Commit the open batch. First wait on the prior committed batch so the one
@@ -169,6 +185,15 @@ void submit(id<MTLCommandBuffer> /*cmd*/) {
 void flush() {
     commit_open();     // commit whatever is still open
     wait_committed();  // drain the GPU
+    if (!g_lost.empty()) throw std::runtime_error(std::exchange(g_lost, {}));
+}
+
+void drain() noexcept {
+    try {
+        flush();
+    } catch (const std::exception& e) {
+        g_lost = e.what();
+    }
 }
 
 } // namespace metal_impl

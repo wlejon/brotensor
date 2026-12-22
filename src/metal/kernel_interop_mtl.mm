@@ -180,8 +180,10 @@ bool mtl_interop_dispatch_msl(int device_index, const interop::MslDispatchDesc& 
 
 void* mtl_interop_uma_ptr(int device_index, const void* data, std::size_t nbytes) {
     if (device_index != 0 || !data || nbytes == 0 || !mtl_interop_available(device_index)) return nullptr;
+    // Throws when the GPU gave up the work that was to fill the tensor: the
+    // caller is about to read it, and falling back to a copy would read it too.
+    brotensor::sync(Device::Metal);
     try {
-        brotensor::sync(Device::Metal);
         @autoreleasepool {
             NSUInteger off = 0;
             id<MTLBuffer> buf = metal_impl::pool_require(data, off, "view", "uma_host_ptr");
@@ -227,7 +229,7 @@ void mtl_ext_release(std::uint64_t id) {
     }
     // Work still queued on the wrapped buffer finishes before the exporter
     // frees the pages.
-    brotensor::sync(Device::Metal);
+    metal_impl::drain();
     metal_impl::pool_release(host);
 }
 

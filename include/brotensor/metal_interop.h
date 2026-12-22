@@ -62,8 +62,14 @@ id<MTLCommandBuffer> new_command_buffer();
 void submit(id<MTLCommandBuffer> cmd);
 
 // Block until the calling thread's pending submitted command buffer — and
-// therefore every command buffer committed before it — has completed.
+// therefore every command buffer committed before it — has completed. Throws
+// std::runtime_error when the GPU gave one of them up, with Metal's reason
+// (submit() may too, for an earlier batch); work recorded since is dropped.
 void flush();
+
+// flush() for code that frees something and cannot fail: work the GPU gave up
+// is reported by the calling thread's next flush().
+void drain() noexcept;
 
 // ─── Tensor -> MTLBuffer resolution ────────────────────────────────────────
 //
